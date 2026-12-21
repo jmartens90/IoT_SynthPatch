@@ -20,6 +20,7 @@ class FakeHost : public UiHost {
   void driftSetGain(int, float) override {}
   void driftResetCorr(int) override {}
   void setBipolar(bool) override {}
+  void setVoctSwap(bool) override {}
   void tunerOpen(int) override {}
   void tunerClose(int, float) override {}
   void tunerLeds(int) override {}

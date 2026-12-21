@@ -80,6 +80,12 @@ class FirmwareHost : public UiHost {
   void driftSetGain(int ch, float g) override { tuner::tuners[ch].setGain(g); }
   void driftResetCorr(int ch) override { tuner::tuners[ch].resetCorrection(); }
   void setBipolar(bool bi) override { tuner::setBipolar(bi); }
+  void setVoctSwap(bool s) override {
+    voct::setSwapped(s);
+    // A correction learned for one oscillator means nothing for the other one.
+    tuner::tuners[0].resetCorrection();
+    tuner::tuners[1].resetCorrection();
+  }
   void tunerOpen(int input) override { tuner::tuners[input].pause(); }
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
   void tunerLeds(int mask) override {
@@ -151,6 +157,7 @@ static UiLive collect() {
     l.in[ch].seq = r.seq;
   }
   l.bipolar = voct::bipolar();
+  l.voctSwap = voct::swapped();
 
   web::Env e = web::getEnv();
   l.shtOk = e.shtOk;

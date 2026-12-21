@@ -16,6 +16,9 @@ struct BusLock {
   ~BusLock() { xSemaphoreGive(busMtx); }
 };
 static bool bi = false;
+static bool swap_ = true;  // V/oct pairing, see voct.h
+// The DAC8562 channel (0 = A = J23, 1 = B = J22) for a V/oct channel (0 = with in L, 1 = with in R)
+static int dacCh(int ch) { return swap_ ? 1 - ch : ch; }
 // CV outs: code = a * volts + b (from the bring-up firmware's `cal` if it was run).
 struct Cal {
   float a, b;
@@ -78,6 +81,7 @@ void begin() {
   }
   if (p.begin("drift", true)) {
     bi = p.getBool("bipolar", false);
+    swap_ = p.getBool("vswap", true);
     p.end();
   }
 
@@ -99,8 +103,9 @@ void setVolts(int ch, float v) {
   v = constrain(v, minVolts(), maxVolts());
   lastV[ch] = v;
   float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
-  long code = lroundf(calA[ch] * scale + calB[ch]);
-  dac8562(0x18 | ch, (uint16_t)constrain(code, 0L, 65535L));  // write + update DAC A or B
+  int d = dacCh(ch);
+  long code = lroundf(calA[d] * scale + calB[d]);  // the calibration belongs to the jack
+  dac8562(0x18 | d, (uint16_t)constrain(code, 0L, 65535L));  // write + update DAC A or B
 }
 
 float volts(int ch) { return lastV[ch & 1]; }
@@ -118,6 +123,19 @@ void setBipolar(bool b) {
   setVolts(1, lastV[1]);
 }
 bool bipolar() { return bi; }
+
+void setSwapped(bool s) {
+  swap_ = s;
+  Preferences p;
+  if (p.begin("drift", false)) {
+    p.putBool("vswap", s);
+    p.end();
+  }
+  setVolts(0, lastV[0]);  // each channel's voltage moves to its new jack
+  setVolts(1, lastV[1]);
+}
+bool swapped() { return swap_; }
+const char *jack(int ch) { return dacCh(ch & 1) == 0 ? "J23" : "J22"; }
 
 // CV out i (0..7 = J10..J17): which DAC chip and channel. Even jacks are on IC7, odd on IC11.
 // J10/J11 = channel A, J12/J13 = B, J14/J15 = C, J16/J17 = D.

@@ -13,9 +13,11 @@ every 15 s. Web page with live values, graphs and a CSV download button.
 | From | To |
 |---|---|
 | oscillator 1 audio out (sine/triangle is best, saw/square work) | **J26** (audio in L) |
-| **J23** (V/oct A) | oscillator 1 V/oct (pitch) input |
+| **J22** (V/oct A) | oscillator 1 V/oct (pitch) input |
 | oscillator 2 audio out | **J28** (audio in R) |
-| **J22** (V/oct B) | oscillator 2 V/oct (pitch) input |
+| **J23** (V/oct B) | oscillator 2 V/oct (pitch) input |
+
+That is the default pairing since v3.1 (L with J22, R with J23). Menu → Drift hold → Pairing switches it back to L>J23 R>J22. A crossed patch makes the hold loop stop with NO RESP.
 
 The two loops are independent (own target, mode, base voltage, gain), so the oscillators can be
 on any two frequencies. With only one oscillator, just leave the other input empty.
@@ -69,7 +71,7 @@ then with the download button or `python tools/backup.py 192.168.129.57`.
 
 ## Serial commands (115200)
 
-Per oscillator (ch 0 = J26 -> J23, ch 1 = J28 -> J22): `hold <ch>, free <ch>, lock <ch>,
+Per oscillator (ch 0 = J26 in L, ch 1 = J28 in R): `hold <ch>, free <ch>, lock <ch>,
 resetcorr <ch>, target <ch> <Hz>, base <ch> <V>, gain <ch> <0..1>, maxcorr <ch> <V>`.
 Global: `status, bipolar 0|1, fegain <1|0.27>, flush, days, reboot`.
 
@@ -127,7 +129,7 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
   - The trigger is the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
   - Unipolar outputs (CV1, 2, 5, 6) swing an LFO around 5 V, bipolar ones (CV3, 4, 7, 8) around 0 V.
 - **Gates**: all 8 gate inputs live, and the trigger of every output in one list.
-- **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (J23) and B (J22) do (drift hold, MIDI voice 1, voice 2),
+- **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (with in L) and B (with in R) do (drift hold, MIDI voice 1, voice 2),
   which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
   Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.
 - **Tuner**: pick a note (C .. B, or Auto), play the oscillator into IN L (J26) or IN R (J28) (push switches),

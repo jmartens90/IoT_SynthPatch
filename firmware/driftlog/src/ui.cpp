@@ -392,7 +392,7 @@ class MidiPage : public MenuPage {
                                  [m] { return m->voices - 1; }, [m](int v) { m->voices = v + 1; }));
     for (int o = 0; o < 2; o++) {
       VoctFunc *f = &s.voct[o];
-      add(std::make_unique<Choice>(o == 0 ? "V/oct A (J23)" : "V/oct B (J22)", names(VOCT_FUNC_NAMES),
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
                                    [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
     }
     add(std::make_unique<Number>("0 V note", [m] { return (float)m->zeroNote; },
@@ -452,6 +452,14 @@ class DriftPage : public MenuPage {
                                    1, 100, 0.25f, Number::Scale::Log, "%/s", 1));
       add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr));
     }
+    // Which V/oct jack belongs to which audio input. Patch an oscillator's audio into IN L
+    // and its V/oct from the jack shown here, or the loop steers the wrong oscillator.
+    add(std::make_unique<Choice>("Pairing", std::vector<std::string>{"L>J23 R>J22", "L>J22 R>J23"},
+                                 [this] { return last_.voctSwap ? 1 : 0; },
+                                 [this, &ui](int v) {
+                                   last_.voctSwap = v;
+                                   ui.host().setVoctSwap(v == 1);
+                                 }));
     add(std::make_unique<Choice>("SW3 range", std::vector<std::string>{"0..10 V", "-5..+5 V"},
                                  [this] { return last_.bipolar ? 1 : 0; },
                                  [this, &ui](int v) {
@@ -466,7 +474,8 @@ class DriftPage : public MenuPage {
     for (int ch = 0; ch < 2; ch++) {
       const UiLive::Drift &d = l.drift[ch];
       int ry = y + ch * 36;
-      c.text(6, ry, ch == 0 ? "J26>J23" : "J28>J22", col::DIM);
+      bool to22 = (ch == 0) == l.voctSwap;  // which jack this loop drives
+      c.text(6, ry, ch == 0 ? (to22 ? "J26>J22" : "J26>J23") : (to22 ? "J28>J22" : "J28>J23"), col::DIM);
       if (d.external) {
         c.text(76, ry, "MIDI plays this V/oct", col::MIDI);
         continue;

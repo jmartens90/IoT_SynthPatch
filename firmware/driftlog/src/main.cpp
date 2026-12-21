@@ -2,8 +2,9 @@
 // TFT menu, LFOs / envelopes / MIDI on the CV outputs, a tuner, screen and WiFi sleep.
 // The drift log keeps running underneath all of it (also with the screen or WiFi off).
 //
-//   oscillator 1 out -> J26 (audio in L)    J23 (V/oct A) -> oscillator 1 V/oct in
-//   oscillator 2 out -> J28 (audio in R)    J22 (V/oct B) -> oscillator 2 V/oct in
+//   oscillator 1 out -> J26 (audio in L)    J22 -> oscillator 1 V/oct in
+//   oscillator 2 out -> J28 (audio in R)    J23 -> oscillator 2 V/oct in
+//   (default pairing since v3.1; Drift hold -> Pairing switches back to L>J23 R>J22)
 //   SHT45 on J21                             temperature + humidity
 //
 // Every second the frequency counter gives a reading per input and each tuner nudges its
@@ -36,7 +37,7 @@
 #include "web.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.0";
+const char *FW_VERSION = "driftlog-3.1";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -163,7 +164,7 @@ static void printStatus() {
   for (int ch = 0; ch < 2; ch++) {
     auto s = tuner::tuners[ch].state();
     auto r = freq::latest(ch);
-    Serial.printf(" [%d] %s -> %s  %s %s\n", ch, ch ? "J28" : "J26", ch ? "J22" : "J23",
+    Serial.printf(" [%d] %s -> %s  %s %s\n", ch, ch ? "J28" : "J26", voct::jack(ch),
                   s.mode == tuner::Mode::Hold ? "HOLD" : "FREE", r.valid ? "" : "(no signal)");
     Serial.printf("     freq %.4f Hz  target %.4f Hz  error %+.2f ct  Vpp %.2f\n", s.lastHz, s.targetHz,
                   s.errCents, r.vpp);

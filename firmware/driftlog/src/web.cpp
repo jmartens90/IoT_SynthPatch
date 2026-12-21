@@ -110,7 +110,7 @@ Don't use "Upload Filesystem Image" or "Erase Flash", those wipe it. Download a 
 </main>
 <script>
 const $=id=>document.getElementById(id);
-const COL=['#6cf','#f8c'],NAME=['Osc 1: J26 → J23','Osc 2: J28 → J22'],SHORT=['osc 1','osc 2'];
+const COL=['#6cf','#f8c'],NAME=['Osc 1: in L (J26)','Osc 2: in R (J28)'],SHORT=['osc 1','osc 2'];
 let st={ch:[{},{}]},range=24*3600,hist=null;
 const fmtT=t=>new Date(t*1000).toLocaleString([], {month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
 async function set(q){const r=await fetch('/api/set?'+q,{method:'POST'});if(!r.ok)alert(await r.text());status();}

@@ -1,4 +1,8 @@
-// All DAC outputs. V/oct outputs: channel 0 = J23 (DAC8562 A), channel 1 = J22 (DAC8562 B). Also parks the other DACs and LEDs at a safe state.
+// All DAC outputs. Also parks the other DACs and LEDs at a safe state.
+// V/oct outputs: the firmware talks about channel 0 (paired with audio in L, J26) and
+// channel 1 (paired with in R, J28). Which jack each one is depends on the pairing below:
+//   swapped (default since v3.1): ch 0 -> J22 (DAC8562 B), ch 1 -> J23 (DAC8562 A)
+//   straight:                     ch 0 -> J23 (DAC8562 A), ch 1 -> J22 (DAC8562 B)
 #pragma once
 #include <Arduino.h>
 
@@ -9,6 +13,9 @@ void setVolts(int ch, float volts);  // volts at the jack, uses the SW3 setting 
 float volts(int ch);                 // last value written
 void setBipolar(bool b);       // must match toggle switch SW3 (both outputs): true = -5..+5 V, false = 0..10 V
 bool bipolar();
+void setSwapped(bool s);       // V/oct pairing, saved in NVS
+bool swapped();
+const char *jack(int ch);      // "J22" or "J23" for V/oct channel 0/1
 float minVolts();
 float maxVolts();
 

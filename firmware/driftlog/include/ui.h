@@ -41,6 +41,7 @@ struct UiLive {
     float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f;
   } drift[2];
   bool bipolar = false;  // SW3
+  bool voctSwap = true;  // V/oct pairing: true = in L -> J22, in R -> J23
 
   struct Input {  // fast (0.25 s) frequency reading of audio input L / R
     bool valid = false;
@@ -71,6 +72,7 @@ class UiHost {
   virtual void driftSetGain(int ch, float g) = 0;  // how fast the loop corrects
   virtual void driftResetCorr(int ch) = 0;
   virtual void setBipolar(bool bi) = 0;       // SW3 position
+  virtual void setVoctSwap(bool s) = 0;       // which V/oct jack goes with which audio input
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
