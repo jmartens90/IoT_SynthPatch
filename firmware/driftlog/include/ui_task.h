@@ -16,4 +16,16 @@ patch::Settings settings();      // a copy of the current settings
 // The WiFi mode chosen in the menu; main.cpp's loop applies it (WiFi calls belong there).
 patch::WifiMode wifiRequest();
 
+// Diagnostics (web /api/status "screen", serial "tft")
+struct Info {
+  bool started;      // task running
+  bool canvasOk;     // got the 150 KB for the picture
+  bool on;           // screen on (not sleeping)
+  uint32_t frames;   // pictures drawn
+  uint32_t strips;   // 8-row strips sent to the display
+  uint32_t psramKB;  // PSRAM size found at boot (0 = none)
+};
+Info info();
+void testPattern();  // red, green, blue, white, black for 0.6 s each, sent straight to the display
+
 }  // namespace ui_task

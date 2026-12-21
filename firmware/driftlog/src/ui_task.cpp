@@ -30,6 +30,8 @@ static bool screenOn = true;
 static uint32_t lastInputMs = 0;
 static bool dirty = false;           // settings changed, not yet saved
 static uint32_t dirtyMs = 0;
+static volatile bool taskStarted = false, canvasGood = false, testReq = false;
+static volatile uint32_t frames = 0;
 
 // ---------------------------------------------------------------- settings in flash
 static void load() {
@@ -179,7 +181,10 @@ static UiLive collect() {
 static void task(void *) {
   static Canvas canvas;  // 150 KB, in PSRAM if there is any
   static Ui ui(host, cfg);
-  if (!canvas.ok()) Serial.println("ui: no memory for the screen picture, screen stays dark");
+  taskStarted = true;
+  canvasGood = canvas.ok();
+  Serial.printf("ui: PSRAM %u KB, screen picture %s\n", (unsigned)(ESP.getPsramSize() / 1024),
+                canvas.ok() ? "ok" : "NO MEMORY (screen stays dark)");
   int32_t lastDet = panel::encoderDetents();
   bool prevEnc = false, prevBack = false, prevHome = false;
   uint32_t homeDownMs = 0;
@@ -189,6 +194,16 @@ static void task(void *) {
   for (;;) {
     vTaskDelay(pdMS_TO_TICKS(40));  // ~25 frames per second
     uint32_t now = millis();
+    if (testReq) {  // wiring test: bypasses the menu and the canvas completely
+      testReq = false;
+      setScreen(true);
+      tft.backlight(255);
+      for (uint16_t c : {rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255), rgb(255, 255, 255), (uint16_t)0}) {
+        tft.fill(c);
+        vTaskDelay(pdMS_TO_TICKS(600));
+      }
+      tft.backlight(cfg.screen.brightness * 255 / 100);
+    }
     panel::State ps = modengine::live().panel;
 
     // --- collect input events (edges)
@@ -241,6 +256,7 @@ static void task(void *) {
     if (canvas.ok()) {
       ui.draw(canvas, collect());
       tft.push(canvas, firstFrame);
+      frames++;
       if (firstFrame) {
         tft.backlight(cfg.screen.brightness * 255 / 100);  // light up once there's a picture
         firstFrame = false;
@@ -268,6 +284,11 @@ void start() {
 }
 
 patch::Settings settings() { return cfg; }
+
+Info info() {
+  return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), (uint32_t)(ESP.getPsramSize() / 1024)};
+}
+void testPattern() { testReq = true; }
 patch::WifiMode wifiRequest() { return (patch::WifiMode)wifiReq.load(); }
 
 }  // namespace ui_task

@@ -8,7 +8,10 @@
 #include "datalog.h"
 #include "freq.h"
 #include "tuner.h"
+#include "ui_task.h"
 #include "voct.h"
+
+extern const char *FW_VERSION;  // main.cpp
 
 namespace web {
 
@@ -267,6 +270,12 @@ static void handleStatus() {
   j += ",\"records\":" + String(datalog::recordCount());
   j += ",\"sd\":" + String(datalog::sdPresent() ? "true" : "false");
   j += ",\"rssi\":" + String(WiFi.RSSI());
+  ui_task::Info si = ui_task::info();
+  j += ",\"fw\":\"" + String(FW_VERSION) + "\"";
+  j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
+       String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +
+       ",\"frames\":" + String(si.frames) + ",\"strips\":" + String(si.strips) +
+       ",\"psram_kb\":" + String(si.psramKB) + "}";
   j += "}";
   server.send(200, "application/json", j);
 }
@@ -483,6 +492,11 @@ void begin() {
   server.on("/log.csv", handleCsv);
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
+  // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
+  server.on("/api/screentest", [] {
+    ui_task::testPattern();
+    server.send(200, "text/plain", "screen test started: red, green, blue, white, black");
+  });
   server.begin();
 }
 

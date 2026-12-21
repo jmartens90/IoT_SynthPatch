@@ -17,6 +17,8 @@ class St7789 {
   void push(const Canvas &c, bool all = false);  // send the changed parts (or everything)
   void backlight(uint8_t level);  // 0 = off .. 255 = full
   void sleep(bool on);            // display controller sleep (backlight separately)
+  void fill(uint16_t colour);     // whole screen one colour, straight to the display (wiring test)
+  uint32_t strips() const { return strips_; }  // strips sent since boot (diagnostics)
   bool started() const { return started_; }
 
  private:
@@ -29,4 +31,5 @@ class St7789 {
   static constexpr int NSTRIPS = Canvas::H / STRIP;
   uint32_t sent_[NSTRIPS] = {};    // hash of every strip as it was last sent
   bool started_ = false;
+  uint32_t strips_ = 0;
 };

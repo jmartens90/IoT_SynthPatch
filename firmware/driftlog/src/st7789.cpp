@@ -95,7 +95,25 @@ void St7789::push(const Canvas &c, bool all) {
     data(buf, sizeof(buf));
     digitalWrite(PIN_TFT_CS, HIGH);
     tftbus::spi().endTransaction();
+    strips_++;
   }
+}
+
+void St7789::fill(uint16_t colour) {
+  if (!started_) return;
+  static uint8_t buf[Canvas::W * 2];  // one row
+  for (int i = 0; i < Canvas::W; i++) {
+    buf[2 * i] = colour >> 8;
+    buf[2 * i + 1] = colour & 0xFF;
+  }
+  tftbus::Lock lk;
+  tftbus::spi().beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
+  digitalWrite(PIN_TFT_CS, LOW);
+  window(0, 0, Canvas::W, Canvas::H);
+  for (int y = 0; y < Canvas::H; y++) data(buf, sizeof(buf));
+  digitalWrite(PIN_TFT_CS, HIGH);
+  tftbus::spi().endTransaction();
+  for (auto &h : sent_) h = 0;  // the next push() sends everything again
 }
 
 void St7789::backlight(uint8_t level) { ledcWrite(BL_CH, level); }

@@ -188,6 +188,12 @@ static void command(String line) {
   if (c == "bipolar" && ch >= 0) return tuner::setBipolar(ch != 0);
   if (c == "fegain") return freq::setFrontEndGain(line.substring(7).toFloat());
   if (c == "flush") return datalog::flush();
+  if (c == "tft") {
+    auto si = ui_task::info();
+    Serial.printf("screen: task %d, picture %d, on %d, frames %u, strips %u, PSRAM %u KB -> test pattern\n",
+                  si.started, si.canvasOk, si.on, si.frames, si.strips, si.psramKB);
+    return ui_task::testPattern();
+  }
   if (c == "days")
     return datalog::listDays([](uint32_t d, size_t b) { Serial.printf("  %u  %u bytes\n", d, (unsigned)b); });
   if (c == "reboot") {
@@ -209,7 +215,7 @@ static void command(String line) {
   Serial.println("per oscillator (ch 0 = J26->J23, 1 = J28->J22):\n"
                  "  hold <ch>, free <ch>, lock <ch>, resetcorr <ch>, target <ch> <Hz>, base <ch> <V>,\n"
                  "  gain <ch> <0..1>, maxcorr <ch> <V>\n"
-                 "global: status, bipolar 0|1 (SW3), fegain <1|0.27>, flush, days, reboot");
+                 "global: status, bipolar 0|1 (SW3), fegain <1|0.27>, flush, days, tft, reboot");
 }
 
 // ---------------------------------------------------------------- setup / loop
