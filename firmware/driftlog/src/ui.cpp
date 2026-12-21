@@ -76,8 +76,17 @@ std::string Number::value() const {
 
 void Number::change(int d) {
   float v = get_();
-  if (scale_ == Scale::Log) v *= std::pow(1.0f + step_, (float)d);
-  else v += step_ * d;
+  if (scale_ == Scale::Log) {
+    float nv = v * std::pow(1.0f + step_, (float)d);
+    // Whole numbers (ms): round, and always move at least 1, or 1 ms * 1.12 would stay 1 ms.
+    if (decimals_ == 0) {
+      nv = std::round(nv);
+      if (nv == std::round(v)) nv = std::round(v) + d;
+    }
+    v = nv;
+  } else {
+    v += step_ * d;
+  }
   v = v < min_ ? min_ : (v > max_ ? max_ : v);
   if (scale_ == Scale::Linear) v = std::round(v / step_) * step_;  // no 0.30000001 values
   set_(v);
@@ -333,14 +342,14 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Number>("Offset", [o] { return o->offset; }, [o](float v) { o->offset = v; }, -5.0f, 5.0f,
                                  0.1f, S::Linear, "V", 1))->showIf(lfo);
     auto env = is({OutMode::Envelope});
-    add(std::make_unique<Number>("Attack", [o] { return o->attack; }, [o](float v) { o->attack = v; }, 0.001f, 10.0f,
-                                 0.12f, S::Log, "s", 3))->showIf(env);
-    add(std::make_unique<Number>("Decay", [o] { return o->decay; }, [o](float v) { o->decay = v; }, 0.001f, 10.0f,
-                                 0.12f, S::Log, "s", 3))->showIf(env);
+    add(std::make_unique<Number>("Attack", [o] { return o->attack * 1000; }, [o](float v) { o->attack = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);  // stored in s, shown in ms
+    add(std::make_unique<Number>("Decay", [o] { return o->decay * 1000; }, [o](float v) { o->decay = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);  // stored in s, shown in ms
     add(std::make_unique<Number>("Sustain", [o] { return o->sustain * 100; }, [o](float v) { o->sustain = v / 100; },
                                  0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf(env);
-    add(std::make_unique<Number>("Release", [o] { return o->release; }, [o](float v) { o->release = v; }, 0.001f,
-                                 10.0f, 0.12f, S::Log, "s", 3))->showIf(env);
+    add(std::make_unique<Number>("Release", [o] { return o->release * 1000; }, [o](float v) { o->release = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);
     add(std::make_unique<Number>("Peak", [o] { return o->peak; }, [o](float v) { o->peak = v; }, 0.0f, 10.0f, 0.1f,
                                  S::Linear, "V", 1))->showIf(env);
     add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),

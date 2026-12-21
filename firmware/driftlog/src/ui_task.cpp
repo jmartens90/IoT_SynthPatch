@@ -32,6 +32,10 @@ static bool dirty = false;           // settings changed, not yet saved
 static uint32_t dirtyMs = 0;
 static volatile bool taskStarted = false, canvasGood = false, testReq = false;
 static volatile uint32_t frames = 0;
+// A patch sent from the web page waits here until the ui task (which owns cfg) takes it.
+static patch::Settings webPatch;
+static volatile bool webPatchReady = false;
+static portMUX_TYPE webPatchMux = portMUX_INITIALIZER_UNLOCKED;
 
 // ---------------------------------------------------------------- settings in flash
 static void load() {
@@ -233,6 +237,19 @@ static void task(void *) {
       }
       tft.backlight(cfg.screen.brightness * 255 / 100);
     }
+    if (webPatchReady) {  // a patch from the web page: copy only the "sound" parts
+      portENTER_CRITICAL(&webPatchMux);
+      patch::Settings w = webPatch;
+      webPatchReady = false;
+      portEXIT_CRITICAL(&webPatchMux);
+      memcpy(cfg.out, w.out, sizeof(cfg.out));
+      cfg.voct[0] = w.voct[0];
+      cfg.voct[1] = w.voct[1];
+      cfg.midi = w.midi;
+      cfg.clock = w.clock;
+      cfg.seq = w.seq;
+      host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
+    }
     panel::State ps = modengine::live().panel;
 
     // --- collect input events (edges)
@@ -346,6 +363,20 @@ void start() {
 }
 
 patch::Settings settings() { return cfg; }
+
+patch::Settings settingsForEdit() {
+  portENTER_CRITICAL(&webPatchMux);
+  patch::Settings s = webPatchReady ? webPatch : cfg;
+  portEXIT_CRITICAL(&webPatchMux);
+  return s;
+}
+
+void requestPatch(const patch::Settings &s) {
+  portENTER_CRITICAL(&webPatchMux);  // 2 KB copy with interrupts off on this core: a few us
+  webPatch = s;
+  webPatchReady = true;
+  portEXIT_CRITICAL(&webPatchMux);
+}
 
 Info info() {
   return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), (uint32_t)(ESP.getPsramSize() / 1024)};

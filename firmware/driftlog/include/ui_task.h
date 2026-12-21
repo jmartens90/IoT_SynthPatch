@@ -12,6 +12,11 @@ namespace ui_task {
 const patch::Settings &begin();  // loads the settings from flash, starts the screen
 void start();                    // starts the task (after modengine::begin)
 patch::Settings settings();      // a copy of the current settings
+// From the web page (another task): replace the patch part of the settings (outputs, V/oct,
+// MIDI, clock, sequencer). The ui task applies it at its next frame; screen/WiFi stay as they are.
+void requestPatch(const patch::Settings &s);
+// The settings to edit from the web: a patch sent but not applied yet, else the current ones.
+patch::Settings settingsForEdit();
 
 // The WiFi mode chosen in the menu; main.cpp's loop applies it (WiFi calls belong there).
 patch::WifiMode wifiRequest();

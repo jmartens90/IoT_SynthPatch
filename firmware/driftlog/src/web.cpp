@@ -11,6 +11,7 @@
 #include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
+#include "webpatch.h"
 
 extern const char *FW_VERSION;  // main.cpp
 
@@ -77,7 +78,8 @@ canvas{width:100%;height:190px;background:#0b0b0b;border:1px solid #2a2a2a;borde
 .hint{color:#888;font-size:12px}
 .ok{color:#6c6}.bad{color:#e66}
 </style></head><body>
-<header><h1>SynthPatch drift log <span id="clock" class="hint"></span></h1></header>
+<header><h1>SynthPatch drift log <span id="clock" class="hint"></span></h1>
+<nav class="row"><a href="/patch#seq">Sequencer</a> &middot; <a href="/patch#outs">Outputs</a> &middot; <a href="/patch#patches">Patches</a></nav></header>
 <main>
 <div class="cards" id="common"></div>
 <div id="oscs"></div>
@@ -283,6 +285,10 @@ static void handleStatus() {
     j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
          ",\"last_ch\":" + String(ml.midiLastCh) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
+    // Sequencer / clock, for the step highlight on the Sequencer tab
+    j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
+         ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
+         ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +
@@ -517,6 +523,7 @@ void begin() {
   server.on("/log.csv", handleCsv);
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
+  webpatch::begin(server);  // /patch page: sequencer, outputs, patches
   // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
   server.on("/api/screentest", [] {
     ui_task::testPattern();

@@ -1,0 +1,192 @@
+// patchio.h - a patch as text: every setting has a name ("out3.rate", "seq.notes", ...).
+//
+// Used for the web pages (JSON out, "name=value" in) and for the patch files on the flash
+// (/patches/<name>.txt, one "name=value" per line). Because every value is stored by NAME and
+// not as raw bytes, a patch file still loads after a firmware update that adds new settings:
+// missing names keep their default, unknown names are skipped.
+//
+// What is in a patch: the 8 CV outputs (mode, gate, LFO, envelope ...), what the two V/oct
+// jacks do, MIDI, clock and sequencer. NOT in a patch: screen, WiFi and the VCO calibration
+// direction, because those belong to the module, not to a sound.
+//
+// Plain C++ (no Arduino), so it can be tested on a PC: tools/test_patchio.cpp.
+//
+// C++ lesson: forEachField() is a "visitor". It walks over every setting once and calls the
+// function you give it with the setting's name and a Field describing where it lives. toJson,
+// set and toText all reuse that one list, so a new setting only has to be added in ONE place.
+// The function parameter is a template (`class F`), so any lambda can be passed in.
+#pragma once
+#include <stdint.h>
+#include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
+
+#include <string>
+
+#include "patch.h"
+
+namespace patchio {
+
+// Where one setting lives and what it may hold.
+struct Field {
+  enum Type : uint8_t { U8, F32, Ms, Notes } type;  // Ms: stored in seconds, written in ms
+  void *ptr;        // points INTO the Settings struct
+  float min, max;   // allowed range (U8: index range, F32: value range)
+  const char *const *names = nullptr;  // for choices: the text for each index (for the web page)
+};
+
+template <class F>
+void forEachField(patch::Settings &s, F f) {
+  using namespace patch;
+  char key[24];
+  for (int i = 0; i < NUM_OUT; i++) {
+    OutCfg &o = s.out[i];
+    auto k = [&](const char *name) {  // "out1.mode" ... "out8.sync" (1-based like CV1..CV8)
+      snprintf(key, sizeof(key), "out%d.%s", i + 1, name);
+      return key;
+    };
+    f(k("mode"), Field{Field::U8, &o.mode, 0, (float)OutMode::COUNT - 1, OUT_MODE_NAMES});
+    f(k("gate"), Field{Field::U8, &o.trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("shape"), Field{Field::U8, &o.shape, 0, 3, SHAPE_NAMES});
+    f(k("div"), Field{Field::U8, &o.div, 0, DIV_COUNT - 1, DIV_NAMES});
+    f(k("sync"), Field{Field::U8, &o.sync, 0, 1});
+    f(k("rate"), Field{Field::F32, &o.rate, 0.01f, 50.0f});
+    f(k("depth"), Field{Field::F32, &o.depth, 0.0f, 10.0f});
+    f(k("offset"), Field{Field::F32, &o.offset, -5.0f, 5.0f});
+    f(k("attack_ms"), Field{Field::Ms, &o.attack, 1.0f, 10000.0f});
+    f(k("decay_ms"), Field{Field::Ms, &o.decay, 1.0f, 10000.0f});
+    f(k("sustain"), Field{Field::F32, &o.sustain, 0.0f, 1.0f});
+    f(k("release_ms"), Field{Field::Ms, &o.release, 1.0f, 10000.0f});
+    f(k("peak"), Field{Field::F32, &o.peak, -5.0f, 10.0f});
+    f(k("fixed"), Field{Field::F32, &o.fixedV, -5.0f, 10.0f});
+  }
+  f("voct.a", Field{Field::U8, &s.voct[0], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
+  f("voct.b", Field{Field::U8, &s.voct[1], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
+  f("midi.channel", Field{Field::U8, &s.midi.channel, 0, 16});
+  f("midi.voices", Field{Field::U8, &s.midi.voices, 1, 2});
+  f("midi.zeronote", Field{Field::U8, &s.midi.zeroNote, 0, 127});
+  f("midi.bend", Field{Field::U8, &s.midi.bendRange, 0, 24});
+  f("midi.driftcorr", Field{Field::U8, &s.midi.driftCorr, 0, 1});
+  f("clock.source", Field{Field::U8, &s.clock.source, 0, (float)ClockSrc::COUNT - 1, CLOCK_SRC_NAMES});
+  f("clock.bpm", Field{Field::F32, &s.clock.bpm, 20.0f, 300.0f});
+  f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_MAX});
+  f("seq.div", Field{Field::U8, &s.seq.div, 0, DIV_COUNT - 1, DIV_NAMES});
+  f("seq.gate", Field{Field::U8, &s.seq.gateLen, 5, 100});
+  f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
+}
+
+// One value as text: "3", "1.25", "36,48,0,..."
+inline std::string valueText(const Field &fd) {
+  char b[16];
+  switch (fd.type) {
+    case Field::U8: return std::to_string(*(uint8_t *)fd.ptr);
+    case Field::F32: snprintf(b, sizeof(b), "%g", *(float *)fd.ptr); return b;
+    case Field::Ms: snprintf(b, sizeof(b), "%g", roundf(*(float *)fd.ptr * 10000.0f) / 10.0f); return b;
+    case Field::Notes: {
+      std::string out;
+      for (int i = 0; i < patch::SEQ_MAX; i++) out += (i ? "," : "") + std::to_string(((uint8_t *)fd.ptr)[i]);
+      return out;
+    }
+  }
+  return "";
+}
+
+// Change one setting from text. Out-of-range values are clamped, so a typo can't put a
+// mode number into the struct that the engine doesn't know. false = unknown name or no number.
+inline bool set(patch::Settings &s, const std::string &key, const std::string &value) {
+  bool found = false, ok = false;
+  forEachField(s, [&](const char *name, const Field &fd) {
+    if (found || key != name) return;
+    found = true;
+    auto clampf = [&](float v) { return v < fd.min ? fd.min : v > fd.max ? fd.max : v; };
+    char *end = nullptr;
+    if (fd.type == Field::Notes) {  // "36,48,0,43" - fewer than 16 = the rest become rests
+      uint8_t *n = (uint8_t *)fd.ptr;
+      const char *p = value.c_str();
+      for (int i = 0; i < patch::SEQ_MAX; i++) {
+        long v = strtol(p, &end, 10);
+        n[i] = end == p ? 0 : (uint8_t)clampf((float)v);
+        p = *end == ',' ? end + 1 : end;
+      }
+      ok = true;
+      return;
+    }
+    float v = strtof(value.c_str(), &end);
+    if (end == value.c_str()) return;  // not a number
+    if (fd.type == Field::U8) *(uint8_t *)fd.ptr = (uint8_t)(clampf(v) + 0.5f);
+    else if (fd.type == Field::Ms) *(float *)fd.ptr = clampf(v) / 1000.0f;
+    else *(float *)fd.ptr = clampf(v);
+    ok = true;
+  });
+  return ok;
+}
+
+// The patch file: "name=value" lines.
+inline std::string toText(patch::Settings &s) {
+  std::string out;
+  forEachField(s, [&](const char *name, const Field &fd) { out += std::string(name) + "=" + valueText(fd) + "\n"; });
+  return out;
+}
+
+// Reads a patch file over `s` (start from defaults for a clean load). Returns how many
+// settings were recognised.
+inline int fromText(patch::Settings &s, const std::string &text) {
+  int n = 0;
+  size_t pos = 0;
+  while (pos < text.size()) {
+    size_t nl = text.find('\n', pos);
+    if (nl == std::string::npos) nl = text.size();
+    std::string line = text.substr(pos, nl - pos);
+    pos = nl + 1;
+    if (!line.empty() && line.back() == '\r') line.pop_back();  // a file edited on Windows
+    size_t eq = line.find('=');
+    if (eq == std::string::npos || line[0] == '#') continue;  // # = comment
+    if (set(s, line.substr(0, eq), line.substr(eq + 1))) n++;
+  }
+  return n;
+}
+
+// For the web page: {"out1.mode":3, ..., "seq.notes":[36,48,...]}
+inline std::string toJson(patch::Settings &s) {
+  std::string out = "{";
+  forEachField(s, [&](const char *name, const Field &fd) {
+    if (out.size() > 1) out += ",";
+    std::string v = valueText(fd);
+    out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes ? "[" + v + "]" : v);
+  });
+  return out + "}";
+}
+
+// The lists of choice names, for the web page's drop-down menus: {"out1.mode":["Off","LFO",...],...}
+// Only the first output's keys are listed ("out.mode"), the other 7 use the same lists.
+inline std::string choicesJson() {
+  patch::Settings s;
+  std::string out = "{";
+  forEachField(s, [&](const char *name, const Field &fd) {
+    if (!fd.names) return;
+    std::string key = name;
+    if (key.rfind("out", 0) == 0) {
+      if (key.rfind("out1.", 0) != 0) return;
+      key = "out" + key.substr(4);  // "out1.mode" -> "out.mode"
+    }
+    if (out.size() > 1) out += ",";
+    out += "\"" + key + "\":[";
+    for (int i = (int)fd.min; i <= (int)fd.max; i++) out += std::string(i > fd.min ? "," : "") + "\"" + fd.names[i] + "\"";
+    out += "]";
+  });
+  return out + "}";
+}
+
+// A safe file name for a patch: letters, digits, space, - and _, at most 24 characters.
+inline std::string cleanName(const std::string &in) {
+  std::string out;
+  for (char c : in) {
+    bool okc = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ';
+    if (okc && out.size() < 24) out += c;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  size_t first = out.find_first_not_of(' ');
+  return first == std::string::npos ? "" : out.substr(first);
+}
+
+}  // namespace patchio

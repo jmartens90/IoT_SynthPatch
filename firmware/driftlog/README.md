@@ -192,3 +192,19 @@ All settings are saved in flash 3 s after the last change (NVS "app").
 
 The screen and the SD card share one SPI bus (`tftbus.cpp` lock); the DACs and LEDs share the other (lock in `voct.cpp`).
 Not tested on the board yet: the screen on V2 (headers), MIDI on V2, the mute LED order (DS4 assumed above CV1).
+
+## Web: Sequencer, Outputs, Patches (v3.5)
+
+`http://<ip>/patch` (links at the top of the drift log page) has three tabs:
+
+- **Sequencer**: steps, step length, gate %, clock source + BPM, V/oct A/B function, a note per step,
+  shift / transpose / random / clear. The step that plays now is highlighted.
+- **Outputs**: every CV output (mode, gate, LFO, envelope in ms, ...) and the MIDI settings.
+- **Patches**: save the current setup under a name, load, overwrite, delete, start a new one,
+  download all patches to your PC and upload patch files again.
+
+Every change on these pages is sent to the module at once. A patch = CV outputs + gates, V/oct
+functions, MIDI, clock and sequencer (not screen, WiFi or the VCO calibration). Patch files are
+text (`/patches/<name>.txt` on the flash, `name=value` per line, see `include/patchio.h`), so old
+patches still load after an update that adds settings. REST API: see the top of `src/webpatch.cpp`.
+Envelope times are in ms (screen and web), sustain is a %.

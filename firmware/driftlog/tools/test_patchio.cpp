@@ -1,0 +1,38 @@
+// PC test for patchio.h:  g++ -std=c++17 -Iinclude tools/test_patchio.cpp -o /tmp/tp && /tmp/tp
+#include "patchio.h"
+
+#include <cassert>
+#include <cstdio>
+
+int main() {
+  patch::Settings a;
+  a.out[2].mode = patch::OutMode::Envelope;
+  a.out[2].attack = 0.005f;
+  a.out[2].release = 1.25f;
+  a.seq.note[3] = 60;
+  a.clock.bpm = 133.5f;
+  // Text round trip: write a patch file, read it into fresh defaults, same settings again.
+  std::string txt = patchio::toText(a);
+  patch::Settings b;
+  int n = patchio::fromText(b, txt);
+  assert(b.out[2].mode == patch::OutMode::Envelope);
+  assert(fabsf(b.out[2].attack - 0.005f) < 1e-6f);
+  assert(fabsf(b.out[2].release - 1.25f) < 1e-6f);
+  assert(b.seq.note[3] == 60 && b.clock.bpm == 133.5f);
+  assert(patchio::toText(b) == txt);
+  printf("round trip ok, %d settings\n", n);
+  // set(): clamps, rejects unknown names and non-numbers
+  assert(patchio::set(b, "out1.mode", "99") && (int)b.out[0].mode == (int)patch::OutMode::COUNT - 1);
+  assert(!patchio::set(b, "out9.mode", "1"));
+  assert(!patchio::set(b, "clock.bpm", "fast"));
+  assert(patchio::set(b, "seq.notes", "36,,48") && b.seq.note[0] == 36 && b.seq.note[1] == 0 && b.seq.note[2] == 48 &&
+         b.seq.note[3] == 0);
+  assert(patchio::set(b, "out4.attack_ms", "20") && fabsf(b.out[3].attack - 0.02f) < 1e-6f);
+  // Windows line ends and comments in a file
+  patch::Settings c;
+  assert(patchio::fromText(c, "# my patch\r\nclock.bpm=90\r\nnot.a.key=1\r\n") == 1 && c.clock.bpm == 90);
+  assert(patchio::cleanName("  ../My Patch!*") == "My Patch");
+  printf("json %zu bytes, choices %zu bytes\n", patchio::toJson(a).size(), patchio::choicesJson().size());
+  printf("%s\n", patchio::choicesJson().substr(0, 120).c_str());
+  printf("all patchio tests passed\n");
+}
