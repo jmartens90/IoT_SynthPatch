@@ -36,6 +36,7 @@
 #include "ui_task.h"
 #include "voct.h"
 #include "web.h"
+#include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
 const char *FW_VERSION = "driftlog-3.10";
@@ -253,14 +254,9 @@ void setup() {
   modengine::begin(cfg);
   ui_task::start();
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // power save makes OTA stall
-  WiFi.setHostname("synthpatch");
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(200);
-  Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "FAILED (keeps retrying)",
+  // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
+  wifinet::begin();
+  Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "no known network (hotspot SynthPatch-Setup)",
                 WiFi.localIP().toString().c_str());
 
   // The clock counts UTC (the log uses UTC); TZ = Belgian time, only for the clock on the screen.
@@ -299,14 +295,13 @@ static void wifiManage() {
     if (!timeValid() && millis() < 120000) return;  // wait for NTP (max 2 min after boot)
     Serial.println("WiFi off (logging continues)");
     ArduinoOTA.end();
+    wifinet::radioOff();
     WiFi.disconnect(true);
     WiFi.mode(WIFI_OFF);
   } else {
     if (applied == patch::WifiMode::Off) {
       Serial.println("WiFi on");
-      WiFi.mode(WIFI_STA);
-      WiFi.setHostname("synthpatch");
-      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      wifinet::radioOn();
       otaRestart = true;  // ArduinoOTA + mDNS again once connected
     }
     WiFi.setSleep(want == patch::WifiMode::PowerSave);
@@ -316,6 +311,7 @@ static void wifiManage() {
 
 void loop() {
   wifiManage();
+  wifinet::loop();
   if (otaRestart && WiFi.isConnected()) {
     otaRestart = false;
     ArduinoOTA.begin();

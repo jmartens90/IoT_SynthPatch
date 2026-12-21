@@ -1,0 +1,468 @@
+// wifinet.cpp - see wifinet.h.
+//
+// C++ lesson: the state machine. loop() is called thousands of times a second and must never
+// wait, so instead of "connect, wait 15 s, try the next one" the code remembers WHERE it is
+// (st, tryIdx, since) and on every call only checks whether it is time for the next step.
+#include "wifinet.h"
+
+#include <DNSServer.h>
+#include <Preferences.h>
+#include <WiFi.h>
+
+#include <algorithm>
+
+#include "secrets.h"
+
+namespace wifinet {
+
+const char *const AP_SSID = "SynthPatch-Setup";
+const char *const AP_PASS = "synthpatch";
+
+struct Net {
+  std::string ssid, pass;
+};
+
+static SemaphoreHandle_t mtx;  // guards nets, scanList and the requests below
+struct Lock {
+  Lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(mtx); }
+};
+static std::vector<Net> nets;                                 // saved networks
+static std::vector<std::pair<std::string, int>> scanList;    // last scan, strongest first
+static bool scanBusy = false, scanWanted = false;
+static std::string wantConnect;                               // a request from the UI / web
+static volatile State st = State::Off;
+static volatile bool apOn = false;
+static std::string curSsid;
+static DNSServer dns;
+
+// The networks to try, in order, and where we are
+static std::vector<Net> tryList;
+static size_t tryIdx = 0;
+static uint32_t since = 0;      // when the current step started (millis)
+static uint32_t lostAt = 0;     // when the connection dropped (0 = not lost)
+static uint32_t lastLook = 0;   // hotspot: last look for a known network
+static uint32_t apCloseAt = 0;  // connected while the hotspot is open: close it at this time
+
+static constexpr uint32_t TRY_MS = 12000;      // per network
+static constexpr uint32_t LOST_MS = 30000;     // connection gone this long -> look again
+static constexpr uint32_t LOOK_MS = 60000;     // hotspot: look for known networks this often
+
+// ---------------------------------------------------------------- saved networks (flash)
+static void saveNets() {
+  Preferences p;
+  if (!p.begin("wifi", false)) return;
+  p.putUChar("n", (uint8_t)nets.size());
+  for (size_t i = 0; i < nets.size(); i++) {
+    p.putString(("s" + std::to_string(i)).c_str(), nets[i].ssid.c_str());
+    p.putString(("p" + std::to_string(i)).c_str(), nets[i].pass.c_str());
+  }
+  p.end();
+}
+
+static void loadNets() {
+  Preferences p;
+  bool have = false;
+  if (p.begin("wifi", true)) {
+    int n = p.getUChar("n", 0xFF);
+    if (n != 0xFF) {
+      have = true;
+      for (int i = 0; i < n && i < MAX_NETS; i++) {
+        String s = p.getString(("s" + std::to_string(i)).c_str(), "");
+        String pw = p.getString(("p" + std::to_string(i)).c_str(), "");
+        if (s.length()) nets.push_back({s.c_str(), pw.c_str()});
+      }
+    }
+    p.end();
+  }
+  // First boot with this firmware: start with the network from secrets.h
+  if (!have && strcmp(WIFI_SSID, "your-ssid") != 0) {
+    nets.push_back({WIFI_SSID, WIFI_PASS});
+    saveNets();
+  }
+}
+
+// ---------------------------------------------------------------- hotspot
+static void apStart() {
+  if (apOn) return;
+  WiFi.mode(WIFI_AP_STA);  // the hotspot, and still able to scan / join
+  WiFi.softAP(AP_SSID, AP_PASS);
+  dns.start(53, "*", WiFi.softAPIP());  // every name -> this module, so phones show the setup page
+  apOn = true;
+  lastLook = millis();
+  Serial.printf("wifi: hotspot %s (password %s), http://%s/wifi\n", AP_SSID, AP_PASS,
+                WiFi.softAPIP().toString().c_str());
+}
+
+static void apStop() {
+  if (!apOn) return;
+  dns.stop();
+  WiFi.softAPdisconnect(true);
+  WiFi.mode(WIFI_STA);
+  apOn = false;
+  Serial.println("wifi: hotspot closed");
+}
+
+// ---------------------------------------------------------------- connecting
+// Builds the list to try from a scan: the saved networks that are in range, strongest first.
+static void buildTryList(int found) {
+  tryList.clear();
+  std::vector<std::pair<int, Net>> c;
+  {
+    Lock lk;
+    for (const auto &n : nets) {
+      int best = -1000;
+      for (int i = 0; i < found; i++)
+        if (WiFi.SSID(i) == n.ssid.c_str()) best = std::max(best, (int)WiFi.RSSI(i));
+      if (best > -1000) c.push_back({best, n});
+    }
+  }
+  std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+  for (auto &x : c) tryList.push_back(x.second);
+  tryIdx = 0;
+}
+
+// Keeps the last scan for the screen and the web page.
+static void keepScan(int found) {
+  std::vector<std::pair<std::string, int>> l;
+  for (int i = 0; i < found; i++) {
+    std::string s = WiFi.SSID(i).c_str();
+    if (s.empty()) continue;  // hidden network
+    auto it = std::find_if(l.begin(), l.end(), [&](const auto &x) { return x.first == s; });
+    if (it == l.end()) l.push_back({s, WiFi.RSSI(i)});
+    else it->second = std::max(it->second, (int)WiFi.RSSI(i));  // same name, several routers
+  }
+  std::sort(l.begin(), l.end(), [](const auto &a, const auto &b) { return a.second > b.second; });
+  Lock lk;
+  scanList = l;
+  scanBusy = false;
+}
+
+static void tryNext() {
+  if (tryIdx >= tryList.size()) {  // nothing (more) to try
+    st = State::Hotspot;
+    apStart();
+    return;
+  }
+  const Net &n = tryList[tryIdx++];
+  Serial.printf("wifi: trying %s\n", n.ssid.c_str());
+  WiFi.begin(n.ssid.c_str(), n.pass.c_str());
+  st = State::Connecting;
+  since = millis();
+}
+
+void begin() {
+  mtx = xSemaphoreCreateMutex();
+  loadNets();
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);  // power save makes OTA stall
+  WiFi.setHostname("synthpatch");
+  WiFi.setAutoReconnect(true);
+  int found = WiFi.scanNetworks();  // blocking, ~2 s
+  keepScan(found);
+  buildTryList(found);
+  WiFi.scanDelete();
+  tryNext();
+  // Wait here for the first network (max ~30 s), so NTP and OTA start normally
+  uint32_t t0 = millis();
+  while (st == State::Connecting && millis() - t0 < 30000) {
+    delay(100);
+    if (WiFi.isConnected()) break;
+    if (millis() - since > TRY_MS) tryNext();
+  }
+  loop();
+}
+
+void radioOn() {
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname("synthpatch");
+  {
+    Lock lk;
+    scanWanted = true;  // look for known networks again; the scan decides what to try
+  }
+  tryList.clear();
+  tryIdx = 0;
+  st = State::Connecting;
+  since = millis();
+}
+
+void radioOff() {
+  apStop();
+  st = State::Off;
+}
+
+void loop() {
+  if (st == State::Off) return;
+  if (apOn) dns.processNextRequest();
+  uint32_t now = millis();
+
+  // 1. A finished background scan
+  int sc = WiFi.scanComplete();
+  if (sc >= 0) {
+    keepScan(sc);
+    if (st != State::Connected) {  // looking for a known network?
+      buildTryList(sc);
+      WiFi.scanDelete();
+      if (!tryList.empty()) tryNext();
+      else if (!apOn) {
+        st = State::Hotspot;
+        apStart();
+      }
+    } else {
+      WiFi.scanDelete();
+    }
+  } else if (sc == WIFI_SCAN_FAILED) {
+    bool want;
+    {
+      Lock lk;
+      want = scanWanted;
+      scanWanted = false;
+    }
+    if (want) {
+      WiFi.scanNetworks(true);  // async: the result comes in a later loop()
+      Lock lk;
+      scanBusy = true;
+    }
+  } else if (sc == WIFI_SCAN_RUNNING) {
+    // still scanning
+  }
+
+  // 2. A request to join a network (added on the web or the module)
+  std::string req;
+  {
+    Lock lk;
+    req.swap(wantConnect);
+  }
+  if (!req.empty()) {
+    tryList.clear();
+    {
+      Lock lk;
+      for (auto &n : nets)
+        if (n.ssid == req) tryList.push_back(n);
+    }
+    tryIdx = 0;
+    if (!tryList.empty()) {
+      WiFi.disconnect();
+      tryNext();
+    }
+  }
+
+  // 3. The state machine
+  bool up = WiFi.isConnected();
+  switch (st) {
+    case State::Connecting:
+      if (up) {
+        st = State::Connected;
+        curSsid = WiFi.SSID().c_str();
+        lostAt = 0;
+        Serial.printf("wifi: on %s, http://%s/\n", curSsid.c_str(), WiFi.localIP().toString().c_str());
+        if (apOn) apCloseAt = now + 30000;  // leave the hotspot open a moment: the phone sees "connected"
+      } else if (now - since > TRY_MS) {
+        bool scanning;
+        {
+          Lock lk;
+          scanning = scanBusy || scanWanted;
+        }
+        if (tryIdx < tryList.size()) tryNext();
+        else if (scanning) since = now;  // a scan decides what to try next: wait for it
+        else if (!apOn) {
+          st = State::Hotspot;
+          apStart();
+        } else {
+          st = State::Hotspot;
+        }
+      }
+      break;
+    case State::Connected:
+      if (up) {
+        lostAt = 0;
+        if (apOn && apCloseAt && (int32_t)(now - apCloseAt) > 0) {
+          apCloseAt = 0;
+          apStop();
+        }
+      } else {
+        if (!lostAt) lostAt = now;
+        if (now - lostAt > LOST_MS) {  // gone for good? look for any known network
+          Serial.println("wifi: connection lost, looking again");
+          curSsid.clear();
+          st = State::Connecting;
+          since = now;
+          tryList.clear();
+          tryIdx = 0;
+          Lock lk;
+          scanWanted = true;
+        }
+      }
+      break;
+    case State::Hotspot:
+      // Nobody on the hotspot: every minute look whether a known network has come back
+      if (now - lastLook > LOOK_MS && WiFi.softAPgetStationNum() == 0) {
+        lastLook = now;
+        Lock lk;
+        scanWanted = true;
+      }
+      break;
+    default:
+      break;
+  }
+}
+
+// ---------------------------------------------------------------- for the screen and the web
+State state() { return st; }
+bool hotspot() { return apOn; }
+std::string ssid() { return st == State::Connected ? curSsid : std::string(); }
+std::string apIp() { return WiFi.softAPIP().toString().c_str(); }
+
+std::vector<std::string> saved() {
+  Lock lk;
+  std::vector<std::string> l;
+  for (auto &n : nets) l.push_back(n.ssid);
+  return l;
+}
+
+void add(const std::string &ssid, const std::string &pass) {
+  if (ssid.empty()) return;
+  {
+    Lock lk;
+    auto it = std::find_if(nets.begin(), nets.end(), [&](const Net &n) { return n.ssid == ssid; });
+    if (it != nets.end()) it->pass = pass;  // new password for a known network
+    else {
+      if ((int)nets.size() >= MAX_NETS) nets.erase(nets.begin());  // full: drop the oldest
+      nets.push_back({ssid, pass});
+    }
+    saveNets();
+    wantConnect = ssid;
+  }
+}
+
+void forget(const std::string &ssid) {
+  Lock lk;
+  nets.erase(std::remove_if(nets.begin(), nets.end(), [&](const Net &n) { return n.ssid == ssid; }), nets.end());
+  saveNets();
+}
+
+void connect(const std::string &ssid) {
+  Lock lk;
+  wantConnect = ssid;
+}
+
+void scan() {
+  Lock lk;
+  if (!scanBusy) scanWanted = true;
+  scanBusy = true;
+}
+
+bool scanResults(std::vector<std::pair<std::string, int>> &out) {
+  Lock lk;
+  out = scanList;
+  return !scanBusy;
+}
+
+// ---------------------------------------------------------------- web: /wifi
+static WebServer *srv = nullptr;
+
+static String jsonStr(const std::string &s) {
+  String o = "\"";
+  for (char c : s) {
+    if (c == '"' || c == '\\') o += '\\';
+    if ((uint8_t)c < 0x20) continue;
+    o += c;
+  }
+  return o + "\"";
+}
+
+static void apiStatus() {
+  const char *names[] = {"off", "connecting", "connected", "hotspot"};
+  String j = "{\"state\":\"" + String(names[(int)st]) + "\",\"ssid\":" + jsonStr(ssid()) +
+             ",\"ip\":\"" + (WiFi.isConnected() ? WiFi.localIP().toString() : String("")) + "\",\"hotspot\":" +
+             (apOn ? "true" : "false") + ",\"ap_ssid\":\"" + AP_SSID + "\",\"ap_ip\":\"" + WiFi.softAPIP().toString() +
+             "\",\"saved\":[";
+  auto s = saved();
+  for (size_t i = 0; i < s.size(); i++) j += (i ? "," : "") + jsonStr(s[i]);
+  j += "],\"scan\":[";
+  std::vector<std::pair<std::string, int>> l;
+  bool done = scanResults(l);
+  for (size_t i = 0; i < l.size(); i++) j += String(i ? "," : "") + "{\"ssid\":" + jsonStr(l[i].first) + ",\"rssi\":" + l[i].second + "}";
+  j += "],\"scanning\":" + String(done ? "false" : "true") + "}";
+  srv->send(200, "application/json", j);
+}
+
+static const char WIFI_PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SynthPatch WiFi</title><style>
+body{font:15px system-ui,sans-serif;margin:0;background:#0d0e10;color:#e4e4e4}
+header{padding:12px 16px;background:linear-gradient(#202328,#16181b);border-bottom:1px solid #000}
+h1{font-size:17px;margin:0;letter-spacing:3px;font-weight:800}h1 span{color:#ffb020}
+main{padding:12px 16px;max-width:560px}h2{font-size:12px;color:#8a8f98;letter-spacing:2px;text-transform:uppercase;margin:20px 0 8px}
+.net{display:flex;align-items:center;gap:10px;background:#1b1d21;border:1px solid #000;border-radius:8px;padding:10px 12px;margin:6px 0;cursor:pointer}
+.net:hover{border-color:#ffb020}.net b{flex:1}.bars{font-size:12px;color:#8a8f98}
+button,input{background:#26292e;color:#eee;border:1px solid #3a3e45;border-radius:6px;padding:8px 12px;font:inherit}
+button.pri{background:#ffb020;color:#111;border-color:#ffb020;font-weight:700}input{width:100%;margin:6px 0}
+.st{background:#1b1d21;border-radius:8px;padding:12px;border-left:4px solid #ffb020}.hint{color:#8a8f98;font-size:13px}
+a{color:#ffb020}
+</style></head><body><header><h1>SYNTH<span>PATCH</span> WiFi</h1></header><main>
+<div class="st" id="st">&hellip;</div>
+<h2>Saved networks</h2><div id="saved"></div>
+<h2>Networks in range <button onclick="scan()" style="padding:3px 10px;font-size:12px">scan again</button></h2><div id="scan"></div>
+<div id="add" style="display:none"><h2>Join <span id="an"></span></h2>
+ <input id="ssid" placeholder="network name"><input id="pass" type="password" placeholder="password">
+ <label class="hint"><input type="checkbox" style="width:auto" onchange="pass.type=this.checked?'text':'password'"> show password</label><br><br>
+ <button class="pri" onclick="add()">Save and connect</button></div>
+<p><button onclick="other()">Add a network that isn't listed</button></p>
+<p class="hint">The module remembers up to 8 networks and joins the strongest one in range. If none is there it opens the hotspot <b>SynthPatch-Setup</b> (password <b>synthpatch</b>) and this page is at <b>http://192.168.4.1/wifi</b>.</p>
+<p><a href="/patch">&larr; patch editor</a> &middot; <a href="/">drift log</a></p>
+</main><script>
+const $=id=>document.getElementById(id),esc=s=>s.replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const bars=r=>r>-55?'&#9601;&#9603;&#9605;&#9607;':r>-67?'&#9601;&#9603;&#9605;':r>-78?'&#9601;&#9603;':'&#9601;';
+let S={};
+async function load(){S=await (await fetch('/api/wifi')).json();
+ $('st').innerHTML=S.state=='connected'?`Connected to <b>${esc(S.ssid)}</b><br><span class="hint">open <a href="http://${S.ip}/patch">http://${S.ip}/patch</a></span>`:
+  S.state=='connecting'?'Connecting&hellip;':S.state=='hotspot'?`No known network: hotspot <b>${S.ap_ssid}</b> is open (${S.ap_ip})`:'WiFi is off';
+ if(S.hotspot&&S.state=='connected')$('st').innerHTML+='<br><span class="hint">The hotspot closes in a moment. Join the same network on this phone/PC to keep using the module.</span>';
+ $('saved').innerHTML=S.saved.length?S.saved.map(s=>`<div class="net"><b>${esc(s)}</b><button onclick="con(event,this)" data-s="${esc(s)}">connect</button><button onclick="del(event,this)" data-s="${esc(s)}">forget</button></div>`).join(''):'<p class="hint">none yet</p>';
+ $('scan').innerHTML=S.scanning&&!S.scan.length?'<p class="hint">scanning&hellip;</p>':S.scan.map(n=>`<div class="net" onclick="pick(this)" data-s="${esc(n.ssid)}"><b>${esc(n.ssid)}</b><span class="bars">${bars(n.rssi)} ${n.rssi} dBm</span>${S.saved.includes(n.ssid)?'<span class="hint">saved</span>':''}</div>`).join('');}
+function pick(e){$('add').style.display='';$('ssid').value=e.dataset.s;$('an').textContent=e.dataset.s;$('pass').focus();}
+function other(){$('add').style.display='';$('ssid').value='';$('an').textContent='a network';$('ssid').focus();}
+const post=u=>fetch(u,{method:'POST'});
+async function add(){const s=$('ssid').value.trim();if(!s)return;await post(`/api/wifi/add?ssid=${encodeURIComponent(s)}&pass=${encodeURIComponent($('pass').value)}`);$('add').style.display='none';$('pass').value='';
+ $('st').innerHTML='Saved. Connecting to <b>'+esc(s)+'</b>&hellip; If this device was on the hotspot, join that network too and open the module again.';setTimeout(load,4000);}
+async function del(ev,b){ev.stopPropagation();if(confirm('Forget '+b.dataset.s+'?')){await post('/api/wifi/forget?ssid='+encodeURIComponent(b.dataset.s));load();}}
+async function con(ev,b){ev.stopPropagation();await post('/api/wifi/connect?ssid='+encodeURIComponent(b.dataset.s));setTimeout(load,3000);}
+async function scan(){await post('/api/wifi/scan');setTimeout(load,300);setTimeout(load,4000);}
+load();scan();setInterval(load,5000);
+</script></body></html>)HTML";
+
+void addRoutes(WebServer &server) {
+  srv = &server;
+  server.on("/wifi", [] { srv->send_P(200, "text/html", WIFI_PAGE); });
+  server.on("/api/wifi", apiStatus);
+  server.on("/api/wifi/scan", HTTP_POST, [] {
+    scan();
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/wifi/add", HTTP_POST, [] {
+    std::string s = srv->arg("ssid").c_str(), p = srv->arg("pass").c_str();
+    if (s.empty() || s.size() > 32 || p.size() > 63) return srv->send(400, "text/plain", "name 1..32, password up to 63 characters");
+    add(s, p);
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/wifi/forget", HTTP_POST, [] {
+    forget(srv->arg("ssid").c_str());
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/wifi/connect", HTTP_POST, [] {
+    connect(srv->arg("ssid").c_str());
+    srv->send(200, "text/plain", "ok");
+  });
+  // Phones check these addresses when they join a network; answering with the setup page makes
+  // them open it by themselves ("sign in to network").
+  for (const char *u : {"/generate_204", "/gen_204", "/hotspot-detect.html", "/connecttest.txt", "/ncsi.txt", "/fwlink"}) {
+    server.on(u, [] {
+      if (!apOn) return srv->send(404, "text/plain", "");
+      srv->sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/wifi");
+      srv->send(302, "text/plain", "");
+    });
+  }
+}
+
+}  // namespace wifinet

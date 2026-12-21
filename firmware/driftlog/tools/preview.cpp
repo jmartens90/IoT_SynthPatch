@@ -32,6 +32,34 @@ class FakeHost : public UiHost {
   void tunerLeds(int) override {}
   void toggleMute(int) override {}
   void screenOff() override {}
+  // a made-up 29x29 "QR code" (finder squares + noise): only the layout matters here
+  bool qr(const std::string &t, std::vector<uint8_t> &m, int &n) override {
+    n = 29;
+    m.assign(n * n, 0);
+    uint32_t h = 2166136261u;
+    for (char ch : t) h = (h ^ (uint8_t)ch) * 16777619u;
+    for (int y = 0; y < n; y++)
+      for (int x = 0; x < n; x++) {
+        h = h * 1103515245u + 12345u;
+        m[y * n + x] = (h >> 16) & 1;
+      }
+    for (int cx : {0, n - 7})
+      for (int cy : {0, n - 7}) {
+        if (cx && cy) continue;
+        for (int y = 0; y < 7; y++)
+          for (int x = 0; x < 7; x++)
+            m[(cy + y) * n + cx + x] = (x == 0 || y == 0 || x == 6 || y == 6 || (x > 1 && x < 5 && y > 1 && y < 5));
+      }
+    return true;
+  }
+  std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
+  void wifiForget(const std::string &) override {}
+  void wifiAdd(const std::string &, const std::string &) override {}
+  void wifiScan() override {}
+  bool wifiScanResults(std::vector<std::pair<std::string, int>> &o) override {
+    o = {{"telenet-home", -48}, {"Proximus-5G", -63}, {"studio", -71}};
+    return true;
+  }
 };
 
 static void save(const Canvas &c, const std::string &path) {
@@ -214,5 +242,34 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "16_output_clock.ppm");
+  // WiFi: QR code page, add network, typing the password
+  l.wifi = UiLive::Wifi::Connected;
+  l.ip = "192.168.129.57";
+  l.ssid = "telenet-home";
+  ui.home();
+  ui.menu();
+  ui.turn(-20);
+  ui.turn(8);  // QR code
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "17_qr.ppm");
+  ui.back();
+  ui.turn(-1);  // WiFi
+  ui.press();
+  l.hotspot = true;
+  ui.draw(c, l);
+  save(c, dir + "18_wifi.ppm");
+  ui.turn(2);  // Add network
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "19_scan.ppm");
+  ui.turn(1);
+  ui.press();  // Proximus-5G: password
+  for (int k : {15, 4, -2}) {
+    ui.turn(k);
+    ui.press();
+  }
+  ui.draw(c, l);
+  save(c, dir + "20_password.ppm");
   printf("ok\n");
 }

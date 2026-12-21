@@ -286,3 +286,11 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
   wheel, velocity or pitch bend. Target = rate, depth, offset, attack, decay, sustain, release, peak or
   fixed V of one module. value = knob + amount x source. Saved in patches as mod1..mod8.*.
 - /api/status adds cv[] (volts per jack), trig, gates and midi.cc / cc_val.
+- **WiFi networks** (wifinet.h): up to 8 saved networks; at boot the module scans and joins the
+  strongest one it knows. None in range: it opens the hotspot **SynthPatch-Setup** (password
+  `synthpatch`), web page http://192.168.4.1/wifi (phones usually open it by themselves). While the
+  hotspot is open it looks for a known network every minute. Add/forget networks on /wifi or on the
+  module: Menu -> WiFi -> Add network (scan, then type the password with the encoder: turn = pick,
+  push = type, hold = done, back = delete). The network from secrets.h is saved the first time.
+- **QR code** page (Menu -> QR code): scan it with a phone to open http://<ip>/patch. With the
+  hotspot open, push for a code that joins the hotspot.

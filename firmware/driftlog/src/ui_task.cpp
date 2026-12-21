@@ -1,9 +1,11 @@
 #include "ui_task.h"
+#include "wifinet.h"
 
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include <qrcode.h>
 #include <time.h>
 
 #include <atomic>
@@ -112,10 +114,39 @@ class FirmwareHost : public UiHost {
   void toggleMute(int out) override { modengine::toggleMute(out); }
   void screenOff() override { setScreen(false); }
 
+  // QR code with the encoder built into ESP-IDF (qrcodegen). It hands the result to a callback,
+  // so the callback copies it into a static buffer.
+  static std::vector<uint8_t> *qrOut;
+  static int qrSize;
+  static void qrCopy(esp_qrcode_handle_t q) {
+    qrSize = esp_qrcode_get_size(q);
+    qrOut->assign(qrSize * qrSize, 0);
+    for (int y = 0; y < qrSize; y++)
+      for (int x = 0; x < qrSize; x++) (*qrOut)[y * qrSize + x] = esp_qrcode_get_module(q, x, y) ? 1 : 0;
+  }
+  bool qr(const std::string &text, std::vector<uint8_t> &mods, int &size) override {
+    esp_qrcode_config_t c = ESP_QRCODE_CONFIG_DEFAULT();
+    c.display_func = qrCopy;
+    c.max_qrcode_version = 6;  // up to 41 x 41 squares: plenty for a URL, still big on the screen
+    c.qrcode_ecc_level = ESP_QRCODE_ECC_LOW;
+    qrOut = &mods;
+    qrSize = 0;
+    bool ok = esp_qrcode_generate(&c, text.c_str()) == ESP_OK && qrSize > 0;
+    size = qrSize;
+    return ok;
+  }
+  std::vector<std::string> wifiSaved() override { return wifinet::saved(); }
+  void wifiForget(const std::string &s) override { wifinet::forget(s); }
+  void wifiAdd(const std::string &s, const std::string &p) override { wifinet::add(s, p); }
+  void wifiScan() override { wifinet::scan(); }
+  bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
+
   uint8_t flip_ = 0;
   int leds_ = -1;
   patch::VoctFunc prevVoct_[2] = {patch::VoctFunc::Drift, patch::VoctFunc::Drift};
 };
+std::vector<uint8_t> *FirmwareHost::qrOut = nullptr;
+int FirmwareHost::qrSize = 0;
 static FirmwareHost host;
 
 // ---------------------------------------------------------------- screen on / off
@@ -204,6 +235,8 @@ static UiLive collect() {
   if (WiFi.getMode() == WIFI_OFF) l.wifi = UiLive::Wifi::Off;
   else l.wifi = WiFi.isConnected() ? UiLive::Wifi::Connected : UiLive::Wifi::Connecting;
   l.wifiPowerSave = WiFi.getSleep();
+  l.hotspot = wifinet::hotspot();
+  l.ssid = wifinet::ssid();
   if (l.wifi == UiLive::Wifi::Connected) {
     l.ip = WiFi.localIP().toString().c_str();
     l.rssi = WiFi.RSSI();

@@ -1252,24 +1252,278 @@ class ScreenPage : public MenuPage {
   }
 };
 
+// ---------------------------------------------------------------- QR code: open the web page with a phone
+// Shows a QR code of http://<ip>/patch. While the setup hotspot is open, a push switches to a
+// second code that JOINS the hotspot (phones understand "WIFI:T:WPA;S:<name>;P:<password>;;").
+class QrPage : public Page {
+ public:
+  std::string title() const override { return "Phone / web page"; }
+  void press(Ui &) override { join_ = !join_; }
+  void enter(Ui &) override { join_ = false; }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    bool on = l.wifi == UiLive::Wifi::Connected;
+    std::string text, line1, line2, line3;
+    if (l.hotspot && (join_ || !on)) {
+      if (join_) {
+        text = "WIFI:T:WPA;S:SynthPatch-Setup;P:synthpatch;;";
+        line1 = "1. join the hotspot";
+        line2 = "SynthPatch-Setup";
+        line3 = "pw synthpatch";
+      } else {
+        text = "http://192.168.4.1/wifi";
+        line1 = "2. then open";
+        line2 = "192.168.4.1/wifi";
+        line3 = "push = join code";
+      }
+    } else if (on) {
+      text = "http://" + l.ip + "/patch";
+      line1 = "scan to open";
+      line2 = l.ip;
+      line3 = l.ssid;
+    } else {
+      c.text(Canvas::W / 2, 110, l.wifi == UiLive::Wifi::Off ? "WiFi is off (Menu > WiFi)" : "connecting...", col::DIM,
+             Font::Small, Align::Center);
+      return;
+    }
+    if (text != cachedText_) {  // only calculate a new code when the text changed
+      cachedText_ = text;
+      if (!ui.host().qr(text, mods_, size_)) size_ = 0;
+    }
+    const int top = Ui::TITLE_H + 6, avail = Canvas::H - top - 6;
+    if (size_ > 0) {
+      int sc = std::min(avail, 170) / (size_ + 4);  // + quiet zone of 2 modules each side; room for text
+      int w = sc * (size_ + 4);
+      c.fillRect(6, top, w, w, col::TEXT);  // light background (white-ish)
+      for (int y = 0; y < size_; y++)
+        for (int x = 0; x < size_; x++)
+          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, col::BLACK);
+      int tx = 6 + w + 10;
+      c.text(tx, top + 10, line1, col::DIM);
+      c.text(tx, top + 32, line2, col::TEXT);
+      c.text(tx, top + 54, line3, col::DIM);
+      if (l.hotspot && on) c.text(tx, top + 90, "push: hotspot", col::DIM);
+    }
+  }
+
+ private:
+  bool join_ = false;
+  std::string cachedText_;
+  std::vector<uint8_t> mods_;
+  int size_ = 0;
+};
+
+// ---------------------------------------------------------------- typing text with the encoder
+// Turn = pick a character, push = type it, hold = done, back = delete the last character
+// (back on an empty line = cancel).
+class TextEntryPage : public Page {
+ public:
+  using Done = std::function<void(Ui &, const std::string &)>;
+  void start(std::string title, std::string text, Done done, bool allowEmpty = true) {
+    title_ = std::move(title);
+    text_ = std::move(text);
+    done_ = std::move(done);
+    allowEmpty_ = allowEmpty;
+    sel_ = 2;
+  }
+  std::string title() const override { return title_; }
+  void turn(int d, Ui &) override {
+    int n = (int)chars().size() + 2;
+    sel_ = ((sel_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    if (sel_ == 0) return finish(ui);
+    if (sel_ == 1) {
+      if (!text_.empty()) text_.pop_back();
+      return;
+    }
+    if (text_.size() < 63) text_ += chars()[sel_ - 2];
+  }
+  bool longPress(Ui &ui) override {
+    finish(ui);
+    return true;
+  }
+  bool back(Ui &ui) override {
+    if (text_.empty()) return false;  // cancel: the page closes
+    text_.pop_back();
+    (void)ui;
+    return true;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title_, l);
+    // the text so far, with a cursor; the end is shown when it is longer than the screen
+    std::string t = text_ + "_";
+    if (t.size() > 36) t = "<" + t.substr(t.size() - 35);
+    c.fillRect(6, 40, Canvas::W - 12, 26, col::PANEL);
+    c.text(12, 45, t, col::TEXT);
+    // the character wheel: 9 entries, the selected one in the middle, big
+    const int n = (int)chars().size() + 2, cx = Canvas::W / 2;
+    for (int k = -4; k <= 4; k++) {
+      int i = ((sel_ + k) % n + n) % n;
+      std::string s = i == 0 ? "OK" : i == 1 ? "DEL" : std::string(1, chars()[i - 2] == ' ' ? '_' : chars()[i - 2]);
+      if (i >= 2 && chars()[i - 2] == ' ') s = "space";
+      bool me = k == 0;
+      int x = cx + k * 34;
+      if (me) {
+        c.fillRect(x - 24, 82, 48, 50, col::ACCENT);
+        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::BLACK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
+      } else {
+        c.text(x, 98, s.size() > 1 ? s.substr(0, 3) : s, i < 2 ? col::ACCENT : col::DIM, Font::Small, Align::Center);
+      }
+    }
+    c.text(6, 150, "turn: pick   push: type", col::DIM);
+    c.text(6, 168, "hold: done   back: delete", col::DIM);
+    c.text(6, 194, std::to_string(text_.size()) + " characters", col::DIM);
+  }
+
+ private:
+  static const std::string &chars() {
+    static const std::string s =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !@#$%&*-_.+=?/:;,()[]{}<>'\"~^|`\\";
+    return s;
+  }
+  void finish(Ui &ui) {
+    if (text_.empty() && !allowEmpty_) return;
+    Done d = done_;
+    std::string t = text_;
+    ui.pop();
+    if (d) d(ui, t);
+  }
+  std::string title_, text_;
+  Done done_;
+  bool allowEmpty_ = true;
+  int sel_ = 2;
+};
+static TextEntryPage *gText = nullptr;  // one shared text page (made in Ui::build)
+
+// ---------------------------------------------------------------- WiFi network lists
+// A simple list page whose entries change (saved networks, scan results).
+class ListPage : public Page {
+ public:
+  void turn(int d, Ui &) override {
+    int n = count();
+    if (n) sel_ = std::min(n - 1, std::max(0, sel_ + d));
+    confirm_ = -1;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    refresh(ui);
+    int n = count(), y0 = Ui::TITLE_H + 4, rows = 8;
+    if (sel_ >= n) sel_ = n ? n - 1 : 0;
+    int top = std::max(0, std::min(sel_ - rows / 2, n - rows));
+    for (int k = 0; k < rows && top + k < n; k++) {
+      int i = top + k, y = y0 + k * 22;
+      if (i == sel_) c.fillRect(0, y, Canvas::W, 22, col::PANEL);
+      c.text(10, y + 3, label(i), i == sel_ ? col::ACCENT : col::TEXT);
+      c.text(Canvas::W - 10, y + 3, value(i), col::DIM, Font::Small, Align::Right);
+    }
+    std::string f = footer();
+    if (confirm_ >= 0) f = "push again = forget, turn = keep";
+    if (!f.empty()) c.text(10, Canvas::H - 20, f, confirm_ >= 0 ? col::WARN : col::DIM);
+  }
+
+ protected:
+  virtual void refresh(Ui &) {}
+  virtual int count() const = 0;
+  virtual std::string label(int i) const = 0;
+  virtual std::string value(int) const { return ""; }
+  virtual std::string footer() const { return ""; }
+  int sel_ = 0, confirm_ = -1;
+};
+
+class ScanPage : public ListPage {
+ public:
+  std::string title() const override { return "Add network"; }
+  void enter(Ui &ui) override {
+    ui.host().wifiScan();
+    sel_ = 0;
+  }
+  void press(Ui &ui) override {
+    if (sel_ >= (int)nets_.size()) {  // "other": type the name first
+      gText->start("Network name", "", [](Ui &u, const std::string &name) { askPass(u, name); }, false);
+      ui.push(gText);
+      return;
+    }
+    askPass(ui, nets_[sel_].first);
+  }
+
+ protected:
+  static void askPass(Ui &ui, const std::string &ssid) {
+    gText->start("Password for " + ssid.substr(0, 16), "", [ssid](Ui &u, const std::string &pw) {
+      u.host().wifiAdd(ssid, pw);
+      u.pop();  // back to the WiFi page, which shows the status
+    });
+    ui.push(gText);
+  }
+  void refresh(Ui &ui) override { done_ = ui.host().wifiScanResults(nets_); }
+  int count() const override { return (int)nets_.size() + 1; }
+  std::string label(int i) const override {
+    return i < (int)nets_.size() ? nets_[i].first.substr(0, 26) : std::string("other (type the name)");
+  }
+  std::string value(int i) const override { return i < (int)nets_.size() ? std::to_string(nets_[i].second) + " dBm" : ""; }
+  std::string footer() const override { return done_ ? "push = enter the password" : "scanning..."; }
+  std::vector<std::pair<std::string, int>> nets_;
+  bool done_ = false;
+};
+
+class SavedPage : public ListPage {
+ public:
+  explicit SavedPage(Page *scan) : scan_(scan) {}
+  std::string title() const override { return "Saved networks"; }
+  void enter(Ui &) override { confirm_ = -1; }
+  void press(Ui &ui) override {
+    if (sel_ >= (int)nets_.size()) {
+      ui.push(scan_);
+      return;
+    }
+    if (confirm_ == sel_) {
+      ui.host().wifiForget(nets_[sel_]);
+      confirm_ = -1;
+    } else {
+      confirm_ = sel_;
+    }
+  }
+
+ protected:
+  void refresh(Ui &ui) override { nets_ = ui.host().wifiSaved(); }
+  int count() const override { return (int)nets_.size() + 1; }
+  std::string label(int i) const override { return i < (int)nets_.size() ? nets_[i].substr(0, 28) : std::string("+ add network"); }
+  std::string footer() const override { return "push a network = forget it"; }
+  std::vector<std::string> nets_;
+  Page *scan_;
+};
+
 class WifiPage : public MenuPage {
  public:
-  explicit WifiPage(Ui &ui) : MenuPage("WiFi") {
+  WifiPage(Ui &ui, Page *saved, Page *scan, Page *qr) : MenuPage("WiFi") {
     WifiMode *w = &ui.settings().wifi;
     add(std::make_unique<Choice>("WiFi", names(WIFI_MODE_NAMES), [w] { return (int)*w; },
                                  [w](int v) { *w = (WifiMode)v; }));
+    add(std::make_unique<Link>("QR code for the web page", qr));
+    add(std::make_unique<Link>("Add network", scan));
+    add(std::make_unique<Link>("Saved networks", saved));
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    const char *st = l.wifi == UiLive::Wifi::Connected ? "connected" : l.wifi == UiLive::Wifi::Connecting ? "connecting" : "off";
-    c.text(6, y + 2, std::string("Status: ") + st, col::TEXT);
-    if (l.wifi == UiLive::Wifi::Connected) c.text(6, y + 18, l.ip + "   " + std::to_string(l.rssi) + " dBm", col::DIM);
-    c.text(6, y + 40, "Power save: still reachable, slower,", col::DIM);
-    c.text(6, y + 56, "OTA may stall. Off: no web/OTA.", col::DIM);
-    c.text(6, y + 72, "The log keeps recording in every mode.", col::GOOD);
-    c.hline(0, y + 92, Canvas::W, col::LINE);
-    return 95;
+    if (l.wifi == UiLive::Wifi::Connected) {
+      c.text(6, y + 2, "On " + l.ssid.substr(0, 24), col::GOOD);
+      c.text(6, y + 18, l.ip + "   " + std::to_string(l.rssi) + " dBm", col::DIM);
+    } else {
+      c.text(6, y + 2, l.wifi == UiLive::Wifi::Off ? "WiFi off (the log keeps recording)" : "Looking for a known network", col::TEXT);
+    }
+    if (l.hotspot) {
+      c.text(6, y + 36, "Hotspot open: SynthPatch-Setup", col::WARN);
+      c.text(6, y + 52, "pw synthpatch, 192.168.4.1/wifi", col::DIM);
+    } else {
+      c.text(6, y + 36, "No known network in range: the module", col::DIM);
+      c.text(6, y + 52, "opens hotspot SynthPatch-Setup.", col::DIM);
+    }
+    c.hline(0, y + 72, Canvas::W, col::LINE);
+    return 75;
   }
 };
 
@@ -1320,7 +1574,11 @@ void Ui::build() {
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
   Page *screen = make(std::make_unique<ScreenPage>(*this));
-  Page *wifi = make(std::make_unique<WifiPage>(*this));
+  gText = static_cast<TextEntryPage *>(make(std::make_unique<TextEntryPage>()));
+  Page *qr = make(std::make_unique<QrPage>());
+  Page *scan = make(std::make_unique<ScanPage>());
+  Page *saved = make(std::make_unique<SavedPage>(scan));
+  Page *wifi = make(std::make_unique<WifiPage>(*this, saved, scan, qr));
   Page *info = make(std::make_unique<InfoPage>());
 
   auto main = std::make_unique<MenuPage>("Menu");
@@ -1334,6 +1592,7 @@ void Ui::build() {
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));
   main->add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
+  main->add(std::make_unique<Link>("QR code (phone / web)", qr));
   main->add(std::make_unique<Link>("Info", info));
   main_ = make(std::move(main));
 

@@ -68,6 +68,8 @@ struct UiLive {
   bool wifiPowerSave = false;
   std::string ip;
   int rssi = 0;
+  bool hotspot = false;  // the setup hotspot (SynthPatch-Setup) is open
+  std::string ssid;      // the network it is on
   std::string clock;  // "14:05" local time, empty if not known yet
   uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0;
   bool sd = false;
@@ -96,6 +98,14 @@ class UiHost {
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual void toggleMute(int out) = 0;
   virtual void screenOff() = 0;
+  // QR code of `text`: size x size modules, mods[y * size + x] = 1 for a dark square
+  virtual bool qr(const std::string &text, std::vector<uint8_t> &mods, int &size) = 0;
+  // WiFi networks (wifinet.h)
+  virtual std::vector<std::string> wifiSaved() = 0;
+  virtual void wifiForget(const std::string &ssid) = 0;
+  virtual void wifiAdd(const std::string &ssid, const std::string &pass) = 0;  // save + connect
+  virtual void wifiScan() = 0;
+  virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
 };
 
 class Ui;

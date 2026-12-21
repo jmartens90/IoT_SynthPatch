@@ -12,6 +12,7 @@
 #include "ui_task.h"
 #include "voct.h"
 #include "webpatch.h"
+#include "wifinet.h"
 
 extern const char *FW_VERSION;  // main.cpp
 
@@ -532,7 +533,8 @@ void begin() {
   server.on("/log.csv", handleCsv);
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
-  webpatch::begin(server);  // /patch page: sequencer, outputs, patches
+  webpatch::begin(server);
+  wifinet::addRoutes(server);  // /wifi: saved networks, scan, add
   // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
   server.on("/api/screentest", [] {
     ui_task::testPattern();
