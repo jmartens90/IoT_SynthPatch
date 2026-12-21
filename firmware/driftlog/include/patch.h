@@ -89,6 +89,28 @@ struct PlayCfg {
   uint8_t keyTranspose = 0;  // 1 = a MIDI key transposes the sequence (C4 = no change)
   uint8_t pad = 0;
 };
+// Internal cables (v3.10): a source moves one parameter of one CV module, on top of the value
+// its knob sets:  value = knob + amount x source.
+// Sources: a MIDI CC (0..1), another CV output (its volts / 5, so a +-5 V LFO = -1..+1),
+// the mod wheel or a voice's velocity (0..1), pitch bend (-1..+1).
+// amount is in the parameter's own unit: Hz, V, ms, % (sustain).
+constexpr int NUM_MODS = 8;
+enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend, COUNT };
+constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
+                                         "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
+                                         "Mod wheel", "Velocity 1", "Velocity 2", "Pitch bend"};
+enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, COUNT };
+constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
+                                           "Sustain", "Release", "Peak", "Fixed V"};
+constexpr const char *CV_NAMES[] = {"CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8"};
+struct ModRoute {
+  ModSrc src = ModSrc::Off;
+  uint8_t cc = 1;    // which CC, when src = MIDI CC
+  uint8_t dst = 0;   // which CV module (0 = CV1)
+  ModParam param = ModParam::Depth;
+  float amount = 0;  // in the parameter's unit, may be negative
+};
+
 struct ClockCfg {
   ClockSrc source;
   uint8_t pad[3];
@@ -136,7 +158,8 @@ struct Settings {
   SeqCfg seq;
   uint8_t trimDir[2];  // VCO calibration, per oscillator: what a clockwise turn of the
                        // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
-  PlayCfg play;        // v3.7, keep it LAST (see PlayCfg)
+  PlayCfg play;        // v3.7 (see PlayCfg)
+  ModRoute mods[NUM_MODS];  // v3.10, internal cables. New settings go below this, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -159,6 +182,7 @@ struct Settings {
     out[3].shape = 1;            // triangle, slower
     out[3].rate = 0.25f;
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
+    for (auto &m : mods) m = ModRoute{};  // no internal cables
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
     wifi = WifiMode::On;

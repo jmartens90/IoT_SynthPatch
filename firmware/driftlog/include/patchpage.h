@@ -1,0 +1,520 @@
+// patchpage.h - the /patch web page (v3.10): a rack of modules with knobs, a patch-cable view,
+// a piano-roll sequencer, songs (.mid import) and patches as cards.
+//
+// It is one HTML file with the CSS and JavaScript inside, stored in the flash (PROGMEM) and sent
+// as it is. Everything runs in the browser; the module only answers the REST API in webpatch.cpp:
+//   GET  /api/patch            all settings of the sound as JSON {"name","modified","values":{...}}
+//   POST /api/patch?a=1&b=2    change settings (one or more at once)
+//   GET  /api/patch/choices    the names for every choice ("out.mode": ["Off","LFO",...])
+//   GET  /api/status           live values: CV volts, gates, sequencer step, last MIDI CC ...
+//
+// How the knobs work: drag up/down (Shift = fine), mouse wheel, double-click = type a value.
+// While you turn, the new value goes to the module about 10x a second, so you hear it at once.
+#pragma once
+#include <pgmspace.h>
+
+namespace patchpage {
+
+const char PAGE[] PROGMEM = R"HTML(<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>SynthPatch</title>
+<style>
+:root{--bg:#0d0e10;--panel:#1b1d21;--panel2:#23262b;--line:#33373e;--txt:#e4e4e4;--dim:#8a8f98;--acc:#ffb020;
+ --lfo:#38c8f0;--env:#ff4fa0;--gate:#6fdc8c;--fix:#d8d8d8;--clk:#ffb020;--off:#555a62;--mod:#b388ff;--pitch:#4d8dff}
+*{box-sizing:border-box}
+body{font:13px system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
+header{padding:8px 16px;background:linear-gradient(#202328,#16181b);border-bottom:1px solid #000;display:flex;gap:16px;align-items:center;flex-wrap:wrap;position:sticky;top:0;z-index:20}
+h1{font-size:17px;margin:0;letter-spacing:3px;font-weight:800}h1 span{color:var(--acc)}
+h2{font-size:12px;margin:18px 0 8px;color:var(--dim);letter-spacing:2px;text-transform:uppercase;font-weight:600}
+nav{display:flex;gap:4px}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:14px;font-weight:600}
+nav a.on{background:var(--acc);color:#111}nav a:hover:not(.on){color:#fff}
+#pname{margin-left:auto;display:flex;gap:8px;align-items:center}
+main{padding:4px 16px 40px}
+button,select,input{background:#26292e;color:#eee;border:1px solid #3a3e45;border-radius:5px;padding:5px 9px;font:inherit}
+button{cursor:pointer}button:hover{background:#30343a}button.pri{background:var(--acc);color:#111;border-color:var(--acc);font-weight:700}
+button.bad{color:#ff7070}input{width:80px}
+.hint{color:var(--dim);font-size:12px}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+/* ---- rack */
+.rack{display:flex;flex-wrap:wrap;gap:10px;padding:12px;background:repeating-linear-gradient(90deg,#15171a 0 2px,#111215 2px 4px);border:1px solid #000;border-radius:6px}
+.rail{width:100%;height:8px;background:linear-gradient(#777,#444);border-radius:2px;margin:-4px 0 4px}
+.mod{width:214px;background:linear-gradient(#26292e,#1c1e22);border:1px solid #000;border-radius:5px;padding:0 10px 10px;position:relative;box-shadow:inset 0 1px 0 #3a3e45}
+.mod .bar{height:5px;background:var(--c);margin:0 -10px 8px;border-radius:5px 5px 0 0}
+.mh{display:flex;align-items:center;gap:8px}.mh b{font-size:16px;letter-spacing:1px}.mh .rng{color:var(--dim);font-size:11px;margin-left:auto}
+.led{width:10px;height:10px;border-radius:50%;background:#2a2c30;border:1px solid #000;display:inline-block;flex:none}
+.led.on{background:var(--c,var(--gate));box-shadow:0 0 8px var(--c,var(--gate))}
+.modes{display:flex;flex-wrap:wrap;gap:3px;margin:8px 0}
+.chip{font-size:11px;padding:3px 7px;border-radius:10px;background:#2b2e33;color:var(--dim);cursor:pointer;border:1px solid #000}
+.chip.on{background:var(--c);color:#111;font-weight:700}
+.scope{width:100%;height:64px;background:#08090a;border:1px solid #000;border-radius:4px;display:block}
+.knobs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px 2px;margin-top:8px}
+.knob{display:flex;flex-direction:column;align-items:center;cursor:ns-resize;touch-action:none}
+.knob svg{width:52px;height:52px}.knob b{font-size:11px;font-weight:600;margin-top:-4px}.knob span{font-size:10px;color:var(--dim);letter-spacing:1px;text-transform:uppercase}
+.knob:hover b{color:var(--acc)}
+.trig{display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;color:var(--dim)}.trig select{flex:1;font-size:12px;padding:3px}
+.cables{margin-top:6px;display:flex;flex-direction:column;gap:3px}
+.cab{font-size:11px;background:#2a2433;border-left:3px solid var(--mod);padding:3px 6px;border-radius:3px;cursor:pointer}
+.jack{margin-top:10px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim);letter-spacing:1px}
+.hole{width:22px;height:22px;border-radius:50%;background:radial-gradient(#000 0 40%,#9aa0a8 45% 55%,#555 60%);flex:none}
+.meter{flex:1;height:6px;background:#0a0a0a;border-radius:3px;position:relative;overflow:hidden}.meter i{position:absolute;top:0;bottom:0;background:var(--c)}
+.shapes{display:flex;gap:3px}.shapes svg{width:30px;height:20px;background:#2b2e33;border-radius:4px;cursor:pointer;border:1px solid #000}
+.shapes svg.on{background:var(--c)}.shapes svg.on path{stroke:#111}
+.small{font-size:11px}.tog{cursor:pointer}
+/* ---- patch view */
+#pv{width:100%;max-width:1240px;background:#101114;border:1px solid #000;border-radius:6px;display:block;touch-action:none}
+.blk rect.b{fill:#1f2226;stroke:#000}.blk text{fill:var(--txt);font-size:12px}.blk text.t{font-weight:800;letter-spacing:2px;font-size:11px;fill:var(--dim)}
+.port{cursor:crosshair}.port circle.o{fill:#0a0a0a;stroke:#9aa0a8;stroke-width:2}.port:hover circle.o{stroke:var(--acc)}
+.port.ok circle.o{stroke:var(--acc);stroke-width:3}.port text{font-size:11px;fill:var(--dim)}
+.cable{fill:none;stroke-width:5;stroke-linecap:round;opacity:.85;cursor:pointer}.cable:hover,.cable.sel{stroke-width:8;opacity:1}
+.cable.fixed{stroke:#444;stroke-width:3;stroke-dasharray:5 5;pointer-events:none;opacity:.6}
+.mblk{cursor:pointer}.mblk:hover rect.b{stroke:var(--acc)}
+#pop{position:fixed;z-index:50;background:#202328;border:1px solid #000;border-radius:8px;padding:12px;box-shadow:0 10px 40px #000a;display:none;min-width:240px}
+#pop .x{position:absolute;right:8px;top:6px;cursor:pointer;color:var(--dim);font-size:16px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--acc);color:#111;padding:8px 16px;border-radius:16px;font-weight:600;display:none;z-index:60}
+/* ---- sequencer */
+.seqtop{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-end;background:linear-gradient(#26292e,#1c1e22);border:1px solid #000;border-radius:6px;padding:10px 14px}
+.seqtop .knob svg{width:60px;height:60px}
+.grp{display:flex;flex-direction:column;gap:4px}.grp>span{font-size:10px;color:var(--dim);letter-spacing:1px;text-transform:uppercase}
+#roll2{width:100%;height:440px;display:block;background:#0b0c0e;border:1px solid #000;border-radius:6px;margin-top:10px;cursor:pointer;touch-action:none}
+/* ---- cards */
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.card{background:linear-gradient(#25282d,#1b1d21);border:1px solid #000;border-radius:8px;padding:12px;position:relative}
+.card.act{box-shadow:0 0 0 2px var(--acc)}.card h3{margin:0 0 8px;font-size:15px}
+.card .mini{display:flex;gap:4px;margin:6px 0}.card .mini div{flex:1;height:44px;border-radius:4px;background:#111;display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;color:#111;font-weight:700;border-top:4px solid var(--c)}
+.card .mini div svg{width:22px;height:16px}
+.card .vo{display:flex;gap:6px;font-size:11px;color:var(--dim);margin:6px 0}.card .vo b{color:var(--txt)}
+.card .btns{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+.card p{margin:4px 0;font-size:12px}
+canvas#roll{width:100%;background:#0b0b0b;border:1px solid #2a2a2a;border-radius:4px}.bad{color:#ff7070}.ok{color:#6c6}
+table{border-collapse:collapse}td{padding:4px 10px 4px 0}
+</style></head><body>
+<header><h1>SYNTH<span>PATCH</span></h1>
+<nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#seq" id="tseq">Sequencer</a><a href="#song" id="tsong">Song</a><a href="#patches" id="tpatches">Patches</a><a href="/">Drift log</a></nav>
+<div id="pname"></div></header>
+<main>
+<section id="rack">
+ <h2>Modules &mdash; every module drives the CV jack under it</h2>
+ <div class="rack"><div class="rail"></div><div id="mods" style="display:contents"></div><div class="rail" style="margin:4px 0 -4px"></div></div>
+ <p class="hint">Knobs: drag up/down (Shift = fine), mouse wheel, double-click to type a value. Every change plays at once; "Save" keeps it in the patch.</p>
+</section>
+<section id="cables">
+ <h2>Patch cables &mdash; drag from an output (right side of a block) to an input</h2>
+ <svg id="pv" viewBox="0 0 1240 900"></svg>
+ <p class="hint">Yellow = gate/trigger, blue = pitch, purple = modulation (knob + amount &times; source). Click a cable to change or remove it, click a module to turn its knobs. The grey dashed lines are wired in the hardware: module n always plays CV jack n.</p>
+</section>
+<section id="seq">
+ <div class="seqtop" id="seqTop"></div>
+ <canvas id="roll2"></canvas>
+ <div class="row"><button onclick="rollOct(12)">&#9650; octave</button><button onclick="rollOct(-12)">&#9660; octave</button>
+  <span class="hint">Click a cell = set that step's note, click the note again = rest, drag = change pitch / paint across steps.</span>
+  <span style="flex:1"></span>
+  <button onclick="shift(-1)">&#8592; shift</button><button onclick="shift(1)">shift &#8594;</button>
+  <button onclick="transpose(-12)">-oct</button><button onclick="transpose(-1)">-1</button><button onclick="transpose(1)">+1</button><button onclick="transpose(12)">+oct</button>
+  <button onclick="randomize()">random (C minor)</button><button onclick="clearSeq()">all rests</button></div>
+ <p class="hint" id="seqInfo"></p>
+</section>
+<section id="song">
+ <h2>Song (long sequence)</h2>
+ <div class="row">Sequencer plays <select id="sSrc"></select> Gate <input id="sGate2" type="number" min="5" max="100">%
+  V/oct A <select id="vA2"></select> V/oct B <select id="vB2"></select></div>
+ <p class="hint" id="songInfo"></p>
+ <canvas id="roll" width="1060" height="220"></canvas>
+ <h2>Import a MIDI file (.mid)</h2>
+ <div class="row"><input type="file" id="midFile" accept=".mid,.midi" style="width:auto"></div>
+ <div id="imp" style="display:none">
+  <div class="row">Track <select id="iTrack"></select> Channel <select id="iCh"></select></div>
+  <div class="row">Polyphony <select id="iPoly">
+    <option value="high">mono: highest note</option><option value="low">mono: lowest note</option>
+    <option value="last">mono: last played</option><option value="split">2 voices: highest on A, next on B</option>
+    <option value="splitlow">2 voices: lowest on A, next on B</option></select>
+   Grid <select id="iGrid"><option value="16">1/32</option><option value="14" selected>1/16</option><option value="15">1/16T</option>
+    <option value="11">1/8</option><option value="13">1/8T</option></select>
+   Start bar <input id="iStart" type="number" min="1" value="1"> Length <input id="iBars" type="number" min="1" max="128" value="64"> bars (4/4)
+   Transpose <input id="iTr" type="number" value="0"> st</div>
+  <div class="row">Name <input id="iName" style="width:180px"> <button class="pri" onclick="sendSong()">Send to module and play</button>
+   <span class="hint" id="impInfo"></span></div>
+ </div>
+ <h2>Songs on the module</h2>
+ <table id="slist"></table>
+</section>
+<section id="patches">
+ <h2>Your patches</h2>
+ <div class="cards" id="plist"></div>
+ <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px">
+  <button class="pri" onclick="save($('newName').value)">Save current as</button>
+  <button onclick="newPatch()">New (default voice)</button>
+  <button onclick="dlAll()">Download all</button>
+  <label class="hint">Upload patch files <input type="file" id="up" multiple accept=".txt" style="width:auto"></label></div>
+ <h2>Presets</h2>
+ <div class="cards" id="presets"></div>
+ <p class="hint">A patch = the 8 modules, their gates and cables, the V/oct jacks, MIDI, clock and sequencer. Screen, WiFi and VCO calibration stay with the module. Patch files are plain text ("name=value" per line).</p>
+</section>
+</main>
+<div id="pop"></div><div id="toast"></div>
+<script>
+const $=id=>document.getElementById(id);
+const NN=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'],note=n=>NN[n%12]+(Math.floor(n/12)-1);
+let V={},C={},P={},S={};
+const opts=(list,start=0,sel)=>list.map((t,i)=>`<option value="${i+start}"${i+start==sel?' selected':''}>${t}</option>`).join('');
+// ---------------------------------------------------------------- talking to the module
+async function send(q){const r=await fetch('/api/patch?'+q,{method:'POST'});if(!r.ok){toast(await r.text());return}P=await r.json();V=P.values;head();}
+const setv=(k,v)=>send(encodeURIComponent(k)+'='+encodeURIComponent(v));
+const setMany=o=>send(Object.entries(o).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&'));
+// While a knob turns: collect the values and send them together, at most every 100 ms
+let pend={},pendT=0;
+function queueSet(k,v){pend[k]=v;V[k]=v;if(!pendT)pendT=setTimeout(flush,100);}
+async function flush(){pendT=0;const o=pend;pend={};if(Object.keys(o).length)await setMany(o);}
+const post=async u=>{const r=await fetch(u,{method:'POST'});if(!r.ok)toast(await r.text());return r.ok;}
+function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e.t);e.t=setTimeout(()=>e.style.display='none',2600);}
+function head(){$('pname').innerHTML=(P.name?`<span>patch <b>${P.name}</b></span>`:'<span class="hint">unsaved patch</span>')+
+ (P.modified?' <span class="bad small">changed</span>':'')+(P.name?` <button class="pri" onclick="save('${P.name}')">Save</button>`:'')+
+ ` <button onclick="saveAs()">Save as&hellip;</button>`;}
+function saveAs(){const n=prompt('Save the current sound as patch:',P.name||'');if(n)save(n);}
+// ---------------------------------------------------------------- modules: colours, ranges
+const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9};
+const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)'];
+const MHEX=['#555a62','#38c8f0','#38c8f0','#ff4fa0','#6fdc8c','#6fdc8c','#6fdc8c','#d8d8d8','#ffb020','#ffb020'];
+const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
+const usesTrig=m=>m>=2&&m<=5;
+const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
+// ---------------------------------------------------------------- knob widget
+// spec: {k: setting, min, max, log (true = log scale), step, f (number -> text), label, col, mul}
+// mul: the shown/edited value = setting x mul (sustain is stored 0..1, shown in %)
+const KN={};let knN=0;
+function knob(sp){const id='kn'+(knN++);KN[id]=sp;return `<div class="knob" id="${id}" title="${sp.label}"><svg viewBox="0 0 60 60"></svg><b></b><span>${sp.label}</span></div>`;}
+const toT=(sp,v)=>sp.log?Math.log(v/sp.min)/Math.log(sp.max/sp.min):(v-sp.min)/(sp.max-sp.min);
+const fromT=(sp,t)=>{t=Math.min(1,Math.max(0,t));let v=sp.log?sp.min*Math.pow(sp.max/sp.min,t):sp.min+t*(sp.max-sp.min);if(sp.step)v=Math.round(v/sp.step)*sp.step;return +v.toFixed(4);};
+function pol(a,r){a=(a-90)*Math.PI/180;return [30+r*Math.cos(a),30+r*Math.sin(a)];}
+function arc(a0,a1,r){const [x0,y0]=pol(a0,r),[x1,y1]=pol(a1,r);return `M${x0} ${y0}A${r} ${r} 0 ${a1-a0>180?1:0} 1 ${x1} ${y1}`;}
+function drawKnob(id){const e=$(id),sp=KN[id];if(!e)return;const v=(V[sp.k]??0)*(sp.mul||1),t=Math.min(1,Math.max(0,toT(sp,v))),a=-135+270*t;
+ const z=sp.min<0&&!sp.log?-135+270*toT(sp,0):-135,[px,py]=pol(a,16),c=sp.col||'var(--acc)';
+ e.querySelector('svg').innerHTML=`<path d="${arc(-135,135,25)}" stroke="#2c2f35" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <path d="${arc(Math.min(z,a),Math.max(z,a)+0.01,25)}" stroke="${c}" stroke-width="5" fill="none" stroke-linecap="round"/>
+  <circle cx="30" cy="30" r="19" fill="url(#kg)" stroke="#000"/><circle cx="30" cy="30" r="15" fill="#2a2d32"/>
+  <line x1="30" y1="30" x2="${px}" y2="${py}" stroke="#fff" stroke-width="3" stroke-linecap="round"/>`;
+ e.querySelector('b').textContent=sp.f?sp.f(v):v;}
+function initKnobs(root){root.querySelectorAll('.knob').forEach(e=>{const sp=KN[e.id];if(!sp||e.inited)return;e.inited=1;drawKnob(e.id);
+ const setT=t=>{const v=fromT(sp,t);queueSet(sp.k,v/(sp.mul||1));drawKnob(e.id);sp.on&&sp.on(v);};
+ e.addEventListener('pointerdown',ev=>{ev.preventDefault();e.setPointerCapture(ev.pointerId);const y0=ev.clientY,t0=toT(sp,(V[sp.k]??0)*(sp.mul||1));
+  const mv=m=>setT(t0+(y0-m.clientY)/(m.shiftKey?700:160));const up=()=>{e.removeEventListener('pointermove',mv);e.removeEventListener('pointerup',up);};
+  e.addEventListener('pointermove',mv);e.addEventListener('pointerup',up);});
+ e.addEventListener('wheel',ev=>{ev.preventDefault();setT(toT(sp,(V[sp.k]??0)*(sp.mul||1))+(ev.deltaY<0?1:-1)*(ev.shiftKey?0.004:0.02));},{passive:false});
+ e.addEventListener('dblclick',()=>{const s=prompt(sp.label+' ('+(sp.unit||'')+')',((V[sp.k]??0)*(sp.mul||1)));if(s===null||isNaN(+s))return;
+  const v=Math.min(sp.max,Math.max(sp.min,+s));queueSet(sp.k,v/(sp.mul||1));drawKnob(e.id);sp.on&&sp.on(v);});});}
+const fHz=v=>v>=10?v.toFixed(1)+' Hz':v>=1?v.toFixed(2)+' Hz':v.toFixed(3)+' Hz',fV=v=>(v>0?'+':'')+v.toFixed(2)+' V',
+ fMs=v=>v>=1000?(v/1000).toFixed(2)+' s':Math.round(v)+' ms',fPc=v=>Math.round(v)+' %';
+// ---------------------------------------------------------------- shapes (the same pictures as on the screen)
+const SHAPE=(s,p)=>s==0?Math.sin(2*Math.PI*p):s==1?(p<.5?4*p-1:3-4*p):s==2?2*p-1:(p<.5?1:-1);
+function shapePath(s,w,h,pad){let d='';for(let x=0;x<=w;x+=2){const y=h/2-SHAPE(s,x/w)*(h/2-pad);d+=(x?'L':'M')+x+' '+y.toFixed(1);}return d;}
+function envPath(i,w,h){const a=Math.sqrt(val(i,'attack_ms')/1000),d=Math.sqrt(val(i,'decay_ms')/1000),r=Math.sqrt(val(i,'release_ms')/1000),k=.72*w/(a+d+r||1);
+ const xa=a*k,xd=xa+d*k,xs=xd+w*.28*.9,ys=h-2-(h-4)*val(i,'sustain');return {d:`M0 ${h-2}L${xa} 2L${xd} ${ys}L${xs} ${ys}L${w} ${h-2}`,xa,xd,xs,ys};}
+function drawScope(i){const c=$('sc'+i);if(!c)return;const r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;
+ if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
+ const g=c.getContext('2d'),W=c.width,H=c.height,m=val(i,'mode'),col=MHEX[m];g.clearRect(0,0,W,H);
+ const Y=v=>H-3*dpr-(v-lo(i))/(hi(i)-lo(i))*(H-6*dpr);g.strokeStyle='#222';g.lineWidth=dpr;g.beginPath();g.moveTo(0,Y(mid(i)));g.lineTo(W,Y(mid(i)));g.stroke();
+ g.strokeStyle=col;g.lineWidth=2*dpr;g.beginPath();
+ if(m==M.LFO||m==M.LFOG){for(let x=0;x<=W;x+=2){const v=Math.min(hi(i),Math.max(lo(i),mid(i)+val(i,'offset')+val(i,'depth')*SHAPE(val(i,'shape'),x/W)));x?g.lineTo(x,Y(v)):g.moveTo(x,Y(v));}}
+ else if(m==M.ENV){const pk=val(i,'peak')||0.01,e=envPath(i,W,H);const yy=f=>Y(f*pk);g.moveTo(0,yy(0));g.lineTo(e.xa,yy(1));g.lineTo(e.xd,yy(val(i,'sustain')));g.lineTo(e.xs,yy(val(i,'sustain')));g.lineTo(W,yy(0));}
+ else {const v=m==M.FIX?val(i,'fixed'):(S.cv?S.cv[i]:0);g.moveTo(0,Y(v));g.lineTo(W,Y(v));}
+ g.stroke();
+ if(S.cv){const v=S.cv[i];g.fillStyle='#fff';g.fillRect(W-5*dpr,Y(v)-2*dpr,5*dpr,4*dpr);}}  // the live level, on the right edge
+// ---------------------------------------------------------------- one module panel (rack and the pop-up use the same)
+function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
+ if(m==M.LFO||m==M.LFOG){h+=+V[K(i,'sync')]?`<div class="knob"><select onchange="setv('${K(i,'div')}',this.value).then(render)" style="width:62px;font-size:11px;margin-top:14px">${opts(C['out.div'],0,val(i,'div'))}</select><span style="margin-top:6px">note</span></div>`
+   :knob({k:K(i,'rate'),min:0.01,max:50,log:1,f:fHz,label:'rate',unit:'Hz',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'depth'),min:0,max:5,step:0.01,f:v=>'±'+v.toFixed(2)+' V',label:'depth',unit:'V',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'offset'),min:-5,max:5,step:0.01,f:fV,label:'offset',unit:'V',col:c,on:()=>drawScope(i)});}
+ if(m==M.ENV){for(const [f,l] of [['attack_ms','attack'],['decay_ms','decay']])h+=knob({k:K(i,f),min:1,max:10000,log:1,step:1,f:fMs,label:l,unit:'ms',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'sustain'),min:0,max:100,step:1,mul:100,f:fPc,label:'sustain',unit:'%',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'release_ms'),min:1,max:10000,log:1,step:1,f:fMs,label:'release',unit:'ms',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'peak'),min:0,max:hi(i),step:0.05,f:v=>v.toFixed(1)+' V',label:'peak',unit:'V',col:c,on:()=>drawScope(i)});}
+ if(m==M.FIX)h+=knob({k:K(i,'fixed'),min:lo(i),max:hi(i),step:0.01,f:fV,label:'voltage',unit:'V',col:c,on:()=>drawScope(i)});
+ if(m==M.CLK)h+=`<div class="knob"><select onchange="setv('${K(i,'div')}',this.value)" style="width:62px;font-size:11px;margin-top:14px">${opts(C['out.div'],0,val(i,'div'))}</select><span style="margin-top:6px">every</span></div>`;
+ return h;}
+const MODE_HELP={4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
+function modPanel(i){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" style="--c:${c}"><div class="bar"></div>
+ <div class="mh"><b>CV ${i+1}</b><i class="led" id="led${i}"></i><span class="rng">${BIP[i]?'−5..+5 V':'0..10 V'}</span></div>
+ <div class="modes">${C['out.mode'].map((n,k)=>`<span class="chip${k==m?' on':''}" style="--c:${MCOL[k]}" onclick="setMode(${i},${k})">${n}</span>`).join('')}</div>
+ <canvas class="scope" id="sc${i}"></canvas>`;
+ if(m==M.LFO||m==M.LFOG)h+=`<div class="row" style="margin:6px 0 0"><div class="shapes">${[0,1,2,3].map(s=>`<svg viewBox="0 0 30 20" class="${s==val(i,'shape')?'on':''}" onclick="setv('${K(i,'shape')}',${s}).then(render)"><path d="${shapePath(s,30,20,4)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`).join('')}</div>
+  <span class="chip tog${+V[K(i,'sync')]?' on':''}" onclick="setv('${K(i,'sync')}',${+V[K(i,'sync')]?0:1}).then(render)">sync</span></div>`;
+ h+=`<div class="knobs">${modKnobs(i)}</div>`;
+ if(MODE_HELP[m]!==undefined)h+=`<p class="hint small">${MODE_HELP[m]}</p>`;
+ if(usesTrig(m))h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(C['out.gate'],0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
+ const cs=mods().filter(x=>x.to==i);if(cs.length)h+=`<div class="cables">${cs.map(x=>`<div class="cab" onclick="cablePop(event,${x.n})">${srcName(x)} &rarr; ${C['mod.param'][x.param]} ${amtText(x)}</div>`).join('')}</div>`;
+ h+=`<div class="jack"><span class="hole"></span>OUT<div class="meter"><i id="mt${i}"></i></div></div></div>`;return h;}
+function setMode(i,m){const o={[K(i,'mode')]:m};setMany(o).then(render);}
+function midiPanel(){return `<div class="mod" style="--c:var(--gate);width:214px"><div class="bar"></div><div class="mh"><b>MIDI IN</b><i class="led" id="ledMidi"></i></div>
+ <div class="trig">channel <select onchange="setv('midi.channel',this.value)"><option value="0">all</option>${opts(Array.from({length:16},(_,i)=>i+1),1,+V['midi.channel'])}</select></div>
+ <div class="trig">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2 (poly)'],1,+V['midi.voices'])}</select></div>
+ <div class="trig">0 V note <select onchange="setv('midi.zeronote',this.value)">${Array.from({length:128},(_,n)=>`<option value="${n}"${n==+V['midi.zeronote']?' selected':''}>${note(n)}</option>`).join('')}</select></div>
+ <div class="trig">drift corr. <select onchange="setv('midi.driftcorr',this.value)">${opts(['off','on'],0,+V['midi.driftcorr'])}</select></div>
+ <div class="knobs">${knob({k:'midi.bend',min:0,max:24,step:1,f:v=>v+' st',label:'bend',col:'var(--gate)'})}</div>
+ <p class="hint small" id="midiInfo">waiting for MIDI&hellip;</p></div>`;}
+function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>CLOCK</b><i class="led" id="ledClk" style="--c:var(--clk)"></i></div>
+ <div class="modes">${C['clock.source'].map((n,k)=>`<span class="chip${k==+V['clock.source']?' on':''}" onclick="setv('clock.source',${k}).then(render)">${n}</span>`).join('')}</div>
+ <div class="knobs">${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1),label:'bpm',col:'var(--clk)'})}</div>
+ <p class="hint small" id="clkInfo"></p></div>`;}
+function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('')+midiPanel()+clockPanel();initKnobs($('mods'));for(let i=0;i<8;i++)drawScope(i);}
+// ---------------------------------------------------------------- cables (internal modulation)
+function mods(){const l=[];for(let n=1;n<=8;n++){const s=+V[`mod${n}.src`];if(s)l.push({n,src:s,cc:+V[`mod${n}.cc`],to:+V[`mod${n}.to`],param:+V[`mod${n}.param`],amount:+V[`mod${n}.amount`]});}return l;}
+const srcName=x=>x.src==1?'CC '+x.cc:C['mod.src'][x.src];
+const PUNIT=['Hz','V','V','ms','ms','%','ms','V','V'],PDEF=[5,2.5,2.5,500,500,50,500,5,5],PMAX=[50,10,10,5000,5000,100,5000,10,10];
+const amtText=x=>(x.amount>0?'+':'')+(Math.abs(x.amount)>=100?Math.round(x.amount):x.amount.toFixed(2))+' '+PUNIT[x.param];
+// ---------------------------------------------------------------- the patch-cable view
+// Ports: {id, x, y, dir: 'out'|'in', kind: 'trig'|'pitch'|'mod'|'modin'|'trigin'|'vin'|'jack', ...}
+const PORTS={};let DRAG=null,SEL=null;
+const NS='http://www.w3.org/2000/svg';
+function blk(x,y,w,title,lines,col){const h=30+lines*24;return `<g class="blk"><rect class="b" x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><rect x="${x}" y="${y}" width="${w}" height="4" rx="2" fill="${col}"/><text class="t" x="${x+10}" y="${y+20}">${title}</text></g>`;}
+function port(id,x,y,dir,kind,label,extra){PORTS[id]=Object.assign({id,x,y,dir,kind},extra||{});
+ const tx=dir=='out'?x-12:x+12,anchor=dir=='out'?'end':'start';
+ return `<g class="port" data-p="${id}"><text x="${tx}" y="${y+4}" text-anchor="${anchor}">${label}</text><circle class="o" cx="${x}" cy="${y}" r="7"/><circle cx="${x}" cy="${y}" r="3" fill="#000"/><circle id="pl_${id}" cx="${x}" cy="${y}" r="2" fill="none"/></g>`;}
+function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';
+ // ---- sources (left)
+ const X0=20,W0=190,PX=X0+W0;let y=16;
+ h+=blk(X0,y,W0,'GATE IN',8,'var(--gate)');for(let g=0;g<8;g++)h+=port('g'+g,PX,y+38+g*24,'out','trig',`Gate ${g+1}`,{trig:g,gate:g});y+=30+8*24+14;
+ h+=blk(X0,y,W0,'MIDI IN',9,'var(--gate)');
+ [['m1g','trig','Voice 1 gate',{trig:8}],['m2g','trig','Voice 2 gate',{trig:9}],['mag','trig','Any note',{trig:10}],['m1p','pitch','Voice 1 pitch',{voct:1}],['m2p','pitch','Voice 2 pitch',{voct:2}],
+  ['mcc','mod','CC',{src:1}],['mmw','mod','Mod wheel',{src:10}],['mv1','mod','Velocity 1',{src:11}],['mpb','mod','Pitch bend',{src:13}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));y+=30+9*24+14;
+ h+=blk(X0,y,W0,'CLOCK',1,'var(--clk)');h+=port('clk',PX,y+38,'out','trig',`Clock`,{trig:11});y+=30+24+14;
+ h+=blk(X0,y,W0,'SEQUENCER',3,'var(--clk)');[['s1g','trig','Voice 1 gate',{trig:12}],['s2g','trig','Voice 2 gate',{trig:13}],['sp','pitch','Pitch (A=v1, B=v2)',{voct:3}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));y+=30+3*24+14;
+ h+=blk(X0,y,W0,'PITCH HOLD',1,'var(--pitch)');h+=port('ph',PX,y+38,'out','pitch','Hold (tuner)',{voct:0});y+=30+24+14;
+ h+=blk(X0,y,W0,'V/OCT NOTE GATES',2,'var(--pitch)');h+=port('vag',PX,y+38,'out','trig','V/oct A gate',{trig:14});h+=port('vbg',PX,y+62,'out','trig','V/oct B gate',{trig:15});
+ // ---- modules (middle)
+ const X1=520,W1=250;
+ for(let i=0;i<8;i++){const yy=16+i*104,m=val(i,'mode');
+  h+=`<g class="blk mblk" onclick="modPop(event,${i})"><rect class="b" x="${X1}" y="${yy}" width="${W1}" height="92" rx="6"/><rect x="${X1}" y="${yy}" width="${W1}" height="5" rx="2" fill="${MHEX[m]}"/>
+   <text x="${X1+38}" y="${yy+24}" style="font-weight:800">CV ${i+1}</text><text x="${X1+W1-12}" y="${yy+24}" text-anchor="end" fill="${MHEX[m]}" style="fill:${MHEX[m]}">${C['out.mode'][m]}</text>
+   <text x="${X1+38}" y="${yy+46}" class="small" style="fill:var(--dim)">${modSummary(i)}</text>${modIcon(i,X1+80,yy+56,140,28)}</g>`;
+  h+=port('t'+i,X1,yy+34,'in','trigin',usesTrig(m)?'trig':'',{mod:i});h+=port('i'+i,X1,yy+66,'in','modin','mod',{mod:i});
+  h+=port('o'+i,X1+W1,yy+50,'out','mod','',{src:2+i,from:i});}
+ // ---- jacks (right)
+ const X2=1000,W2=220;
+ for(let i=0;i<8;i++){const yy=16+i*104;h+=`<g class="blk"><rect class="b" x="${X2}" y="${yy+22}" width="${W2}" height="56" rx="6"/><text x="${X2+70}" y="${yy+46}" style="font-weight:800">CV ${i+1} OUT</text><text x="${X2+70}" y="${yy+64}" style="fill:var(--dim)">${BIP[i]?'−5..+5 V':'0..10 V'}</text>
+  <circle cx="${X2+36}" cy="${yy+50}" r="14" fill="#000" stroke="#9aa0a8" stroke-width="4"/><circle id="jl${i}" cx="${X2+W2-20}" cy="${yy+50}" r="6" fill="#2a2c30"/></g>`;
+  PORTS['j'+i]={id:'j'+i,x:X2,y:yy+50,dir:'in',kind:'jack'};}
+ const yv=16+8*104-4;h+=`<g class="blk"><rect class="b" x="${X1}" y="${yv}" width="${W1+W2+230}" height="40" rx="6"/></g>`;
+ [['va','V/OCT A (J23)',0],['vb','V/OCT B (J22)',1]].forEach(([id,l,o],k)=>{h+=port(id,X1+30+k*360,yv+20,'in','vin',l,{voct:o});});
+ // ---- cables
+ let cab='';
+ for(let i=0;i<8;i++)cab+=cable('o'+i,'j'+i,'#444','fixed',null);
+ for(let i=0;i<8;i++){const m=val(i,'mode');if(!usesTrig(m))continue;const t=val(i,'gate');const src=Object.values(PORTS).find(p=>p.kind=='trig'&&p.trig==t);
+  if(src)cab+=cable(src.id,'t'+i,'#ffd23f','',`trig:${i}`);}
+ for(const x of mods()){const s=x.src==1?'mcc':x.src>=2&&x.src<=9?'o'+(x.src-2):x.src==10?'mmw':x.src==11?'mv1':x.src==12?'mv1':x.src==13?'mpb':null;if(s)cab+=cable(s,'i'+x.to,'#b388ff','',`mod:${x.n}`);}
+ [0,1].forEach(o=>{const f=+V[o?'voct.b':'voct.a'],src=Object.values(PORTS).find(p=>p.kind=='pitch'&&p.voct==f);if(src)cab+=cable(src.id,o?'vb':'va','#4d8dff','',`voct:${o}`);});
+ sv.innerHTML=h+`<g id="cabs">${cab}</g><path id="tmp" class="cable" stroke="#fff" d="" style="pointer-events:none"/>`;}
+function modSummary(i){const m=val(i,'mode');
+ if(m==M.LFO||m==M.LFOG)return (+V[K(i,'sync')]?C['out.div'][val(i,'div')]:fHz(val(i,'rate')))+'  ±'+val(i,'depth').toFixed(1)+' V';
+ if(m==M.ENV)return `A ${fMs(val(i,'attack_ms'))}  D ${fMs(val(i,'decay_ms'))}  S ${Math.round(val(i,'sustain')*100)}%  R ${fMs(val(i,'release_ms'))}`;
+ if(m==M.FIX)return fV(val(i,'fixed'));if(m==M.CLK)return 'every '+C['out.div'][val(i,'div')];return MODE_HELP[m]||'';}
+function modIcon(i,x,y,w,h){const m=val(i,'mode');let d='';if(m==M.LFO||m==M.LFOG)d=shapePath(val(i,'shape'),w,h,3);else if(m==M.ENV)d=envPath(i,w,h).d;else return '';
+ return `<path transform="translate(${x-40},${y})" d="${d}" stroke="${MHEX[m]}" stroke-width="2" fill="none" opacity=".8"/>`;}
+function cable(a,b,col,cls,tag){const p=PORTS[a],q=PORTS[b];if(!p||!q)return '';const dx=Math.max(60,Math.abs(q.x-p.x)*.45),sag=30+Math.abs(q.y-p.y)*.08;
+ const d=`M${p.x} ${p.y}C${p.x+dx} ${p.y+sag} ${q.x-dx} ${q.y+sag} ${q.x} ${q.y}`;
+ return `<path class="cable ${cls}${tag&&tag==SEL?' sel':''}" stroke="${col}" d="${d}" ${tag?`data-c="${tag}"`:''}/>`;}
+function svgPt(ev){const sv=$('pv'),pt=sv.createSVGPoint();pt.x=ev.clientX;pt.y=ev.clientY;return pt.matrixTransform(sv.getScreenCTM().inverse());}
+const fits=(s,t)=>(s.kind=='trig'&&t.kind=='trigin')||(s.kind=='pitch'&&t.kind=='vin')||(s.kind=='mod'&&t.kind=='modin'&&s.from!==t.mod);
+function initPatch(){const sv=$('pv');
+ sv.addEventListener('pointerdown',ev=>{const q=svgPt(ev);let p=null,bd=14;  // the nearest output port (a cable may lie on top of it)
+  for(const t of Object.values(PORTS)){if(t.dir!='out')continue;const d=Math.hypot(t.x-q.x,t.y-q.y);if(d<bd){bd=d;p=t;}}
+  if(!p)return;
+  ev.preventDefault();ev.stopPropagation();DRAG=p;sv.setPointerCapture(ev.pointerId);
+  sv.querySelectorAll('.port').forEach(e=>{const t=PORTS[e.dataset.p];e.classList.toggle('ok',!!t&&t.dir=='in'&&fits(p,t));});});
+ sv.addEventListener('pointermove',ev=>{if(!DRAG)return;const q=svgPt(ev),p=DRAG,dx=Math.max(40,Math.abs(q.x-p.x)*.45);
+  $('tmp').setAttribute('d',`M${p.x} ${p.y}C${p.x+dx} ${p.y+30} ${q.x-dx} ${q.y+30} ${q.x} ${q.y}`);
+  $('tmp').setAttribute('stroke',p.kind=='trig'?'#ffd23f':p.kind=='pitch'?'#4d8dff':'#b388ff');});
+ sv.addEventListener('pointerup',ev=>{if(!DRAG)return;const s=DRAG;DRAG=null;$('tmp').setAttribute('d','');sv.querySelectorAll('.port.ok').forEach(e=>e.classList.remove('ok'));
+  const q=svgPt(ev);let best=null,bd=22;for(const t of Object.values(PORTS)){if(t.dir!='in'||!fits(s,t))continue;const d=Math.hypot(t.x-q.x,t.y-q.y);if(d<bd){bd=d;best=t;}}
+  dragEnd=Date.now();if(best)connect(s,best,ev);});
+ sv.addEventListener('click',ev=>{const c=ev.target.closest('.cable');if(!c||!c.dataset.c)return;ev.stopPropagation();SEL=c.dataset.c;
+  const [t,n]=SEL.split(':');if(t=='mod')cablePop(ev,+n);else cableInfo(ev,t,+n);drawPatch();});}
+async function connect(s,t,ev){
+ if(s.kind=='trig'){const i=t.mod,m=val(i,'mode'),o={[K(i,'gate')]:s.trig};let msg='';
+  if(!usesTrig(m)){const nm=m==M.LFO?M.LFOG:(m==M.OFF?M.ENV:M.GATE);o[K(i,'mode')]=nm;msg=` (CV ${i+1} is now ${C['out.mode'][nm]})`;}
+  await setMany(o);toast(`${C['out.gate'][s.trig]} triggers CV ${i+1}`+msg);}
+ else if(s.kind=='pitch'){await setv(t.voct?'voct.b':'voct.a',s.voct);toast(`V/oct ${t.voct?'B':'A'} plays ${C['voct.a'][s.voct]}`);}
+ else if(s.kind=='mod'){let n=0;for(let k=1;k<=8;k++)if(!+V[`mod${k}.src`]){n=k;break;}
+  if(!n)return toast('All 8 cables are in use: remove one first');
+  const i=t.mod,m=val(i,'mode'),par=m==M.ENV?4:m==M.FIX?8:(m==M.LFO||m==M.LFOG)?0:1;
+  const o={[`mod${n}.src`]:s.src,[`mod${n}.to`]:i,[`mod${n}.param`]:par,[`mod${n}.amount`]:PDEF[par]};if(s.src==1)o[`mod${n}.cc`]=S.midi&&S.midi.cc>=0?S.midi.cc:1;
+  await setMany(o);SEL='mod:'+n;render();cablePop(ev,n);return;}
+ render();}
+// ---------------------------------------------------------------- pop-ups
+function pop(ev,html){const p=$('pop');p.innerHTML='<span class="x" onclick="closePop()">&times;</span>'+html;p.style.display='block';
+ const r=p.getBoundingClientRect();p.style.left=Math.min(innerWidth-r.width-10,Math.max(10,ev.clientX+12))+'px';p.style.top=Math.min(innerHeight-r.height-10,Math.max(60,ev.clientY-20))+'px';initKnobs(p);}
+function closePop(){$('pop').style.display='none';SEL=null;render();}
+let dragEnd=0;function modPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,modPanel(i).replace('class="mod"','class="mod" style="border:none;box-shadow:none;background:none"'));setTimeout(()=>drawScope(i),0);}
+function cablePop(ev,n){ev.stopPropagation&&ev.stopPropagation();const x=mods().find(m=>m.n==n);if(!x)return;
+ const sp={k:`mod${n}.amount`,min:-PMAX[x.param],max:PMAX[x.param],step:PMAX[x.param]>=100?1:0.01,f:v=>(v>0?'+':'')+(Math.abs(v)>=100?Math.round(v):v.toFixed(2))+' '+PUNIT[x.param],label:'amount',col:'var(--mod)'};
+ pop(ev,`<div style="min-width:250px"><b style="color:var(--mod)">CABLE ${n}</b>
+  <div class="row">from <b>${x.src==1?'MIDI CC':C['mod.src'][x.src]}</b>${x.src==1?` <input type="number" min="0" max="127" value="${x.cc}" onchange="setv('mod${n}.cc',this.value).then(render)" style="width:60px"> <button onclick="learn(${n})" id="lrn">learn</button>`:''}</div>
+  <div class="row">to <b>CV ${x.to+1}</b> <select onchange="setMany({'mod${n}.param':this.value,'mod${n}.amount':PDEF[this.value]}).then(()=>{render();cablePop(event,${n})})">${opts(C['mod.param'],0,x.param)}</select></div>
+  <div class="row">${knob(sp)}<span class="hint" style="max-width:150px">value = knob + amount &times; source. Source: CC/mod wheel/velocity 0..1, a CV = its volts / 5, bend -1..+1.</span></div>
+  <div class="row"><button class="bad" onclick="unplug('mod',${n})">Remove cable</button></div></div>`);}
+function cableInfo(ev,t,n){const what=t=='trig'?`the trigger of CV ${n+1}: ${C['out.gate'][val(n,'gate')]}`:`V/oct ${n?'B':'A'}: ${C['voct.a'][+V[n?'voct.b':'voct.a']]}`;
+ pop(ev,`<b>${what}</b><p class="hint">${t=='trig'?`Removing it sets CV ${n+1} back to its own gate jack (Gate ${n+1}).`:'Removing it gives the jack back to pitch hold (the tuner).'}</p>
+  <button class="bad" onclick="unplug('${t}',${n})">Remove cable</button>`);}
+async function unplug(t,n){if(t=='mod')await setv(`mod${n}.src`,0);else if(t=='trig')await setv(K(n,'gate'),n);else await setv(n?'voct.b':'voct.a',0);closePop();}
+let learnN=0,learnAt=-1;function learn(n){learnN=n;learnAt=S.midi?S.midi.cc_val+1000*S.midi.cc:-1;$('lrn').textContent='move a knob…';}
+// ---------------------------------------------------------------- sequencer: piano roll
+let rollLo=36,rollDrag=null;const ROWS=25;
+function drawSeqTop(){knN=1000;$('seqTop').innerHTML=`
+ <div class="grp"><span>clock</span><div class="modes" style="margin:0">${C['clock.source'].map((n,k)=>`<span class="chip${k==+V['clock.source']?' on':''}" style="--c:var(--clk)" onclick="setv('clock.source',${k}).then(drawSeqTop)">${n}</span>`).join('')}</div></div>
+ ${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1)+' bpm',label:'tempo',col:'var(--clk)'})}
+ ${knob({k:'seq.steps',min:1,max:16,step:1,f:v=>v+' steps',label:'length',col:'var(--clk)',on:drawRoll2})}
+ ${knob({k:'seq.gate',min:5,max:100,step:1,f:v=>v+' %',label:'gate',col:'var(--clk)'})}
+ ${knob({k:'seq.transpose',min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'transpose',col:'var(--acc)'})}
+ <div class="grp"><span>step length</span><select onchange="setv('seq.div',this.value)">${opts(C['seq.div'],0,+V['seq.div'])}</select></div>
+ <div class="grp"><span>direction</span><div class="modes" style="margin:0">${C['seq.direction'].map((n,k)=>`<span class="chip${k==+V['seq.direction']?' on':''}" style="--c:var(--acc)" onclick="setv('seq.direction',${k}).then(drawSeqTop)">${n}</span>`).join('')}</div></div>
+ <div class="grp"><span>MIDI key transposes</span><span class="chip${+V['seq.keytranspose']?' on':''}" style="--c:var(--acc)" onclick="setv('seq.keytranspose',${+V['seq.keytranspose']?0:1}).then(drawSeqTop)">${+V['seq.keytranspose']?'on (C4 = 0)':'off'}</span></div>
+ <div class="grp"><span>V/oct A</span><select onchange="setv('voct.a',this.value)">${opts(C['voct.a'],0,+V['voct.a'])}</select></div>
+ <div class="grp"><span>V/oct B</span><select onchange="setv('voct.b',this.value)">${opts(C['voct.a'],0,+V['voct.b'])}</select></div>`;initKnobs($('seqTop'));}
+function rollGeo(){const c=$('roll2'),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
+ const KW=56*dpr,cw=(c.width-KW)/16,rh=c.height/ROWS;return {c,dpr,KW,cw,rh};}
+function drawRoll2(){const {c,dpr,KW,cw,rh}=rollGeo(),g=c.getContext('2d'),ns=V['seq.notes']||[],steps=+V['seq.steps'];g.clearRect(0,0,c.width,c.height);
+ for(let r=0;r<ROWS;r++){const n=rollLo+ROWS-1-r,blk=[1,3,6,8,10].includes(n%12),y=r*rh;
+  g.fillStyle=blk?'#0f1013':'#15171b';g.fillRect(KW,y,c.width-KW,rh);g.fillStyle=blk?'#222':'#ddd';g.fillRect(0,y,KW-2*dpr,rh-1);
+  if(n%12==0){g.fillStyle='#555';g.fillRect(KW,y+rh-dpr,c.width-KW,dpr);g.fillStyle='#111';g.font=`${11*dpr}px system-ui`;g.fillText(note(n),6*dpr,y+rh-4*dpr);}}
+ for(let s=0;s<16;s++){const x=KW+s*cw;g.fillStyle=s%4==0?'#3a3e45':'#24272c';g.fillRect(x,0,dpr,c.height);
+  if(s>=steps){g.fillStyle='#000a';g.fillRect(x,0,cw,c.height);}
+  if(S.seq&&S.seq.running&&S.seq.step==s){g.fillStyle='#ffb02022';g.fillRect(x,0,cw,c.height);}}
+ for(let s=0;s<16;s++){const n=ns[s];if(!n)continue;let r=rollLo+ROWS-1-n;const off=r<0||r>=ROWS;r=Math.max(0,Math.min(ROWS-1,r));
+  const x=KW+s*cw+2*dpr,y=r*rh+2*dpr,on=S.seq&&S.seq.running&&S.seq.step==s;
+  g.fillStyle=s>=steps?'#665020':off?'#7a5a20':on?'#fff':'#ffb020';g.beginPath();g.roundRect?g.roundRect(x,y,cw-4*dpr,rh-4*dpr,4*dpr):g.rect(x,y,cw-4*dpr,rh-4*dpr);g.fill();
+  g.fillStyle='#111';g.font=`bold ${10*dpr}px system-ui`;g.fillText(note(n)+(off?(r==0?' ▲':' ▼'):''),x+4*dpr,y+rh-8*dpr);}}
+function rollHit(ev){const {c,dpr,KW,cw,rh}=rollGeo(),r=c.getBoundingClientRect(),x=(ev.clientX-r.left)*dpr,y=(ev.clientY-r.top)*dpr;
+ return {s:Math.floor((x-KW)/cw),n:rollLo+ROWS-1-Math.floor(y/rh)};}
+function initRoll(){const c=$('roll2');
+ c.addEventListener('pointerdown',ev=>{const h=rollHit(ev);if(h.s<0||h.s>15)return;c.setPointerCapture(ev.pointerId);const ns=[...V['seq.notes']];
+  rollDrag={ns,s:h.s,start:h,moved:false,was:ns[h.s]};if(ns[h.s]!=h.n)ns[h.s]=h.n;V['seq.notes']=ns;drawRoll2();});
+ c.addEventListener('pointermove',ev=>{if(!rollDrag)return;const h=rollHit(ev);if(h.s<0||h.s>15)return;const d=rollDrag;
+  if(h.s!=d.s){d.s=h.s;d.ns[h.s]=h.n;d.moved=true;}else if(h.n!=d.ns[h.s]){d.ns[h.s]=h.n;d.moved=true;}V['seq.notes']=d.ns;drawRoll2();});
+ c.addEventListener('pointerup',()=>{const d=rollDrag;rollDrag=null;if(!d)return;if(!d.moved&&d.was==d.start.n)d.ns[d.start.s]=0;sendNotes(d.ns);});
+ c.addEventListener('wheel',ev=>{ev.preventDefault();rollOct(ev.deltaY<0?1:-1);},{passive:false});}
+function rollOct(d){rollLo=Math.max(12,Math.min(96,rollLo+d));drawRoll2();}
+function fitRoll(){const ns=(V['seq.notes']||[]).filter(n=>n);if(!ns.length)return;const mn=Math.min(...ns),mx=Math.max(...ns);if(mn>=rollLo&&mx<rollLo+ROWS)return;rollLo=Math.max(12,Math.floor(mn/12)*12);}
+const sendNotes=ns=>setv('seq.notes',ns.join(',')).then(drawRoll2);
+function shift(d){const k=+V['seq.steps'],ns=[...V['seq.notes']],a=ns.slice(0,k);for(let i=0;i<k;i++)ns[i]=a[(i-d+k)%k];sendNotes(ns);}
+function transpose(d){sendNotes(V['seq.notes'].map(n=>n?Math.min(119,Math.max(24,n+d)):0));}
+function randomize(){const sc=[0,2,3,5,7,8,10];sendNotes(V['seq.notes'].map(()=>Math.random()<.15?0:36+sc[Math.floor(Math.random()*7)]+12*Math.floor(Math.random()*2)));}
+function clearSeq(){sendNotes(V['seq.notes'].map(()=>0));}
+// ---------------------------------------------------------------- live values (LEDs, meters, step)
+async function tick(){try{S=await (await fetch('/api/status')).json();}catch(e){return}
+ const cv=S.cv||[],tr=S.trig||0,gt=S.gates||0;
+ for(let i=0;i<8;i++){const v=cv[i]||0,f=Math.min(1,Math.abs(v)/(BIP[i]?5:10));
+  const l=$('led'+i);if(l){l.classList.toggle('on',f>0.05);l.style.opacity=0.35+0.65*f;}
+  const t=$('tl'+i);if(t)t.classList.toggle('on',!!(tr>>i&1));
+  const m=$('mt'+i);if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
+  const j=$('jl'+i);if(j)j.setAttribute('fill',f>0.05?(v<0?'#ff5050':MHEX[val(i,'mode')]):'#2a2c30');
+  if($('rack').style.display!='none')drawScope(i);}
+ for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?'#ffd23f':'none');}
+ if(S.midi){const mi=$('midiInfo');if(mi)mi.textContent=S.midi.bytes?`last: ch ${S.midi.last_ch}${S.midi.cc>=0?`, CC ${S.midi.cc} = ${S.midi.cc_val}`:''}, ${Math.round((S.midi.age_ms||0)/1000)} s ago`:'nothing received yet';
+  const lm=$('ledMidi');if(lm)lm.classList.toggle('on',S.midi.bytes&&S.midi.age_ms<400);
+  if(learnN&&S.midi.cc>=0&&S.midi.cc_val+1000*S.midi.cc!=learnAt){const n=learnN;learnN=0;await setv(`mod${n}.cc`,S.midi.cc);toast(`cable ${n} listens to CC ${S.midi.cc}`);render();}}
+ if(S.seq){const ci=$('clkInfo');if(ci)ci.textContent=`${S.seq.bpm.toFixed(1)} BPM${S.seq.ext?' from MIDI':''}, ${S.seq.running?'running':'stopped'}`;
+  const lc=$('ledClk');if(lc)lc.classList.toggle('on',S.seq.running&&S.seq.step%2==0);
+  $('seqInfo').textContent=`${S.seq.running?'running':'stopped'} - ${S.seq.bpm.toFixed(1)} BPM${S.seq.ext?' (MIDI clock)':''} - step ${S.seq.step+1}: ${S.seq.note?note(S.seq.note):'rest'}`;
+  if($('seq').style.display!='none'&&!rollDrag)drawRoll2();}}
+// ---------------------------------------------------------------- patches as cards
+function parsePatch(t){const o={};(t||'').split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0&&l[0]!='#')o[l.slice(0,i)]=l.slice(i+1).trim();});return o;}
+function miniRack(o){let h='<div class="mini">';for(let i=1;i<=8;i++){const m=+(o[`out${i}.mode`]||0),sh=+(o[`out${i}.shape`]||0);
+  const ic=m==M.LFO||m==M.LFOG?`<svg viewBox="0 0 22 16"><path d="${shapePath(sh,22,16,3)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:m==M.ENV?`<svg viewBox="0 0 22 16"><path d="M1 15L5 2L10 8L16 8L21 15" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:
+   m?`<svg viewBox="0 0 22 16"><path d="M1 13L6 13L6 3L15 3L15 13L21 13" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:'';
+  h+=`<div style="--c:${MHEX[m]}" title="CV ${i}: ${C['out.mode'][m]}">${ic}<span style="color:#888">${i}</span></div>`;}
+ const vn=['Hold','MIDI 1','MIDI 2','Seq'],nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
+ return h+`</div><div class="vo">V/oct A <b>${vn[+(o['voct.a']||0)]}</b> B <b>${vn[+(o['voct.b']||0)]}</b>${nm?` &middot; <b style="color:var(--mod)">${nm}</b> cable${nm>1?'s':''}`:''}${o['seq.song']?` &middot; song <b>${o['seq.song']}</b>`:''}</div>`;}
+async function list(){const l=await (await fetch('/api/patches')).json();
+ const tx=await Promise.all(l.list.map(p=>fetch('/api/patches/file?name='+encodeURIComponent(p.name)).then(r=>r.text()).catch(()=>'')));
+ $('plist').innerHTML=l.list.length?l.list.map((p,k)=>`<div class="card${p.name===l.active?' act':''}"><h3>${p.name}</h3>${miniRack(parsePatch(tx[k]))}
+  <div class="btns"><button class="pri" onclick="load('${p.name}')">Load</button><button onclick="save('${p.name}')">Overwrite</button>
+  <a href="/api/patches/file?name=${encodeURIComponent(p.name)}" download="${p.name}.txt"><button>&#8595;</button></a><button class="bad" onclick="del('${p.name}')">Delete</button></div></div>`).join('')
+  :'<p class="hint">No patches yet: set things up, then "Save current as".</p>';return l;}
+async function presets(){const l=await (await fetch('/api/presets')).json();
+ $('presets').innerHTML=l.map((p,i)=>`<div class="card"><h3>${p.name}</h3>${miniRack(parsePatch(p.text))}<p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
+  <div class="btns"><button class="pri" onclick="preset(${i})">Load</button></div></div>`).join('');}
+async function preset(i){await post('/api/presets/load?i='+i);await reload();}
+async function load(n){await post('/api/patches/load?name='+encodeURIComponent(n));await reload();}
+async function save(n){if(!n.trim())return toast('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n));toast('saved as '+n);await reload();}
+async function del(n){if(confirm('Delete patch '+n+'?')){await post('/api/patches/delete?name='+encodeURIComponent(n));await reload();}}
+async function newPatch(){if(confirm('Start a new patch from the default voice (CV1/CV2 = envelopes of V/oct A/B, CV3/CV4 = LFOs)? Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
+async function dlAll(){const l=await (await fetch('/api/patches')).json();for(const p of l.list){const a=document.createElement('a');a.href='/api/patches/file?name='+encodeURIComponent(p.name);a.download=p.name+'.txt';a.click();await new Promise(r=>setTimeout(r,400));}}
+$('up').onchange=async e=>{for(const f of e.target.files){const n=f.name.replace(/\.txt$/,'');const r=await fetch('/api/patches/upload?name='+encodeURIComponent(n),{method:'POST',headers:{'Content-Type':'text/plain'},body:await f.text()});if(!r.ok)toast(f.name+': '+await r.text());}e.target.value='';list();};
+// ---------------------------------------------------------------- song: MIDI file import (all in the browser, the module only gets the steps)
+// A Standard MIDI File = a header (ticks per quarter note) + tracks of events with delta times.
+function parseMidi(buf){const d=new DataView(buf);let p=0;
+ const str=n=>{let s='';for(let i=0;i<n;i++)s+=String.fromCharCode(d.getUint8(p+i));p+=n;return s};
+ if(str(4)!=='MThd')throw 'not a MIDI file';const hl=d.getUint32(p);p+=4;const nt=d.getUint16(p+2),ppq=d.getUint16(p+4);p+=hl;
+ if(ppq&0x8000)throw 'SMPTE timing is not supported';
+ const tracks=[];
+ for(let t=0;t<nt&&p+8<=d.byteLength;t++){const id=str(4),len=d.getUint32(p);p+=4;const end=Math.min(p+len,d.byteLength);
+  if(id!=='MTrk'){p=end;continue}
+  let tick=0,rs=0,name='',notes=[],open={};
+  const vlq=()=>{let v=0,b;do{b=d.getUint8(p++);v=v*128+(b&127)}while(b&128&&p<end);return v};
+  while(p<end){tick+=vlq();let st=d.getUint8(p);
+   if(st<0x80)st=rs;else{p++;if(st<0xF0)rs=st;}
+   if(st===0xFF){const ty=d.getUint8(p++),l=vlq();if(ty===3)for(let i=0;i<l;i++)name+=String.fromCharCode(d.getUint8(p+i));p+=l;continue}
+   if(st===0xF0||st===0xF7){p+=vlq();continue}
+   const ty=st&0xF0,ch=st&15,a=d.getUint8(p++),b=(ty===0xC0||ty===0xD0)?0:d.getUint8(p++);
+   if(ty===0x90&&b>0){(open[ch*128+a]=open[ch*128+a]||[]).push(notes.length);notes.push({n:a,ch,s:tick,e:-1})}
+   else if(ty===0x80||(ty===0x90&&b===0)){const q=open[ch*128+a];if(q&&q.length)notes[q.shift()].e=tick}}
+  notes.forEach(x=>{if(x.e<0)x.e=tick});tracks.push({name:name||('Track '+(t+1)),notes});p=end;}
+ return {ppq,tracks};}
+const SPB={16:8,14:4,15:6,11:2,13:3};  // steps per quarter note for each grid
+let MID=null;
+// Notes -> 1 or 2 voices of steps: 0 rest, n new note, 128+n held (tie)
+function convert(){
+ const t=+$('iTrack').value,ch=$('iCh').value,poly=$('iPoly').value,grid=+$('iGrid').value,spb=SPB[grid];
+ const tps=MID.ppq/spb,start=(Math.max(1,+$('iStart').value)-1)*4*MID.ppq,tr=+$('iTr').value;
+ let src=t<0?MID.tracks.flatMap(x=>x.notes):MID.tracks[t].notes;if(ch!=='all')src=src.filter(x=>x.ch==+ch);
+ const maxSteps=Math.min(2048,Math.max(1,+$('iBars').value)*4*spb);
+ const ev=[];let last=0;
+ src.forEach((x,id)=>{const s=Math.round((x.s-start)/tps),e=Math.max(s+1,Math.round((x.e-start)/tps));
+  if(e<=0||s>=maxSteps)return;const n=Math.min(127,Math.max(1,x.n+tr));ev.push({id,n,s:Math.max(0,s),e:Math.min(e,maxSteps),t:x.s});last=Math.max(last,Math.min(e,maxSteps));});
+ const bar=4*spb,steps=Math.max(bar,Math.min(maxSteps,Math.ceil(last/bar)*bar));
+ const two=poly.startsWith('split'),A=new Array(steps).fill(0),B=new Array(steps).fill(0),prev=[-1,-1];
+ let poly2=0;
+ for(let i=0;i<steps;i++){let act=ev.filter(x=>x.s<=i&&i<x.e);if(act.length>1)poly2++;
+  if(poly==='high'||poly==='split')act.sort((a,b)=>b.n-a.n);else if(poly==='low'||poly==='splitlow')act.sort((a,b)=>a.n-b.n);else act.sort((a,b)=>b.t-a.t);
+  [A,B].forEach((Vv,k)=>{const x=act[k];if(!x||(k&&!two)){Vv[i]=0;prev[k]=-1;return}
+   Vv[i]=x.id===prev[k]?128+x.n:x.n;prev[k]=x.id;});}
+ const txt='# SynthPatch song (from '+$('midFile').files[0].name+')\nsteps='+steps+'\ndiv='+grid+'\na='+A.join(',')+'\n'+(two?'b='+B.join(',')+'\n':'');
+ $('impInfo').textContent=`${ev.length} notes, ${steps} steps (${steps/bar} bars), chords on ${poly2} steps`+(two?'':poly2?' (only one note of each chord kept)':'');
+ drawRoll(steps,[A].concat(two?[B]:[]));return txt;}
+function drawRoll(steps,voices){const c=$('roll'),g=c.getContext('2d');g.fillStyle='#0b0b0b';g.fillRect(0,0,c.width,c.height);
+ const all=voices.flat().filter(x=>x).map(x=>x&127);if(!all.length)return;const lo=Math.min(...all)-1,hi=Math.max(...all)+1,w=c.width/steps,h=c.height/(hi-lo+1);
+ const col=['#ffb020','#ff4fa0'];voices.forEach((Vv,k)=>{g.fillStyle=col[k];Vv.forEach((x,i)=>{if(!x)return;g.fillRect(i*w,(hi-(x&127))*h,Math.max(1,Vv[i+1]>128?w+0.5:w-1),Math.max(2,h-1));});});
+ g.strokeStyle='#333';for(let i=0;i<steps;i+=16){g.beginPath();g.moveTo(i*w,0);g.lineTo(i*w,c.height);g.stroke();}}
+function songFromText(t){const o={};t.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0&&l[0]!='#')o[l.slice(0,i)]=l.slice(i+1)});
+ return {steps:+o.steps||0,voices:[o.a,o.b].filter(Boolean).map(s=>s.split(',').map(Number))};}
+async function showSong(){const t=await (await fetch('/api/song')).text(),s=songFromText(t);if(s.steps)drawRoll(s.steps,s.voices);else drawRoll(1,[[0]]);}
+$('midFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{MID=parseMidi(await f.arrayBuffer());}catch(err){toast(err);return}
+ $('iTrack').innerHTML='<option value="-1">all tracks</option>'+MID.tracks.map((t,i)=>`<option value="${i}">${t.name} (${t.notes.length} notes)</option>`).join('');
+ const best=MID.tracks.reduce((b,t,i)=>t.notes.length>(b<0?0:MID.tracks[b].notes.length)?i:b,-1);$('iTrack').value=best;
+ $('iCh').innerHTML='<option value="all">all</option>'+Array.from({length:16},(_,i)=>`<option value="${i}">${i+1}</option>`).join('');
+ $('iName').value=f.name.replace(/\.midi?$/i,'').replace(/[^A-Za-z0-9 _-]/g,'').slice(0,24);$('imp').style.display='';convert();};
+['iTrack','iCh','iPoly','iGrid','iStart','iBars','iTr'].forEach(id=>$(id).addEventListener('change',()=>MID&&convert()));
+async function sendSong(){const n=$('iName').value.trim();if(!n)return toast('Give the song a name');const txt=convert();
+ const r=await fetch('/api/songs/upload?load=1&name='+encodeURIComponent(n),{method:'POST',headers:{'Content-Type':'text/plain'},body:txt});
+ if(!r.ok)return toast(await r.text());await setv('seq.source',1);songs();}
+async function songs(){const l=await (await fetch('/api/songs')).json();
+ $('songInfo').textContent=(l.loaded?`Loaded: ${l.loaded}, ${l.steps} steps, ${l.voices} voice${l.voices>1?'s':''}.`:'No song loaded.')+` Songs are stored on the ${l.sd?'SD card':'flash (no SD card found)'}.`;
+ $('slist').innerHTML=l.list.length?l.list.map(s=>`<tr><td>${s.name===l.loaded?'<b>'+s.name+'</b>':s.name}</td><td class="hint">${(s.bytes/1024).toFixed(1)} KB</td>
+  <td><button onclick="songLoad('${s.name}')">Load</button></td><td><a href="/api/songs/file?name=${encodeURIComponent(s.name)}"><button>Download</button></a></td>
+  <td><button class="bad" onclick="songDel('${s.name}')">Delete</button></td></tr>`).join(''):'<tr><td class="hint">No songs yet: import a .mid file above.</td></tr>';showSong();}
+async function songLoad(n){await post('/api/songs/load?name='+encodeURIComponent(n));await setv('seq.source',1);songs();}
+async function songDel(n){if(confirm('Delete song '+n+'?')){await post('/api/songs/delete?name='+encodeURIComponent(n));songs();}}
+function bind(id,key){const e=$(id);e.value=V[key];e.onchange=()=>setv(key,e.value);}
+function drawSongCtl(){$('sSrc').innerHTML=opts(C['seq.source']);bind('sSrc','seq.source');bind('sGate2','seq.gate');
+ $('vA2').innerHTML=$('vB2').innerHTML=opts(C['voct.a']);bind('vA2','voct.a');bind('vB2','voct.b');}
+// ---------------------------------------------------------------- tabs
+const TABS=['rack','cables','seq','song','patches'];
+function tab(){let t=(location.hash||'#rack').slice(1);if(t=='outs')t='rack';if(!TABS.includes(t))t='rack';TABS.forEach(s=>{$(s).style.display=s==t?'':'none';$('t'+s).classList.toggle('on',s==t);});closePopQuiet();render();}
+function closePopQuiet(){$('pop').style.display='none';}
+function render(){const t=(location.hash||'#rack').slice(1);if(t=='cables')drawPatch();else if(t=='seq'){drawSeqTop();fitRoll();drawRoll2();}else drawRack();}
+async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();presets();}
+window.onhashchange=tab;addEventListener('resize',()=>render());
+document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab'))closePop();});
+document.body.insertAdjacentHTML('beforeend','<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="kg" cx="40%" cy="35%"><stop offset="0" stop-color="#5a5f68"/><stop offset="1" stop-color="#1d1f23"/></radialGradient></defs></svg>');
+(async()=>{C=await (await fetch('/api/patch/choices')).json();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();tick();setInterval(tick,300);})();
+</script></body></html>)HTML";
+
+}  // namespace patchpage

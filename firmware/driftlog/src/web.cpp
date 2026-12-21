@@ -284,7 +284,8 @@ static void handleStatus() {
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
     modengine::Live ml = modengine::live();
     j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
-         ",\"last_ch\":" + String(ml.midiLastCh) +
+         ",\"last_ch\":" + String(ml.midiLastCh) + ",\"cc\":" + String(ml.lastCc) +
+         ",\"cc_val\":" + String(ml.lastCcVal) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
     // Engine timing: is anything holding up the 1 kHz engine (sequencer "hangs")?
     j += ",\"engine\":{\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
@@ -293,6 +294,10 @@ static void handleStatus() {
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
          ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
+    // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
+    j += ",\"cv\":[";
+    for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);
+    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates);
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +

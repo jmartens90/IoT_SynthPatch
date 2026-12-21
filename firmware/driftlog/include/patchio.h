@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
+#include <ctype.h>
 
 #include <string>
 
@@ -77,6 +78,18 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.keytranspose", Field{Field::U8, &s.play.keyTranspose, 0, 1});
   f("seq.transpose", Field{Field::I8, &s.play.transpose, -24, 24});
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
+  for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
+    ModRoute &m = s.mods[i];
+    auto k = [&](const char *name) {
+      snprintf(key, sizeof(key), "mod%d.%s", i + 1, name);
+      return key;
+    };
+    f(k("src"), Field{Field::U8, &m.src, 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
+    f(k("cc"), Field{Field::U8, &m.cc, 0, 127});
+    f(k("to"), Field{Field::U8, &m.dst, 0, NUM_OUT - 1, CV_NAMES});
+    f(k("param"), Field{Field::U8, &m.param, 0, (float)ModParam::COUNT - 1, MOD_PARAM_NAMES});
+    f(k("amount"), Field{Field::F32, &m.amount, -10000.0f, 10000.0f});
+  }
 }
 
 // One value as text: "3", "1.25", "36,48,0,..."
@@ -171,9 +184,12 @@ inline std::string choicesJson() {
   forEachField(s, [&](const char *name, const Field &fd) {
     if (!fd.names) return;
     std::string key = name;
-    if (key.rfind("out", 0) == 0) {
-      if (key.rfind("out1.", 0) != 0) return;
-      key = "out" + key.substr(4);  // "out1.mode" -> "out.mode"
+    for (const char *grp : {"out", "mod"}) {  // "out1.mode" -> "out.mode", "mod1.src" -> "mod.src"
+      std::string g = grp;
+      if (key.rfind(g, 0) == 0 && key.size() > g.size() && isdigit((unsigned char)key[g.size()])) {
+        if (key.rfind(g + "1.", 0) != 0) return;  // only the first one's list
+        key = g + key.substr(g.size() + 1);
+      }
     }
     if (out.size() > 1) out += ",";
     out += "\"" + key + "\":[";

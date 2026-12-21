@@ -24,6 +24,14 @@ int main() {
   // set(): clamps, rejects unknown names and non-numbers
   assert(patchio::set(b, "out1.mode", "99") && (int)b.out[0].mode == (int)patch::OutMode::COUNT - 1);
   assert(!patchio::set(b, "out9.mode", "1"));
+  // internal cables (v3.10)
+  assert(patchio::set(b, "mod2.src", "1") && b.mods[1].src == patch::ModSrc::Cc);
+  assert(patchio::set(b, "mod2.cc", "74") && b.mods[1].cc == 74);
+  assert(patchio::set(b, "mod2.amount", "-250") && b.mods[1].amount == -250.0f);
+  assert(patchio::choicesJson().find("\"mod.src\":[\"Off\",\"MIDI CC\"") != std::string::npos);
+  assert(patchio::choicesJson().find("mod2.") == std::string::npos);
+  { patch::Settings t; patchio::set(t, "mod8.param", "3"); patch::Settings u; patchio::fromText(u, patchio::toText(t));
+    assert(u.mods[7].param == patch::ModParam::Attack); }
   assert(!patchio::set(b, "clock.bpm", "fast"));
   assert(patchio::set(b, "seq.notes", "36,,48") && b.seq.note[0] == 36 && b.seq.note[1] == 0 && b.seq.note[2] == 48 &&
          b.seq.note[3] == 0);

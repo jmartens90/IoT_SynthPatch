@@ -38,6 +38,7 @@ class Output {
       lfo_.resetPhase();
     }
     cfg_ = c;
+    mod_ = c;  // what the synth objects hold now (see modulate)
     syncHz_ = 0;
     lfo_.setParam("shape", c.shape);  // setParam is the name-based setter of Modulator
     lfo_.setParam("rate", c.rate);
@@ -115,6 +116,27 @@ class Output {
     return v < lo ? lo : (v > hi ? hi : v);
   }
 
+  // Internal cables: the engine hands over the values after modulation (knob + amount x source).
+  // setParam goes through a name lookup, so it is only called when a value really moved.
+  void modulate(const patch::OutCfg &m) {
+    auto upd = [](float &have, float want, synth::Modulator &obj, const char *name) {
+      if (std::fabs(want - have) > 1e-4f * (std::fabs(have) + 1e-3f)) {
+        obj.setParam(name, want);
+        have = want;
+      }
+    };
+    if (!cfg_.sync) upd(mod_.rate, m.rate, lfo_, "rate");  // synced: the clock sets the rate
+    upd(mod_.depth, m.depth, lfo_, "depth");
+    upd(mod_.offset, m.offset, lfo_, "offset");
+    upd(mod_.attack, m.attack, env_, "attack");
+    upd(mod_.decay, m.decay, env_, "decay");
+    upd(mod_.sustain, m.sustain, env_, "sustain");
+    upd(mod_.release, m.release, env_, "release");
+    upd(mod_.peak, m.peak, env_, "peak");
+    cfg_.fixedV = m.fixedV;
+    cfg_.offset = m.offset;  // a gated LFO rests at its offset
+  }
+
   // For the screen
   float phase() const { return lfo_.phase(); }
   uint8_t stage() const { return (uint8_t)env_.stage(); }  // 0 idle, 1 attack, 2 decay, 3 sustain, 4 release
@@ -123,6 +145,7 @@ class Output {
  private:
   int index_;
   patch::OutCfg cfg_{};
+  patch::OutCfg mod_{};  // the values last given to lfo_/env_ (knob + cables)
   synth::Lfo lfo_;
   synth::Envelope env_;
   bool lastTrig_ = false;
@@ -203,6 +226,10 @@ static void task(void *) {
   uint32_t midiBytes = 0, midiLastMs = 0;  // input check: any byte at all, and when
   uint8_t midiLastCh = 0;
   float lastVoct[2] = {NAN, NAN};
+  uint8_t ccVal[128] = {};  // last value of every MIDI CC, for the internal cables
+  int lastCc = -1;          // the CC that moved last ("learn" on the web page)
+  float prevCv[patch::NUM_OUT] = {};
+  bool hadMod[patch::NUM_OUT] = {};  // last tick's jack voltages: a CV can modulate another CV
   int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
   TickType_t wake = xTaskGetTickCount();
@@ -261,7 +288,11 @@ static void task(void *) {
       }
       else if (type == 0x80 || type == 0x90) voices.noteOff(d1);  // note on with velocity 0 = off
       else if (type == 0xE0) bend = (((d2 << 7) | d1) - 8192) / 8192.0f;
-      else if (type == 0xB0 && d1 == 1) modWheel = d2;
+      if (type == 0xB0) {
+        ccVal[d1 & 127] = d2;
+        lastCc = d1;
+      }
+      if (type == 0xB0 && d1 == 1) modWheel = d2;
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) voices.allOff();  // all notes / sound off
     }
 
@@ -318,6 +349,59 @@ static void task(void *) {
       mutes ^= pressed;  // a mute button press toggles that output
       muted = mutes;
     }
+    // 4b. internal cables: knob + amount x source, per module that has a cable plugged in
+    {
+      bool any[patch::NUM_OUT] = {};
+      patch::OutCfg eff[patch::NUM_OUT];
+      for (const auto &m : cfg.mods) {
+        if (m.src == patch::ModSrc::Off || m.dst >= patch::NUM_OUT) continue;
+        float s = 0;
+        int ms = (int)m.src;
+        if (m.src == patch::ModSrc::Cc) s = ccVal[m.cc & 127] / 127.0f;
+        else if (ms >= (int)patch::ModSrc::Cv1 && ms <= (int)patch::ModSrc::Cv8) s = prevCv[ms - (int)patch::ModSrc::Cv1] / 5.0f;
+        else if (m.src == patch::ModSrc::ModWheel) s = modWheel / 127.0f;
+        else if (m.src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
+        else if (m.src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
+        else if (m.src == patch::ModSrc::Bend) s = bend;
+        if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
+        any[m.dst] = true;
+        patch::OutCfg &e = eff[m.dst];
+        float a = m.amount * s;
+        switch (m.param) {
+          case patch::ModParam::Rate: e.rate += a; break;
+          case patch::ModParam::Depth: e.depth += a; break;
+          case patch::ModParam::Offset: e.offset += a; break;
+          case patch::ModParam::Attack: e.attack += a / 1000; break;  // amount in ms
+          case patch::ModParam::Decay: e.decay += a / 1000; break;
+          case patch::ModParam::Sustain: e.sustain += a / 100; break;  // amount in %
+          case patch::ModParam::Release: e.release += a / 1000; break;
+          case patch::ModParam::Peak: e.peak += a; break;
+          case patch::ModParam::Fixed: e.fixedV += a; break;
+          default: break;
+        }
+      }
+      for (int i = 0; i < patch::NUM_OUT; i++) {
+        if (!any[i]) {
+          if (hadMod[i]) outputs[i].modulate(cfg.out[i]);  // cable pulled: back to the knob values
+          hadMod[i] = false;
+          continue;
+        }
+        patch::OutCfg &e = eff[i];
+        auto lim = [](float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; };
+        e.rate = lim(e.rate, 0.01f, 50.0f);
+        e.depth = lim(e.depth, 0.0f, 10.0f);
+        e.offset = lim(e.offset, -5.0f, 5.0f);
+        e.attack = lim(e.attack, 0.001f, 10.0f);
+        e.decay = lim(e.decay, 0.001f, 10.0f);
+        e.sustain = lim(e.sustain, 0.0f, 1.0f);
+        e.release = lim(e.release, 0.001f, 10.0f);
+        e.peak = lim(e.peak, -5.0f, 10.0f);
+        e.fixedV = lim(e.fixedV, -5.0f, 10.0f);
+        outputs[i].modulate(e);
+        hadMod[i] = true;
+      }
+    }
+
     Live l{};
     for (int i = 0; i < patch::NUM_OUT; i++) {
       uint8_t src = cfg.out[i].trigger < patch::TRIG_COUNT ? cfg.out[i].trigger : i;
@@ -330,6 +414,7 @@ static void task(void *) {
                                 cfg.midi.zeroNote);
       if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
+      prevCv[i] = v;
       l.cv[i] = v;
       l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
       l.stage[i] = outputs[i].stage();
@@ -394,6 +479,8 @@ static void task(void *) {
     l.midiMessages = midiCount;
     l.midiBytes = midiBytes;
     l.midiLastCh = midiLastCh;
+    l.lastCc = (int16_t)lastCc;
+    l.lastCcVal = lastCc >= 0 ? ccVal[lastCc & 127] : 0;
     l.midiAgeMs = midiBytes ? millis() - midiLastMs : UINT32_MAX;
     l.panel = ps;
     l.bpm = clk.bpm();

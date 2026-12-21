@@ -35,6 +35,8 @@ struct Live {
   float hz[8];                // LFO rate now (a synced one follows the tempo)
   uint32_t midiMessages;      // counts up with every MIDI message on our channel (activity)
   uint32_t midiBytes;         // every byte on the MIDI input, any channel (is anything coming in?)
+  int16_t lastCc;              // the MIDI CC that moved last (-1 = none yet), for "learn"
+  uint8_t lastCcVal;
   uint8_t midiLastCh;         // channel (1..16) of the last note/CC/bend message, 0 = none yet
   uint32_t midiAgeMs;         // ms since the last MIDI byte (UINT32_MAX = never)
   uint32_t tickUs;            // how long one engine tick took (max of the last second)

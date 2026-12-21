@@ -267,3 +267,22 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
   - LFO: rate (note length when synced) -> depth -> shape -> done.
 - Hold the encoder on a CV (0.6 s) = all its settings (mode, gate, ...). Other modes open the settings
   on a short push, as before.
+
+## v3.10
+
+- **New /patch page**, made to look like a rack instead of a spreadsheet:
+  - **Rack**: one module panel per CV jack, colour = mode, knobs (drag up/down, Shift = fine, wheel,
+    double-click = type), shape buttons, a scope of the shape with the live level, LEDs and a meter
+    for the jack. MIDI IN and CLOCK panels.
+  - **Patch cables**: blocks for GATE IN, MIDI IN, CLOCK, SEQUENCER, PITCH HOLD and the V/oct note
+    gates on the left, the 8 modules in the middle, the jacks on the right. Drag from an output to an
+    input: yellow = trigger (sets the module's gate source, and switches Off/LFO/... to a mode that
+    uses a trigger), blue = pitch (what a V/oct jack plays), purple = modulation. Click a cable to
+    edit or remove it, click a module to turn its knobs.
+  - **Sequencer**: piano roll (click = note, click again = rest, drag = pitch / paint), knobs for tempo,
+    length, gate and transpose.
+  - **Patches** and presets as cards with a mini picture of the 8 modules.
+- **Internal cables** (engine): up to 8. Source = a MIDI CC (with "learn"), another CV output, mod
+  wheel, velocity or pitch bend. Target = rate, depth, offset, attack, decay, sustain, release, peak or
+  fixed V of one module. value = knob + amount x source. Saved in patches as mod1..mod8.*.
+- /api/status adds cv[] (volts per jack), trig, gates and midi.cc / cc_val.
