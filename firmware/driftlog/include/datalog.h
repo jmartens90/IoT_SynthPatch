@@ -1,5 +1,5 @@
 // Long-term log: one 32-byte record every 15 s (both oscillators + climate),
-// one file per UTC day (/log/YYYYMMDD.bin).
+// one file per UTC day (/log/YYYYMMDD.r32; older firmware used .bin, still read back).
 //
 // Where it lives:
 //  - LittleFS on the ESP's own flash, the 3.4 MB "spiffs" data partition of default_16MB.csv.
