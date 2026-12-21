@@ -196,8 +196,6 @@ void Ui::titleBar(Canvas &c, const std::string &title, const UiLive &l) {
                   : l.wifi == UiLive::Wifi::Connecting ? col::DIM : col::LINE;
     c.fillRect(bx + b * 5, 18 - b * 4, 3, 4 + b * 4, cc);
   }
-  x = bx - 8;
-  if (l.shtOk) c.text(x, 5, fmt("%.1fC", l.tempC), col::DIM, Font::Small, Align::Right);
 }
 
 // ================================================================ the pages
@@ -214,7 +212,7 @@ class HomePage : public Page {
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
     c.clear(col::BG);
-    Ui::titleBar(c, sel_ < 0 ? "SYNTHPATCH  - push: menu" : "SYNTHPATCH", l);
+    Ui::titleBar(c, "SYNTHPATCH", l);
     const Settings &s = ui.settings();
     const int tw = 78, th = 72, x0 = 2, y0 = Ui::TITLE_H + 3;
     for (int i = 0; i < NUM_OUT; i++) {
@@ -226,32 +224,36 @@ class HomePage : public Page {
         c.rect(x, y, tw, th, col::ACCENT);
         c.rect(x + 1, y + 1, tw - 2, th - 2, col::ACCENT);
       }
-      c.text(x + 5, y + 3, "CV" + std::to_string(i + 1), col::TEXT);
-      c.text(x + 34, y + 3, OUT_JACK[i], col::DIM);
-      if (usesTrigger(o.mode)) dot(c, x + tw - 9, y + 10, (l.trig >> i) & 1);
-      c.text(x + 5, y + 21, OUT_MODE_SHORT[(int)o.mode], modeColour(o.mode));
-      if (muted) c.text(x + tw - 5, y + 21, "MUTE", col::BAD, Font::Small, Align::Right);
-      c.text(x + 5, y + 38, fmt("%+.2f", l.cv[i]), col::TEXT);
-      vbar(c, x + 5, y + th - 12, tw - 10, 6, l.cv[i], outMin(i), outMax(i), muted ? col::LINE : modeColour(o.mode));
+      // Kept to three things on purpose: which output, what it does, how high it is now.
+      // Jack names and exact volts are on the output's own page.
+      c.text(x + 6, y + 6, "CV" + std::to_string(i + 1), col::DIM);
+      if (muted) c.text(x + 6, y + 26, "MUTE", col::BAD);
+      else c.text(x + 6, y + 26, OUT_MODE_SHORT[(int)o.mode], modeColour(o.mode));
+      vbar(c, x + 6, y + th - 16, tw - 12, 8, l.cv[i], outMin(i), outMax(i), muted ? col::LINE : modeColour(o.mode));
     }
     // V/oct outputs
     int y = y0 + 2 * (th + 2) + 1;
     for (int o = 0; o < 2; o++) {
       int x = 2 + o * 159, w = 157, h = Canvas::H - y - 2;
       c.fillRect(x, y, w, h, col::PANEL);
-      c.text(x + 5, y + 3, o == 0 ? "V/OCT A J23" : "V/OCT B J22", col::TEXT);
+      c.text(x + 6, y + 4, o == 0 ? "V/OCT A" : "V/OCT B", col::DIM);
       const UiLive::Drift &d = l.drift[o];
       if (s.voct[o] == VoctFunc::Drift) {
         bool holding = d.hold && !d.paused;
-        c.text(x + w - 5, y + 3, d.paused ? "TUNING" : (holding ? "HOLD" : "FREE"), holding ? col::GOOD : col::WARN,
-               Font::Small, Align::Right);
-        c.text(x + 5, y + 21, d.signal ? fmt("%.2f Hz", d.hz) : std::string("no signal"), d.signal ? col::TEXT : col::DIM);
-        if (d.signal && d.targetHz > 0) c.text(x + w - 5, y + 21, fmt("%+.1fct", d.errCents), col::DIM, Font::Small, Align::Right);
+        const char *st = d.noResponse ? "NO RESP" : d.paused ? "TUNING" : (holding ? "HOLD" : "FREE");
+        c.text(x + w - 6, y + 4, st, d.noResponse ? col::BAD : holding ? col::GOOD : col::WARN, Font::Small, Align::Right);
+        // The note it is on and how far off, instead of Hz: that is what you tune by.
+        if (!d.signal) {
+          c.text(x + 6, y + 24, "no signal", col::DIM);
+        } else {
+          int n = (int)std::lround(69.0 + 12.0 * std::log2(d.hz / 440.0));
+          c.text(x + 6, y + 24, noteName(n), col::TEXT);
+          if (d.targetHz > 0) c.text(x + w - 6, y + 24, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Right);
+        }
       } else {
         int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
-        c.text(x + w - 5, y + 3, v ? "MIDI v2" : "MIDI v1", col::MIDI, Font::Small, Align::Right);
-        c.text(x + 5, y + 21, noteName(l.voiceNote[v]) + "  " + volts(l.voctV[o]), col::TEXT);
-        dot(c, x + w - 10, y + 29, l.voiceGate[v] ? 1 : 0, col::MIDI);
+        c.text(x + w - 6, y + 4, v ? "MIDI v2" : "MIDI v1", col::MIDI, Font::Small, Align::Right);
+        c.text(x + 6, y + 24, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::MIDI : col::TEXT);
       }
     }
   }
@@ -518,16 +520,12 @@ class TunerPage : public Page {
     static const char *nn[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
     // Target choice on the left
-    c.text(10, 34, "target", col::DIM);
-    c.text(10, 52, target_ < 0 ? "Auto" : nn[target_], col::ACCENT, Font::Big);
+    c.text(16, 44, target_ < 0 ? "Auto" : nn[target_], col::ACCENT, Font::Big);
 
     if (!in.valid) {
-      c.text(Canvas::W / 2 + 40, 70, "no signal", col::DIM, Font::Big, Align::Center);
-      c.text(Canvas::W / 2, 200, std::string("patch the oscillator into ") + (input_ ? "IN R" : "IN L"), col::DIM,
-             Font::Small, Align::Center);
+      c.text(Canvas::W / 2 + 40, 50, "no signal", col::DIM, Font::Big, Align::Center);
       good_ = 0;
       ui.host().tunerLeds(0);
-      hint(c, l);
       return;
     }
 
@@ -550,10 +548,7 @@ class TunerPage : public Page {
       good_ = std::fabs(cents) < 3.0 ? good_ + 1 : 0;
     }
 
-    c.text(200, 34, "hearing", col::DIM, Font::Small, Align::Center);
-    c.text(200, 52, noteName(note), col::TEXT, Font::Big, Align::Center);
-    c.text(200, 92, fmt("%.2f Hz", in.hz), col::DIM, Font::Small, Align::Center);
-    c.text(10, 92, fmt("%.2f Hz", targetHz), col::DIM);
+    c.text(200, 44, noteName(note), col::TEXT, Font::Big, Align::Center);
 
     // Meter: -50 .. +50 cents
     const int mx = 20, mw = Canvas::W - 40, my = 130, mh = 26, mid = mx + mw / 2;
@@ -563,8 +558,6 @@ class TunerPage : public Page {
       int x = mid + t * mw / 100;
       c.vline(x, my + mh, t == 0 ? 8 : 5, col::DIM);
     }
-    c.text(mx, my + mh + 8, "-50", col::DIM);
-    c.text(mx + mw, my + mh + 8, "+50", col::DIM, Font::Small, Align::Right);
     double cl = cents < -50 ? -50 : (cents > 50 ? 50 : cents);
     int nx = mid + (int)(cl * mw / 100);
     uint16_t nc = std::fabs(cents) < 3 ? col::GOOD : (std::fabs(cents) < 15 ? col::WARN : col::BAD);
@@ -591,17 +584,10 @@ class TunerPage : public Page {
       mask = 1 << idx;
     }
     ui.host().tunerLeds(mask);
-    hint(c, l);
   }
 
  private:
   bool inTune() const { return good_ >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
-  void hint(Canvas &c, const UiLive &l) {
-    const UiLive::Drift &d = l.drift[input_];
-    std::string h = "turn: note  push: L/R  back: done";
-    if (d.paused) h = "hold paused  |  " + h;
-    c.text(Canvas::W / 2, Canvas::H - 17, h, col::DIM, Font::Small, Align::Center);
-  }
   int input_ = 0;   // 0 = IN L (J26), 1 = IN R (J28)
   int target_ = 0;  // C
   int good_ = 0;

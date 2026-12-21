@@ -136,6 +136,7 @@ static UiLive collect() {
     d.signal = s.signal;
     d.external = s.external;
     d.paused = s.paused;
+    d.noResponse = s.noResponse;
     d.clamped = s.clamped;
     d.hz = s.lastHz;
     d.targetHz = s.targetHz;

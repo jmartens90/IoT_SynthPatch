@@ -37,7 +37,7 @@ struct UiLive {
   float voctV[2] = {};
 
   struct Drift {  // one drift-hold loop (0 = J26 -> J23, 1 = J28 -> J22)
-    bool hold = true, signal = false, external = false, paused = false, clamped = false;
+    bool hold = true, signal = false, external = false, paused = false, clamped = false, noResponse = false;
     float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f;
   } drift[2];
   bool bipolar = false;  // SW3

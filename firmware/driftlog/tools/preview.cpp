@@ -73,7 +73,7 @@ int main(int argc, char **argv) {
   l.trig = 0x32;
   l.gates = 0x02;
   l.mutes = 0x80;
-  l.drift[0] = {true, true, false, false, false, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
+  l.drift[0] = {true, true, false, false, false, false, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
   l.drift[1].external = true;
   l.voiceGate[0] = true;
   l.voiceNote[0] = 60;

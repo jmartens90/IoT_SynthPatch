@@ -20,6 +20,13 @@ static constexpr float OUT_OF_RANGE_CENTS = 100.0f;
 static constexpr float DEFAULT_GAIN = 0.05f;
 static constexpr float MAX_STEP_V = 1.0f / 1200.0f;  // 1 cent
 static constexpr float DEADBAND_CENTS = 0.3f;
+// Response check: after the loop has moved the voltage by at least CHECK_MIN_CENTS, the
+// error must have followed by at least CHECK_MIN_RATIO of that. Otherwise the loop is
+// not steering this oscillator (cable on the wrong V/oct jack, oscillator on the other
+// input, V/oct input not used) and it would only walk the pitch away.
+static constexpr uint32_t CHECK_READINGS = 40;   // about 40 s
+static constexpr float CHECK_MIN_CENTS = 8.0f;
+static constexpr float CHECK_MIN_RATIO = 0.3f;
 // update() runs in the control task, the setters in the web/serial task: one lock for all.
 static SemaphoreHandle_t mtx;
 struct Guard {
@@ -89,12 +96,32 @@ void Tuner::update(const freq::Reading &r) {
     float a = hist_[0], b = hist_[1], c = hist_[2];
     e = std::max(std::min(a, b), std::min(std::max(a, b), c));
   }
-  if (s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_ && fabsf(e) > DEADBAND_CENTS) {
+  bool active = s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_;
+  if (active && fabsf(e) > DEADBAND_CENTS) {
+    if (chkN_ == 0) { chkCorr0_ = s_.corrV; chkErr0_ = e; }
     float step = constrain(s_.gain * e / 1200.0f, -MAX_STEP_V, MAX_STEP_V);
     s_.corrV -= step;
     s_.clamped = fabsf(s_.corrV) >= s_.maxCorrV;
     s_.corrV = constrain(s_.corrV, -s_.maxCorrV, s_.maxCorrV);
     apply();
+    if (++chkN_ >= CHECK_READINGS) {
+      // moved = how many cents we changed the voltage (negative = lower).
+      // followed = how much the error changed. For a patched oscillator these have the
+      // same sign and about the same size (1 V/oct tracking).
+      float moved = (s_.corrV - chkCorr0_) * 1200.0f;
+      float followed = e - chkErr0_;
+      if (fabsf(moved) >= CHECK_MIN_CENTS) s_.response = followed / moved;
+      if (fabsf(moved) >= CHECK_MIN_CENTS && followed / moved < CHECK_MIN_RATIO) {
+        s_.mode = Mode::Free;  // stop, and put the jack back where you tuned it
+        s_.corrV = 0;
+        s_.clamped = false;
+        s_.noResponse = true;
+        settingChanged();
+      }
+      restartCheck();
+    }
+  } else {
+    restartCheck();  // in the dead band (= on pitch), or not correcting: start over
   }
   // Keep the correction across power cuts without wearing the flash: every 10 min.
   if (millis() - lastSaveMs_ > 600000UL) save();
@@ -105,14 +132,20 @@ State Tuner::state() {
   return s_;
 }
 
+void Tuner::restartCheck() { chkN_ = 0; }
+
 void Tuner::setMode(Mode m) {
   Guard lk;
   s_.mode = m;
+  s_.noResponse = false;
+  restartCheck();
   settingChanged();
 }
 
 void Tuner::setTarget(float hz) {
   Guard lk;
+  s_.noResponse = false;  // a fresh start: check the response again
+  restartCheck();
   nHist_ = 0;
   s_.targetHz = hz > 0 ? hz : 0;
   settingChanged();
@@ -120,6 +153,8 @@ void Tuner::setTarget(float hz) {
 
 bool Tuner::lockNow() {
   Guard lk;
+  s_.noResponse = false;  // a fresh start: check the response again
+  restartCheck();
   nHist_ = 0;
   if (!s_.signal || s_.lastHz <= 0) return false;
   // Measured with the current output, so keep the correction as it is.
@@ -148,6 +183,8 @@ void Tuner::setMaxCorr(float v) {
 
 void Tuner::resetCorrection() {
   Guard lk;
+  s_.noResponse = false;  // a fresh start: check the response again
+  restartCheck();
   s_.corrV = 0;
   s_.clamped = false;
   settingChanged();
@@ -175,6 +212,8 @@ void Tuner::pause() {
 
 void Tuner::resume(float targetHz) {
   Guard lk;
+  s_.noResponse = false;  // a fresh start: check the response again
+  restartCheck();
   paused_ = false;
   nHist_ = 0;
   // The oscillator was just tuned while the jack sat at the base voltage, so
@@ -188,6 +227,8 @@ void Tuner::resume(float targetHz) {
 
 bool Tuner::snapToNote() {
   Guard lk;
+  s_.noResponse = false;  // a fresh start: check the response again
+  restartCheck();
   if (!s_.signal || s_.lastHz <= 0) return false;
   // Nearest equal-tempered note: midi = 69 + 12 * log2(f / 440), rounded.
   float note = roundf(69.0f + 12.0f * log2f(s_.lastHz / 440.0f));

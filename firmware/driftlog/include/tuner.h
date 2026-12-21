@@ -35,7 +35,10 @@ struct State {
   float maxCorrV;    // correction is clamped to +- this
   bool signal;       // last reading valid
   bool clamped;      // correction at its limit
-  bool outOfRange;   // |error| > 300 cents: not integrated (re-patched? retuned?)
+  bool outOfRange;   // |error| > 100 cents: not integrated (re-patched? retuned?)
+  bool noResponse;   // the loop moved the voltage but the pitch didn't follow: switched to
+                     // Free with the correction back at 0 (V/oct cable on the other jack?)
+  float response;    // last check: pitch change / voltage change (1.0 = perfect 1 V/oct, 0 = none)
   float lastHz;
   bool external;     // the V/oct output is played by MIDI, this loop only measures
   bool paused;       // tuner screen open on this input: output = base, no correcting
@@ -82,6 +85,10 @@ class Tuner {
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
   uint32_t nHist_ = 0;
   uint32_t lastSaveMs_ = 0;
+  // Response check: where the correction and the error were when this check window began.
+  void restartCheck();
+  float chkCorr0_ = 0, chkErr0_ = 0;
+  uint32_t chkN_ = 0;
 };
 
 constexpr int CHANNELS = 2;
