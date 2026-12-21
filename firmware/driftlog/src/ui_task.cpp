@@ -197,6 +197,7 @@ static void task(void *) {
     if (testReq) {  // wiring test: bypasses the menu and the canvas completely
       testReq = false;
       setScreen(true);
+      tft.begin(cfg.screen.flip);  // reset + start-up sequence again first
       tft.backlight(255);
       for (uint16_t c : {rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255), rgb(255, 255, 255), (uint16_t)0}) {
         tft.fill(c);

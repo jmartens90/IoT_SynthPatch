@@ -3,7 +3,10 @@
 #include "pins.h"
 #include "tftbus.h"
 
-static constexpr uint32_t SPI_HZ = 40000000;  // ST7789 write cycle limit is ~16 ns, 40 MHz is safe
+// 20 MHz: the chip could do more, but the clock goes through the J18 header and the module's wires.
+// A full screen takes ~80 ms at this speed; normally only a few strips change per frame.
+static constexpr uint32_t SPI_HZ = 20000000;
+static constexpr uint32_t INIT_HZ = 4000000;  // start-up commands slower still
 static constexpr int BL_CH = 4;                // LEDC PWM channel for the backlight
 
 void St7789::cmd(uint8_t c) {
@@ -41,22 +44,28 @@ bool St7789::begin(bool flip) {
   digitalWrite(PIN_TFT_RST, HIGH);
   delay(150);
 
-  tftbus::Lock lk;
-  SPIClass &s = tftbus::spi();
-  s.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
-  digitalWrite(PIN_TFT_CS, LOW);
-  cmd(0x01);  // SWRESET
-  delay(150);
-  cmd(0x11);  // SLPOUT: leave sleep
-  delay(10);
-  cmd(0x3A, {0x55});  // COLMOD: 16 bits per pixel (RGB565)
-  cmd(0x36, {(uint8_t)(flip ? 0xA0 : 0x60)});  // MADCTL: landscape (MV + MX, or MV + MY = 180 deg)
-  cmd(0x21);  // INVON: this IPS panel needs inverted colours to look right
-  cmd(0x13);  // NORON: normal display mode
-  delay(10);
-  cmd(0x29);  // DISPON
-  digitalWrite(PIN_TFT_CS, HIGH);
-  s.endTransaction();
+  // Start-up sequence, the same steps as the Adafruit library maintest used. Every command gets
+  // its own CS low..high frame, and the waits from the datasheet are kept.
+  auto send = [this](uint8_t c, std::initializer_list<uint8_t> d, int waitMs) {
+    {
+      tftbus::Lock lk;
+      tftbus::spi().beginTransaction(SPISettings(INIT_HZ, MSBFIRST, SPI_MODE0));
+      digitalWrite(PIN_TFT_CS, LOW);
+      cmd(c, d);
+      digitalWrite(PIN_TFT_CS, HIGH);
+      tftbus::spi().endTransaction();
+    }
+    if (waitMs) delay(waitMs);
+  };
+  send(0x01, {}, 150);                                // SWRESET
+  send(0x11, {}, 120);                                // SLPOUT: leave sleep
+  send(0x3A, {0x55}, 10);                             // COLMOD: 16 bits per pixel (RGB565)
+  send(0x36, {(uint8_t)(flip ? 0xA0 : 0x60)}, 0);     // MADCTL: landscape (or 180 deg turned)
+  send(0x2A, {0, 0, 0x01, 0x3F}, 0);                  // CASET 0..319
+  send(0x2B, {0, 0, 0, 0xEF}, 0);                     // RASET 0..239
+  send(0x21, {}, 10);                                 // INVON: this IPS panel needs inverted colours
+  send(0x13, {}, 10);                                 // NORON: normal display mode
+  send(0x29, {}, 10);                                 // DISPON
   started_ = true;
   for (auto &h : sent_) h = 0;
   return true;

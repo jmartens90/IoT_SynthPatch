@@ -229,12 +229,13 @@ void setup() {
 
   voct::begin();  // DACs to a known state first (CV outs 0 V)
   sht45::begin();
+  // Screen before the SD card (they share a bus): the display starts on a clean bus, like in maintest.
+  const patch::Settings &cfg = ui_task::begin();
   datalog::begin();
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
 
-  // Front panel: settings from flash -> engine (CV outs, MIDI) -> screen
-  const patch::Settings &cfg = ui_task::begin();
+  // Front panel: settings from flash (loaded above) -> engine (CV outs, MIDI) -> screen task
   modengine::begin(cfg);
   ui_task::start();
 
