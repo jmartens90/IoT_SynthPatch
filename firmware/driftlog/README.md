@@ -255,3 +255,15 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
 - **V/oct on the home screen**: short push = its settings, hold 0.6 s = recenter.
 - 12 presets (6 new: Wobble Bass, Random Pentatonic, Octave Bounce, Pad Swell, Drum Triggers, Tape Wow).
   A loaded patch file or preset starts from all outputs off.
+
+## v3.9
+
+- The moving dot on the CV picture is gone (it didn't follow the line well).
+- **Edit the picture** (home screen, CV in Envelope or LFO mode): push = start editing. The part being
+  changed lights up and its value is shown big; turn to change it, push for the next part, back = cancel
+  (everything returns to how it was before the first push).
+  - Envelope: attack -> decay -> sustain -> release -> done. Times step 12 % per detent (1..10000 ms),
+    sustain 2 % per detent.
+  - LFO: rate (note length when synced) -> depth -> shape -> done.
+- Hold the encoder on a CV (0.6 s) = all its settings (mode, gate, ...). Other modes open the settings
+  on a short push, as before.

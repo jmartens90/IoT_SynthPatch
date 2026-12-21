@@ -199,13 +199,31 @@ class HomePage : public Page {
  public:
   static constexpr int ITEMS = NUM_OUT + 2;  // 8 CV outs + 2 V/oct outs
   std::string title() const override { return "SYNTHPATCH"; }
-  void turn(int d, Ui &) override {
+  void turn(int d, Ui &ui) override {
+    if (edit_) {  // editing the picture: the encoder changes the highlighted part
+      editTurn(d, ui.settings().out[sel_]);
+      ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
+      return;
+    }
     sel_ += d;
     sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
   }
   void press(Ui &ui) override {
     if (sel_ < NUM_OUT) {
-      ui.push(ui.outputPage(sel_));
+      // Envelope / LFO: push = edit the picture. Every push moves on to the next part
+      // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
+      OutCfg &o = ui.settings().out[sel_];
+      int parts = editParts(o);
+      if (!parts) {
+        ui.push(ui.outputPage(sel_));
+      } else if (!edit_) {
+        backup_ = o;  // a copy of the whole output, for "back = cancel"
+        edit_ = 1;
+      } else if (++edit_ > parts) {
+        edit_ = 0;  // done
+        msg_ = "saved";
+        msgFrames_ = 25;
+      }
       return;
     }
     // V/oct: short push = its settings (what it plays decides which page)
@@ -215,7 +233,11 @@ class HomePage : public Page {
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
-    if (sel_ < NUM_OUT) return false;
+    if (sel_ < NUM_OUT) {  // CV: long push = all its settings (mode, gate, ...)
+      if (edit_) return false;
+      ui.push(ui.outputPage(sel_));
+      return true;
+    }
     msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
     msgFrames_ = 50;  // ~2 s
     return true;
@@ -243,9 +265,53 @@ class HomePage : public Page {
     }
   }
 
+  // Back while editing = cancel: the output goes back to how it was before the first push.
+  bool back(Ui &ui) override {
+    if (!edit_) return false;
+    ui.settings().out[sel_] = backup_;
+    ui.changed();
+    edit_ = 0;
+    msg_ = "cancelled";
+    msgFrames_ = 25;
+    return true;
+  }
+
  private:
-  // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape) with
-  // a dot that runs along it where the output is now, and the one number you want to see.
+  // ---- the picture editor
+  // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
+  // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
+  static int editParts(const OutCfg &o) {
+    if (o.mode == OutMode::Envelope) return 4;
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) return 3;
+    return 0;
+  }
+  // A time in seconds: one detent = 12 % longer/shorter, in whole ms, at least 1 ms per detent.
+  static float stepTime(float sec, int d) {
+    float ms = std::round(sec * 1000.0f), n = std::round(ms * std::pow(1.12f, (float)d));
+    if (n == ms) n = ms + d;
+    return std::min(10000.0f, std::max(1.0f, n)) / 1000.0f;
+  }
+  void editTurn(int d, OutCfg &o) {
+    if (o.mode == OutMode::Envelope) {
+      switch (edit_) {
+        case 1: o.attack = stepTime(o.attack, d); break;
+        case 2: o.decay = stepTime(o.decay, d); break;
+        case 3: o.sustain = std::min(1.0f, std::max(0.0f, std::round(o.sustain * 50 + d) / 50)); break;  // 2 % steps
+        case 4: o.release = stepTime(o.release, d); break;
+      }
+      return;
+    }
+    switch (edit_) {
+      case 1:
+        if (o.sync) o.div = (uint8_t)std::min(DIV_COUNT - 1, std::max(0, (int)o.div - d));  // right = faster
+        else o.rate = std::min(50.0f, std::max(0.01f, o.rate * std::pow(1.06f, (float)d)));
+        break;
+      case 2: o.depth = std::min(5.0f, std::max(0.0f, std::round(o.depth * 10 + d) / 10)); break;
+      case 3: o.shape = (uint8_t)((o.shape + 4 + (d > 0 ? 1 : -1)) % 4); break;
+    }
+  }
+  // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape)
+  // and the one number you want to see.
   void drawCv(Canvas &c, const UiLive &l, const OutCfg &o) {
     const int i = sel_;
     bool muted = l.mutes & (1 << i);
@@ -259,10 +325,11 @@ class HomePage : public Page {
     const float v = l.cv[i];
 
     if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) {
-      // One cycle of the wave, scaled to the jack's range, and the dot at the phase now
+      // One cycle of the wave, scaled to the jack's range
       float lo = outMin(i), hi = outMax(i), mid = outCentre(i);
       auto yOf = [&](float volts) { return y0 + h - 1 - (int)((volts - lo) / (hi - lo) * (h - 1)); };
       c.hline(x0, yOf(mid), w, col::LINE);
+      uint16_t wc = edit_ >= 2 ? col::ACCENT : mc;  // depth or shape being edited: the wave lights up
       int py = -1;
       for (int x = 0; x < w; x++) {
         float ph = (float)x / (w - 1), s = 0;
@@ -273,16 +340,25 @@ class HomePage : public Page {
           default: s = ph < 0.5f ? 1 : -1; break;
         }
         int y = yOf(std::min(hi, std::max(lo, mid + o.offset + o.depth * s)));
-        if (py >= 0) c.line(x0 + x - 1, py, x0 + x, y, mc);
+        if (py >= 0) {
+          c.line(x0 + x - 1, py, x0 + x, y, wc);
+          if (edit_ >= 2) c.line(x0 + x - 1, py + 1, x0 + x, y + 1, wc);  // twice as thick while edited
+        }
         py = y;
       }
-      bool running = o.mode == OutMode::Lfo || trig;
-      int dx = x0 + (int)(l.phase[i] * (w - 1));
-      c.fillCircle(dx, yOf(v), running ? 5 : 3, running ? col::ACCENT : col::DIM);
-      // The number: its rate
-      float hz = l.hz[i];
-      std::string rate = hz >= 10 ? fmt("%.1f Hz", hz) : hz >= 1 ? fmt("%.2f Hz", hz) : fmt("%.3f Hz", hz);
-      c.text(x0, 166, rate, col::TEXT, Font::Big);
+      // The number: its rate, or the value being edited
+      float hz = (edit_ && !o.sync) ? o.rate : l.hz[i];
+      std::string big = hz >= 10 ? fmt("%.1f Hz", hz) : hz >= 1 ? fmt("%.2f Hz", hz) : fmt("%.3f Hz", hz);
+      if (edit_ == 1 && o.sync) big = DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      if (edit_ == 2) big = fmt("+-%.1f V", o.depth);
+      if (edit_ == 3) big = SHAPE_NAMES[o.shape & 3];
+      c.text(x0, 166, big, edit_ ? col::ACCENT : col::TEXT, Font::Big);
+      if (edit_) {
+        static const char *PART[4] = {"", "RATE", "DEPTH", "SHAPE"};
+        c.text(x0, 210, std::string(PART[edit_]) + (edit_ < 3 ? ": turn, push = next" : ": turn, push = done"), col::DIM);
+        c.text(Canvas::W - 12, 30 + 16, "back = cancel", col::DIM, Font::Small, Align::Right);
+        return;
+      }
       std::string sub = std::string(SHAPE_NAMES[o.shape & 3]) + fmt("  +-%.1f V", o.depth);
       if (o.sync) sub += std::string("  sync ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
       if (o.mode == OutMode::LfoGated) sub += std::string("  gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
@@ -296,23 +372,31 @@ class HomePage : public Page {
       float peak = o.peak > 0.01f ? o.peak : 0.01f;
       auto yOf = [&](float volts) { return y0 + h - 1 - (int)(std::min(1.0f, std::max(0.0f, volts / peak)) * (h - 1)); };
       int ys = yOf(o.sustain * peak);
-      c.line(x0, yOf(0), xa, yOf(peak), mc);
-      c.line(xa, yOf(peak), xd, ys, mc);
-      c.line(xd, ys, xs, ys, mc);
-      c.line(xs, ys, xr, yOf(0), mc);
-      // Where are we? From the stage and the voltage now.
-      int dx = x0;
-      float sv = o.sustain * peak;
-      switch (l.stage[i]) {
-        case 1: dx = x0 + (int)((xa - x0) * v / peak); break;
-        case 2: dx = xa + (int)((xd - xa) * (peak - v) / std::max(0.01f, peak - sv)); break;
-        case 3: dx = (xd + xs) / 2; break;
-        case 4: dx = xs + (int)((xr - xs) * (1 - v / std::max(0.01f, sv > 0.01f ? sv : peak))); break;
-        default: dx = x0; break;
+      // While editing, the part being changed is drawn thick in the accent colour, the rest dim.
+      auto seg = [&](int part, int ax, int ay, int bx, int by) {
+        bool on = edit_ == part;
+        uint16_t sc = edit_ == 0 ? mc : on ? col::ACCENT : col::LINE;
+        c.line(ax, ay, bx, by, sc);
+        if (on) {
+          c.line(ax, ay - 1, bx, by - 1, sc);
+          c.line(ax + 1, ay, bx + 1, by, sc);
+        }
+      };
+      seg(1, x0, yOf(0), xa, yOf(peak));
+      seg(2, xa, yOf(peak), xd, ys);
+      seg(3, xd, ys, xs, ys);
+      seg(4, xs, ys, xr, yOf(0));
+      if (edit_) {
+        static const char *PART[5] = {"", "ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
+        std::string val = edit_ == 1 ? fmt("%.0f ms", o.attack * 1000)
+                          : edit_ == 2 ? fmt("%.0f ms", o.decay * 1000)
+                          : edit_ == 3 ? fmt("%.0f %%", o.sustain * 100)
+                                       : fmt("%.0f ms", o.release * 1000);
+        c.text(x0, 166, val, col::ACCENT, Font::Big);
+        c.text(x0, 210, std::string(PART[edit_]) + (edit_ < 4 ? ": turn, push = next" : ": turn, push = done"), col::DIM);
+        c.text(Canvas::W - 12, 30 + 16, "back = cancel", col::DIM, Font::Small, Align::Right);
+        return;
       }
-      dx = std::min(xr, std::max(x0, dx));
-      bool active = l.stage[i] != 0;
-      c.fillCircle(dx, yOf(v), active ? 5 : 3, active ? col::ACCENT : col::DIM);
       // The number: what triggers it (lit while the gate is high)
       dot(c, x0 + 8, 184, trig ? 1 : 0);
       std::string t = TRIG_NAMES[o.trigger % TRIG_COUNT];
@@ -382,6 +466,8 @@ class HomePage : public Page {
 
   int sel_ = 0;
   std::string msg_;     // short message after a push (recentered / no signal)
+  int edit_ = 0;        // picture editor: the part being changed (0 = not editing)
+  OutCfg backup_{};     // the output as it was before the edit, for "back = cancel"
   int msgFrames_ = 0;
 };
 

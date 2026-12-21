@@ -119,7 +119,13 @@ int main(int argc, char **argv) {
   ui.turn(1);  // CV3
   run(10);
   save(c, dir + "03_home_cv3.ppm");
-  ui.press();  // open CV3
+  ui.press();  // CV3 (LFO): edit the picture, 1st push = rate, 2nd = depth
+  ui.press();
+  ui.turn(3);
+  run(1);
+  save(c, dir + "03b_lfo_edit_depth.ppm");
+  ui.back();  // cancel
+  ui.longPress();  // long push = open CV3's settings
   ui.draw(c, l);
   save(c, dir + "04_output_lfo.ppm");
   ui.press();  // edit Mode
@@ -127,8 +133,20 @@ int main(int argc, char **argv) {
   save(c, dir + "05_output_edit.ppm");
   ui.back();   // stop editing
   ui.back();   // home
-  ui.turn(-1);  // CV2
+  ui.turn(-1);  // CV2 (envelope): push = attack, push = decay, push = sustain, push = release
   ui.press();
+  ui.turn(6);
+  run(1);
+  save(c, dir + "06a_env_edit_attack.ppm");
+  ui.press();
+  ui.press();
+  ui.turn(-5);
+  run(1);
+  save(c, dir + "06b_env_edit_sustain.ppm");
+  ui.back();  // cancel
+  run(1);
+  save(c, dir + "06c_env_cancelled.ppm");
+  ui.longPress();
   ui.draw(c, l);
   save(c, dir + "06_output_env.ppm");
   ui.home();
