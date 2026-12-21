@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "octavetrim.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -44,6 +46,8 @@ static uint16_t modeColour(OutMode m) {
     case OutMode::Velocity:
     case OutMode::ModWheel: return col::MIDI;
     case OutMode::Fixed: return col::TEXT;
+    case OutMode::Clock:
+    case OutMode::SeqPitch: return col::ACCENT;
     default: return col::DIM;
   }
 }
@@ -192,7 +196,10 @@ class HomePage : public Page {
   }
   void press(Ui &ui) override {
     if (sel_ < NUM_OUT) ui.push(ui.outputPage(sel_));
-    else ui.push(ui.settings().voct[sel_ - NUM_OUT] == VoctFunc::Drift ? ui.driftPage() : ui.midiPage());
+    else {
+      VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
+      ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage() : ui.midiPage());
+    }
   }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
@@ -233,15 +240,26 @@ class HomePage : public Page {
     }
 
     // Bottom line: the gate that triggers it (if the mode uses one) and the voltage now.
-    if (usesTrigger(o.mode)) {
+    if (o.mode == OutMode::Clock) {
+      dot(c, 16, 214, l.cv[i] > 0.1f ? 1 : 0);
+      c.text(28, 205, DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT], col::DIM);
+    } else if (usesTrigger(o.mode)) {
       dot(c, 16, 214, (l.trig >> i) & 1);
-      c.text(28, 205, TRIG_NAMES[o.trigger], col::DIM);
+      std::string t = TRIG_NAMES[o.trigger];
+      if (o.trigger == TRIG_CLOCK) t += std::string(" ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      c.text(28, 205, t, col::DIM);
     }
     c.text(Canvas::W - 10, 205, volts(l.cv[i]), col::TEXT, Font::Small, Align::Right);
   }
 
   void drawVoct(Canvas &c, const UiLive &l, const Settings &s, int o) {
     c.text(10, 30, o == 0 ? "V/OCT A" : "V/OCT B", col::TEXT, Font::Big);
+    if (s.voct[o] == VoctFunc::Seq) {
+      c.text(Canvas::W - 10, 40, "SEQUENCER", col::ACCENT, Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 100, noteName(l.seqNote), l.seqGate ? col::ACCENT : col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
+      return;
+    }
     if (s.voct[o] != VoctFunc::Drift) {
       int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
       c.text(Canvas::W - 10, 40, v ? "MIDI voice 2" : "MIDI voice 1", col::MIDI, Font::Small, Align::Right);
@@ -251,8 +269,10 @@ class HomePage : public Page {
     }
     const UiLive::Drift &d = l.drift[o];
     bool holding = d.hold && !d.paused;
-    const char *st = d.noResponse ? "NO RESPONSE" : d.paused ? "TUNING" : (holding ? "HOLD" : "FREE");
-    c.text(Canvas::W - 10, 40, st, d.noResponse ? col::BAD : holding ? col::GOOD : col::WARN, Font::Small, Align::Right);
+    bool quant = d.mode == 2 && !d.paused;
+    const char *st = d.noResponse ? "NO RESPONSE" : d.paused ? "TUNING" : quant ? "QUANTIZE" : (holding ? "HOLD" : "FREE");
+    c.text(Canvas::W - 10, 40, st, d.noResponse ? col::BAD : (holding || quant) ? col::GOOD : col::WARN, Font::Small,
+           Align::Right);
     if (!d.signal) {
       c.text(Canvas::W / 2, 110, "no signal", col::DIM, Font::Big, Align::Center);
       return;
@@ -292,8 +312,14 @@ class OutputPage : public MenuPage {
     auto lfo = is({OutMode::Lfo, OutMode::LfoGated});
     add(std::make_unique<Choice>("Shape", names(SHAPE_NAMES), [o] { return (int)o->shape; },
                                  [o](int v) { o->shape = (uint8_t)v; }))->showIf(lfo);
+    // Synced: one LFO cycle per note length of the master clock, instead of a rate in Hz.
+    add(std::make_unique<Choice>("Sync to clock", std::vector<std::string>{"Off", "On"}, [o] { return (int)o->sync; },
+                                 [o](int v) { o->sync = (uint8_t)v; }))->showIf(lfo);
     add(std::make_unique<Number>("Rate", [o] { return o->rate; }, [o](float v) { o->rate = v; }, 0.01f, 50.0f, 0.06f,
-                                 S::Log, "Hz", 2))->showIf(lfo);
+                                 S::Log, "Hz", 2))->showIf([lfo, o] { return lfo() && !o->sync; });
+    // Note length: the clock output's speed, a synced LFO's cycle, or the Clock trigger.
+    add(std::make_unique<Choice>("Note length", names(DIV_NAMES), [o] { return (int)o->div; },
+                                 [o](int v) { o->div = (uint8_t)v; }))->showIf([o] { return usesDiv(*o); });
     add(std::make_unique<Number>("Depth (peak)", [o] { return o->depth; }, [o](float v) { o->depth = v; }, 0.0f, 5.0f,
                                  0.1f, S::Linear, "V", 1))->showIf(lfo);
     add(std::make_unique<Number>("Offset", [o] { return o->offset; }, [o](float v) { o->offset = v; }, -5.0f, 5.0f,
@@ -362,34 +388,244 @@ class MidiPage : public MenuPage {
   const uint8_t *zero_;
 };
 
+// ---------------------------------------------------------------- clock
+class ClockPage : public MenuPage {
+ public:
+  explicit ClockPage(Ui &ui) : MenuPage("Clock") {
+    ClockCfg *k = &ui.settings().clock;
+    add(std::make_unique<Choice>("Source", names(CLOCK_SRC_NAMES), [k] { return (int)k->source; },
+                                 [k](int v) { k->source = (ClockSrc)v; }));
+    add(std::make_unique<Number>("Tempo", [k] { return k->bpm; }, [k](float v) { k->bpm = v; }, 20, 300, 1,
+                                 Number::Scale::Linear, "BPM", 0));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    // Big tempo, where it comes from, and a dot that blinks on every quarter note.
+    c.text(10, y + 6, fmt("%.1f", l.bpm), col::TEXT, Font::Big);
+    c.text(Canvas::W - 30, y + 18, !l.clockRunning ? "stopped" : l.clockExt ? "MIDI" : "internal",
+           l.clockExt ? col::MIDI : col::DIM, Font::Small, Align::Right);
+    c.fillCircle(Canvas::W - 14, y + 26, 6, l.beat ? col::ACCENT : col::LINE);
+    c.hline(0, y + 52, Canvas::W, col::LINE);
+    return 55;
+  }
+};
+
+// ---------------------------------------------------------------- sequencer
+// The note list for a step: "rest", then C1 .. C7.
+static constexpr int SEQ_LOW = 24, SEQ_HIGH = 96;
+static std::vector<std::string> seqNoteNames() {
+  std::vector<std::string> v = {"rest"};
+  for (int n = SEQ_LOW; n <= SEQ_HIGH; n++) v.push_back(noteName(n));
+  return v;
+}
+
+class SeqPage : public MenuPage {
+ public:
+  explicit SeqPage(Ui &ui) : MenuPage("Sequencer") {
+    SeqCfg *q = &ui.settings().seq;
+    seq_ = q;
+    add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
+                                 SEQ_MAX, 1, Number::Scale::Linear, "", 0));
+    add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
+                                 [q](int v) { q->div = (uint8_t)v; }));
+    add(std::make_unique<Number>("Gate length", [q] { return (float)q->gateLen; },
+                                 [q](float v) { q->gateLen = (uint8_t)v; }, 5, 100, 5, Number::Scale::Linear, "%", 0));
+    std::vector<std::string> notes = seqNoteNames();
+    for (int i = 0; i < SEQ_MAX; i++) {
+      add(std::make_unique<Choice>("Step " + std::to_string(i + 1), notes,
+                                   [q, i] { return q->note[i] ? q->note[i] - SEQ_LOW + 1 : 0; },
+                                   [q, i](int v) { q->note[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
+          ->showIf([q, i] { return i < q->steps; });
+    }
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    // One box per step: filled = a note, empty = rest, orange = playing now.
+    int n = seq_->steps, w = (Canvas::W - 12) / SEQ_MAX;
+    for (int i = 0; i < n; i++) {
+      int x = 6 + i * w;
+      uint16_t cc = i == l.seqStep ? col::ACCENT : seq_->note[i] ? col::DIM : col::LINE;
+      if (seq_->note[i] || i == l.seqStep) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
+      else c.rect(x + 1, y + 4, w - 3, 14, cc);
+    }
+    c.hline(0, y + 23, Canvas::W, col::LINE);
+    return 26;
+  }
+
+ private:
+  const SeqCfg *seq_;
+};
+
+// ---------------------------------------------------------------- octave trim guide
+// Steps the V/oct output through the octaves, measures every one and says how far the
+// oscillator's octaves are off, so you can set its scale trimmer (and HF trimmer) quickly.
+// The maths is in octavetrim.h. Patch: osc audio -> IN L, V/oct from the jack paired with L
+// (Pitch hold -> Pairing), push "Input" for R.
+class TrimPage : public MenuPage {
+ public:
+  explicit TrimPage(Ui &ui) : MenuPage("Octave trim"), ui_(ui) {
+    add(std::make_unique<Choice>("Input", std::vector<std::string>{"L", "R"}, [this] { return input_; },
+                                 [this](int v) { switchInput(v); }));
+    add(std::make_unique<Number>("Octaves", [this] { return (float)span_; },
+                                 [this](float v) {
+                                   span_ = (int)v;
+                                   restart();
+                                 },
+                                 2, 5, 1, Number::Scale::Linear, "", 0));
+    add(std::make_unique<Choice>("CW turn makes", std::vector<std::string>{"?", "wider", "narrower"},
+                                 [this] { return (int)ui_.settings().trimDir[input_]; },
+                                 [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)v; }));
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    ui.host().tunerOpen(input_);  // pause that pitch loop: this page owns the V/oct jack now
+    restart();
+  }
+  void leave(Ui &ui) override {
+    ui.host().trimVolts(input_, NAN);
+    ui.host().tunerClose(input_, 0);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    step(l);
+    if (l.drift[input_].external) {
+      c.text(10, y + 20, "MIDI / sequencer plays this V/oct.", col::WARN);
+      c.text(10, y + 40, "Set it to Drift hold in MIDI first.", col::DIM);
+      return 110;
+    }
+    // Bottom note: tune this to an A (or any note) with the coarse knob first.
+    if (t_.have(0)) {
+      double midi = 69 + 12 * std::log2(t_.hz(0) / 440.0);
+      int n = (int)std::lround(midi);
+      c.text(10, y + 4, "low " + noteName(n) + fmt(" %+.0f ct", (midi - n) * 100), col::DIM);
+    } else {
+      c.text(10, y + 4, l.in[input_].valid ? "measuring..." : "no signal", col::DIM);
+    }
+    // One small bar per octave: how far it is off (up = sharp). The one measured now is orange.
+    for (int k = 1; k <= t_.span(); k++) {
+      int x = 150 + (k - 1) * 34, mid = y + 12;
+      double d = t_.dev(k);
+      int h = (int)std::max(-10.0, std::min(10.0, d * 2));  // 1 px = 0.5 cent
+      uint16_t cc = k == pt_ ? col::ACCENT : std::fabs(d) < 2 ? col::GOOD : col::WARN;
+      if (t_.have(k)) c.fillRect(x, h > 0 ? mid - h : mid, 24, std::max(1, std::abs(h)), cc);
+      else c.hline(x, mid, 24, col::LINE);
+    }
+    if (!t_.ready()) return 110;
+
+    // The big number: cents per octave. Trim this to 0.
+    double s = t_.scale();
+    uint16_t sc = std::fabs(s) < 1 ? col::GOOD : std::fabs(s) < 5 ? col::WARN : col::BAD;
+    c.text(10, y + 28, fmt("%+.1f", s), sc, Font::Big);
+    c.text(130, y + 32, "ct / octave", col::DIM);
+    std::string what = std::fabs(s) < 1 ? "octaves OK" : s > 0 ? "octaves too WIDE" : "octaves too NARROW";
+    c.text(130, y + 50, what, sc);
+    // Which way to turn: known once you told the page what a clockwise turn does.
+    uint8_t dir = ui_.settings().trimDir[input_];
+    std::string turn;
+    if (std::fabs(s) >= 1) {
+      if (dir == 0) turn = "turn scale trim to 0";
+      else {
+        bool cw = (dir == 1) != (s > 0);  // CW widens and we're narrow, or CW narrows and we're wide
+        turn = std::string("scale trim: ") + (cw ? "CLOCKWISE" : "COUNTER-CW");
+      }
+    }
+    c.text(10, y + 70, turn, col::TEXT);
+    double hf = t_.hf();
+    if (t_.span() >= 3 && std::fabs(hf) > 3)
+      c.text(10, y + 88, fmt("top octave %+.0f ct: HF trim", hf), col::WARN);
+    return 110;
+  }
+
+ private:
+  // The measuring loop, run at every frame: set a voltage, skip the reading that was running
+  // while it changed, take the next one, go to the next octave.
+  void step(const UiLive &l) {
+    const UiLive::Input &in = l.in[input_];
+    bipolar_ = l.bipolar;
+    if (waitSeq_ == 0) {  // just (re)started: put octave 0 on the jack
+      setPoint(0, in.seq);
+      return;
+    }
+    if (in.seq < waitSeq_) return;  // that reading started before the voltage changed
+    if (in.valid) t_.set(pt_, in.hz);
+    setPoint(pt_ >= t_.span() ? 0 : pt_ + 1, in.seq);
+  }
+  void setPoint(int k, uint32_t seqNow) {
+    pt_ = k;
+    float low = l0();
+    ui_.host().trimVolts(input_, low + k);
+    waitSeq_ = seqNow + 2;  // the next reading is mixed, the one after is clean
+  }
+  float l0() const { return bipolar_ ? -2.0f : 0.0f; }  // lowest octave's voltage (SW3)
+  void restart() {
+    t_.reset(span_);
+    waitSeq_ = 0;
+  }
+  void switchInput(int v) {
+    if (v == input_) return;
+    ui_.host().trimVolts(input_, NAN);
+    ui_.host().tunerClose(input_, 0);
+    input_ = v;
+    ui_.host().tunerOpen(input_);
+    restart();
+  }
+  Ui &ui_;
+  OctaveTrim t_;
+  int input_ = 0, span_ = 3, pt_ = 0;
+  uint32_t waitSeq_ = 0;
+  bool bipolar_ = false;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
-  explicit DriftPage(Ui &ui) : MenuPage("Drift hold") {
+  explicit DriftPage(Ui &ui) : MenuPage("Pitch hold / quantize") {
     for (int ch = 0; ch < 2; ch++) {
       std::string n = ch == 0 ? "Osc 1 " : "Osc 2 ";
       // The Hold/Free state lives in the drift loop, not in Settings: read it from the live
       // values the page last saw, write it through the host.
-      add(std::make_unique<Choice>(n + "mode", std::vector<std::string>{"Free", "Hold"},
-                                   [this, ch] { return last_.drift[ch].hold ? 1 : 0; },
+      add(std::make_unique<Choice>(n + "mode", std::vector<std::string>{"Free", "Hold", "Quantize"},
+                                   [this, ch] { return (int)last_.drift[ch].mode; },
                                    [this, ch, &ui](int v) {
-                                     last_.drift[ch].hold = v;
-                                     ui.host().driftSetHold(ch, v == 1);
+                                     last_.drift[ch].mode = v;
+                                     ui.host().driftSetMode(ch, v);
                                    }));
+      auto hold = [this, ch] { return last_.drift[ch].mode == 1; };
+      auto quant = [this, ch] { return last_.drift[ch].mode == 2; };
+      // Quantizer: how much of the way to the note per 50 ms reading, and how close to the note.
+      add(std::make_unique<Number>(n + "quant. speed", [this, ch] { return last_.drift[ch].qSpeed * 100; },
+                                   [this, ch, &ui](float v) {
+                                     UiLive::Drift &d = last_.drift[ch];
+                                     d.qSpeed = v / 100;
+                                     ui.host().driftSetQuant(ch, d.qSpeed, d.qAmount);
+                                   },
+                                   1, 100, 1, Number::Scale::Linear, "%", 0))->showIf(quant);
+      add(std::make_unique<Number>(n + "quant. amount", [this, ch] { return last_.drift[ch].qAmount * 100; },
+                                   [this, ch, &ui](float v) {
+                                     UiLive::Drift &d = last_.drift[ch];
+                                     d.qAmount = v / 100;
+                                     ui.host().driftSetQuant(ch, d.qSpeed, d.qAmount);
+                                   },
+                                   0, 100, 5, Number::Scale::Linear, "%", 0))->showIf(quant);
       add(std::make_unique<Action>(n + "hold nearest note", [ch](Ui &u) { u.host().driftSnap(ch); },
                                    [this, ch] {
                                      const UiLive::Drift &d = last_.drift[ch];
                                      if (!d.signal || d.hz <= 0) return std::string("");
                                      return noteName((int)std::lround(69 + 12 * std::log2(d.hz / 440.0)));
-                                   }));
-      add(std::make_unique<Action>(n + "hold this exact Hz", [ch](Ui &u) { u.host().driftLock(ch); }, nullptr));
+                                   }))->showIf(hold);
+      add(std::make_unique<Action>(n + "hold this exact Hz", [ch](Ui &u) { u.host().driftLock(ch); }, nullptr))
+          ->showIf(hold);
       add(std::make_unique<Number>(n + "speed", [this, ch] { return last_.drift[ch].gain * 100; },
                                    [this, ch, &ui](float v) {
                                      last_.drift[ch].gain = v / 100;
                                      ui.host().driftSetGain(ch, v / 100);
                                    },
-                                   1, 100, 0.25f, Number::Scale::Log, "%/s", 1));
-      add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr));
+                                   1, 100, 0.25f, Number::Scale::Log, "%/s", 1))->showIf(hold);
+      add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr))
+          ->showIf(hold);
     }
     // Which V/oct jack belongs to which audio input. Patch an oscillator's audio into IN L
     // and its V/oct from the jack shown here, or the loop steers the wrong oscillator.
@@ -410,24 +646,24 @@ class DriftPage : public MenuPage {
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
     last_ = l;
+    // One line per oscillator: which jack it drives, the note it is on, the mode.
     for (int ch = 0; ch < 2; ch++) {
       const UiLive::Drift &d = l.drift[ch];
-      int ry = y + ch * 36;
+      int ry = y + 2 + ch * 20;
       bool to22 = (ch == 0) == l.voctSwap;  // which jack this loop drives
-      c.text(6, ry, ch == 0 ? (to22 ? "J26>J22" : "J26>J23") : (to22 ? "J28>J22" : "J28>J23"), col::DIM);
-      if (d.external) {
-        c.text(76, ry, "MIDI plays this V/oct", col::MIDI);
-        continue;
+      c.text(6, ry, std::string(ch == 0 ? "L>" : "R>") + (to22 ? "J22" : "J23"), col::DIM);
+      if (d.signal) {
+        c.text(70, ry, noteName((int)std::lround(69 + 12 * std::log2(d.hz / 440.0))), col::TEXT);
+        if (d.targetHz > 0) c.text(120, ry, fmt("%+.1f ct", d.errCents), col::DIM);
+      } else {
+        c.text(70, ry, "no signal", col::DIM);
       }
-      c.text(76, ry, d.signal ? fmt("%.3f Hz", d.hz) : std::string("no signal"), d.signal ? col::TEXT : col::DIM);
-      c.text(Canvas::W - 6, ry, d.paused ? "TUNING" : (d.hold ? "HOLD" : "FREE"), d.hold ? col::GOOD : col::WARN,
-             Font::Small, Align::Right);
-      std::string tgt = d.targetHz > 0 ? noteName((int)std::lround(69 + 12 * std::log2(d.targetHz / 440.0))) : "-";
-      c.text(76, ry + 16, "-> " + tgt + "  err " + fmt("%+.2f", d.errCents) + "  corr " + fmt("%+.1f", d.corrV * 1200),
-             d.clamped ? col::BAD : col::DIM);
+      static const char *M[3] = {"FREE", "HOLD", "QUANT"};
+      const char *st = d.noResponse ? "NO RESP" : d.paused ? "TUNING" : M[d.mode < 3 ? d.mode : 0];
+      c.text(Canvas::W - 6, ry, st, d.noResponse ? col::BAD : d.mode ? col::GOOD : col::WARN, Font::Small, Align::Right);
     }
-    c.hline(0, y + 70, Canvas::W, col::LINE);
-    return 73;
+    c.hline(0, y + 43, Canvas::W, col::LINE);
+    return 46;
   }
 
  private:
@@ -629,6 +865,8 @@ void Ui::build() {
   for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
   Page *midi = make(std::make_unique<MidiPage>(*this));
   midi_ = midi;
+  Page *clock = make(std::make_unique<ClockPage>(*this));
+  seq_ = make(std::make_unique<SeqPage>(*this));
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
@@ -640,8 +878,11 @@ void Ui::build() {
   main->add(std::make_unique<Link>("MIDI", midi, [this] {
     return std::to_string(s_.midi.voices) + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
+  main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
+  main->add(std::make_unique<Link>("Sequencer", seq_));
   main->add(std::make_unique<Link>("Tuner", tuner_));
-  main->add(std::make_unique<Link>("Drift hold", drift));
+  main->add(std::make_unique<Link>("Octave trim", make(std::make_unique<TrimPage>(*this))));
+  main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));
   main->add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
   main->add(std::make_unique<Link>("Info", info));

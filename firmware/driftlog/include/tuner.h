@@ -12,9 +12,13 @@
 // 3 readings, so a bad reading can't make the pitch jump.
 //
 // Modes:
-//   Hold - correct as above.
-//   Free - output = base only, the correction is not applied. The error is still logged,
-//          so this is the "how much does it drift on its own" experiment.
+//   Hold     - correct as above.
+//   Free     - output = base only, the correction is not applied. The error is still logged,
+//              so this is the "how much does it drift on its own" experiment.
+//   Quantize - fast: 20 readings a second (50 ms gate). Every reading pulls the pitch toward
+//              the nearest semitone. "speed" = how much of the way per reading, "amount" = how
+//              far (100 % = exactly on the note, 50 % = halfway). This also works while MIDI
+//              or the sequencer plays the V/oct output: the engine adds quantCorr() then.
 #pragma once
 #include <Arduino.h>
 
@@ -22,7 +26,7 @@
 
 namespace tuner {
 
-enum class Mode : uint8_t { Free = 0, Hold = 1 };
+enum class Mode : uint8_t { Free = 0, Hold = 1, Quantize = 2 };
 
 struct State {
   Mode mode;
@@ -38,6 +42,9 @@ struct State {
   bool outOfRange;   // |error| > 100 cents: not integrated (re-patched? retuned?)
   bool noResponse;   // the loop moved the voltage but the pitch didn't follow: switched to
                      // Free with the correction back at 0 (V/oct cable on the other jack?)
+  float qSpeed;      // quantizer: 0..1 of the way per reading (50 ms)
+  float qAmount;     // quantizer: 0..1 of the error removed (1 = on the note)
+  float qCorrV;      // quantizer correction now (volts)
   float response;    // last check: pitch change / voltage change (1.0 = perfect 1 V/oct, 0 = none)
   float lastHz;
   bool external;     // the V/oct output is played by MIDI, this loop only measures
@@ -51,6 +58,9 @@ class Tuner {
   explicit Tuner(int channel) : ch_(channel) {}
   void begin();
   void update(const freq::Reading &r);  // call once per new reading
+  void quickUpdate(const freq::Reading &r);  // every 50 ms reading: the quantizer
+  float quantCorr();                    // for the engine when MIDI/sequencer plays the jack
+  void setQuant(float speed, float amount);
   State state();
 
   void setMode(Mode m);
@@ -72,6 +82,8 @@ class Tuner {
   bool snapToNote();         // target = the nearest note (C, C#, ...) to what is measured now
   void pause();
   void resume(float targetHz);
+  // Octave trim guide: while paused, put exactly this voltage on the jack (NAN = base again).
+  void setOverride(float volts);
 
  private:
   void save();
@@ -82,9 +94,11 @@ class Tuner {
   bool changed_ = false;
   bool external_ = false;
   bool paused_ = false;
+  float override_ = NAN;
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
   uint32_t nHist_ = 0;
   uint32_t lastSaveMs_ = 0;
+  int qNote_ = INT32_MIN;  // the semitone the quantizer pulls to (0 = A4), with hysteresis
   // Response check: where the correction and the error were when this check window began.
   void restartCheck();
   float chkCorr0_ = 0, chkErr0_ = 0;

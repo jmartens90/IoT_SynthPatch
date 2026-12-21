@@ -25,16 +25,30 @@ enum class OutMode : uint8_t {
   Velocity,  // MIDI velocity of the trigger's voice, scaled to the output range
   ModWheel,  // MIDI CC1 (mod wheel), scaled to the output range
   Fixed,     // a fixed voltage
+  Clock,     // clock pulses at the output's note length (div), 50 % duty
+  SeqPitch,  // the sequencer's note at 1 V/oct (12-bit DAC: ~3 cent steps)
   COUNT
 };
-constexpr const char *OUT_MODE_NAMES[] = {"Off", "LFO", "LFO gated", "Envelope", "Gate", "Velocity", "Mod wheel", "Fixed V"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX"};
+constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
+                                          "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ"};
+
+// Note lengths, in MIDI clock ticks (24 ticks = one quarter note).
+// "." = dotted (1.5x), "T" = triplet (2/3x). Longest first.
+constexpr uint16_t DIV_TICKS[] = {384, 192, 96, 72, 64, 48, 36, 32, 24, 18, 16, 12, 9, 8, 6, 4, 3};
+constexpr const char *DIV_NAMES[] = {"4 bars", "2 bars", "1/1",  "1/2.", "1/1T",  "1/2",  "1/4.", "1/2T", "1/4",
+                                     "1/8.",   "1/4T",   "1/8",  "1/16.", "1/8T", "1/16", "1/16T", "1/32"};
+constexpr uint8_t DIV_COUNT = sizeof(DIV_TICKS) / sizeof(DIV_TICKS[0]);
+constexpr uint8_t DIV_DEFAULT = 8;  // 1/4
+constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 
 // Where the trigger (gate) of an output comes from.
 // 0..7 = gate jack GATE 1..8 (J2..J9), then the MIDI voices.
-constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_COUNT = 11;
-constexpr const char *TRIG_NAMES[] = {"Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6",
-                                      "Gate 7", "Gate 8", "MIDI voice 1", "MIDI voice 2", "MIDI any"};
+// "Clock" = the master clock at the output's own note length, "Sequencer" = every sequencer step.
+constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_COUNT = 13;
+constexpr const char *TRIG_NAMES[] = {"Gate 1", "Gate 2",       "Gate 3",       "Gate 4",   "Gate 5",
+                                      "Gate 6", "Gate 7",       "Gate 8",       "MIDI voice 1", "MIDI voice 2",
+                                      "MIDI any", "Clock",      "Sequencer"};
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
 
@@ -42,18 +56,39 @@ struct OutCfg {
   OutMode mode;
   uint8_t trigger;  // TRIG_...
   uint8_t shape;    // index into SHAPE_NAMES
-  uint8_t spare;    // keeps the floats 4-byte aligned
+  uint8_t div;      // note length for Clock mode, the Clock trigger and a synced LFO (DIV_TICKS)
   float rate;       // LFO Hz
   float depth;      // LFO amplitude, volts (peak, so 2.5 = 5 Vpp)
   float offset;     // LFO offset from the output's centre, volts
   float attack, decay, sustain, release;  // seconds, sustain 0..1
   float peak;       // envelope top, volts
   float fixedV;
+  uint8_t sync;     // 1 = LFO rate follows the clock (one cycle per `div`), phase-locked
+  uint8_t pad[3];
 };
 
 // What a V/oct output (J23 = A, J22 = B) does.
-enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, COUNT };
-constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2"};
+enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, COUNT };
+constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer"};
+
+// The master clock
+enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
+constexpr const char *CLOCK_SRC_NAMES[] = {"Internal", "MIDI, else int."};
+struct ClockCfg {
+  ClockSrc source;
+  uint8_t pad[3];
+  float bpm;  // internal tempo
+};
+
+// The step sequencer
+constexpr int SEQ_MAX = 16;
+struct SeqCfg {
+  uint8_t steps;    // 1..16
+  uint8_t div;      // step length (DIV_TICKS index)
+  uint8_t gateLen;  // % of the step the gate is high
+  uint8_t pad;
+  uint8_t note[SEQ_MAX];  // MIDI note per step, 0 = rest
+};
 
 struct MidiCfg {
   uint8_t channel;    // 0 = all channels (omni), 1..16
@@ -75,24 +110,33 @@ constexpr uint16_t AUTO_OFF_MIN[] = {0, 1, 5, 15, 60};  // 0 = never
 constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "60 min"};
 
 struct Settings {
-  static constexpr uint16_t VERSION = 1;
+  static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
   OutCfg out[NUM_OUT];
   VoctFunc voct[2];  // [0] = J23 (V/oct A), [1] = J22 (V/oct B)
   MidiCfg midi;
   ScreenCfg screen;
   WifiMode wifi;
+  ClockCfg clock;
+  SeqCfg seq;
+  uint8_t trimDir[2];  // octave trim guide, per oscillator: what a clockwise turn of the
+                       // scale trimmer does. 0 = not known yet, 1 = wider, 2 = narrower
 
   Settings() { defaults(); }
   void defaults() {
     for (int i = 0; i < NUM_OUT; i++) {
       // Everything off at first, so the outputs stay at 0 V like the driftlog firmware did.
-      out[i] = OutCfg{OutMode::Off, (uint8_t)i, 0, 0, 1.0f, 2.5f, 0.0f, 0.01f, 0.2f, 0.6f, 0.5f, 5.0f, 0.0f};
+      out[i] = OutCfg{OutMode::Off, (uint8_t)i, 0, DIV_DEFAULT, 1.0f, 2.5f, 0.0f, 0.01f, 0.2f, 0.6f, 0.5f, 5.0f, 0.0f,
+                      0, {0, 0, 0}};
     }
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
     wifi = WifiMode::On;
+    clock = ClockCfg{ClockSrc::Midi, {0, 0, 0}, 120.0f};
+    // A little bass line to start from: C2 C3 G2 A#2 C2 - D#2 F2 (the 0 is a rest)
+    trimDir[0] = trimDir[1] = 0;
+    seq = SeqCfg{8, DIV_EIGHTH, 50, 0, {36, 48, 43, 46, 36, 0, 39, 41, 36, 48, 43, 46, 36, 0, 39, 41}};
   }
 };
 
@@ -104,6 +148,11 @@ inline float outCentre(int i) { return OUT_BIPOLAR[i] ? 0.0f : 5.0f; }  // where
 constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J11", "J12", "J13", "J14", "J15", "J16", "J17"};
 
 // Does this mode listen to a trigger?
+inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter for this output?
+  return o.mode == OutMode::Clock || ((o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) && o.sync) ||
+         (o.trigger == TRIG_CLOCK && (o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope ||
+                                      o.mode == OutMode::Gate || o.mode == OutMode::Velocity));
+}
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity;
 }

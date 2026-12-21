@@ -1,0 +1,89 @@
+// tempoclock.h - the module's master clock, in MIDI clock "ticks" (24 per quarter note).
+//
+// Everything that follows the tempo (clock outputs, synced LFOs, clocked envelopes, the
+// sequencer) asks this one object "where are we?" as a position in ticks, with a fraction:
+// pos() = 36.5 means one and a half quarter notes after the start. A note length is a
+// number of ticks too (DIV_TICKS in patch.h: a quarter = 24, an eighth = 12, an eighth
+// triplet = 8 ...), so "which eighth note are we in" is just pos() / 12.
+//
+// Sources:
+//   internal - pos grows at bpm / 60 * 24 ticks per second.
+//   MIDI     - every MIDI clock byte (0xF8) is one tick. Between two bytes the position is
+//              filled in smoothly with the measured tick time, so LFOs don't step.
+//              Start (0xFA) goes back to 0, Stop (0xFC) halts, Continue (0xFB) goes on.
+//              No clock byte for 0.5 s: back to the internal clock, from where we were,
+//              at the last tempo MIDI had. That's the "default to internal" you asked for.
+//
+// Plain C++ (no Arduino code), so it can be tested on a PC.
+#pragma once
+#include <stdint.h>
+
+#include <cmath>
+
+class TempoClock {
+ public:
+  // Call these from the MIDI parser. nowMs = a millisecond counter (millis()).
+  void midiTick(uint32_t nowMs) {
+    if (lastMidiMs_ && nowMs - lastMidiMs_ < 500) {
+      float dt = (float)(nowMs - lastMidiMs_);
+      // A smoothed tick time: MIDI clock jitters by a millisecond or so per byte.
+      tickMs_ = tickMs_ > 0 ? tickMs_ * 0.9f + dt * 0.1f : dt;
+    }
+    lastMidiMs_ = nowMs;
+    if (!followingMidi_) {  // first byte after a while: take over from here
+      followingMidi_ = true;
+      midiTicks_ = std::floor(pos_);
+    } else if (firstAfterStart_) {
+      firstAfterStart_ = false;  // the first clock after Start IS tick 0
+    } else if (running_) {
+      midiTicks_ += 1;
+    }
+    sinceTickMs_ = 0;
+  }
+  void midiStart() {
+    pos_ = midiTicks_ = 0;
+    sinceTickMs_ = 0;
+    running_ = restarted_ = firstAfterStart_ = true;
+  }
+  void midiStop() { running_ = false; }
+  void midiContinue() { running_ = true; }
+
+  // Call every engine tick. useMidi = the menu says "MIDI clock if there is one".
+  void tick(float dtS, uint32_t nowMs, bool useMidi) {
+    if (followingMidi_ && (!useMidi || nowMs - lastMidiMs_ > 500)) {
+      followingMidi_ = false;  // MIDI stopped sending: carry on by ourselves
+      running_ = true;
+      if (tickMs_ > 0) midiBpm_ = 60000.0f / (tickMs_ * 24.0f);
+    }
+    if (followingMidi_) {
+      sinceTickMs_ += dtS * 1000.0f;
+      // Fill in between clock bytes, but never run past the next one.
+      float f = tickMs_ > 0 ? sinceTickMs_ / tickMs_ : 0;
+      pos_ = midiTicks_ + (f < 0.999f ? f : 0.999f);
+    } else if (running_) {
+      pos_ += dtS * bpm() / 60.0 * 24.0;
+    }
+  }
+
+  void setBpm(float b) { bpm_ = b; midiBpm_ = 0; }  // a new tempo from the menu wins
+  float bpm() const {
+    if (followingMidi_ && tickMs_ > 0) return 60000.0f / (tickMs_ * 24.0f);
+    return midiBpm_ > 0 ? midiBpm_ : bpm_;
+  }
+  double pos() const { return pos_; }
+  bool running() const { return running_; }
+  bool external() const { return followingMidi_; }
+  // true once after a MIDI Start, so the sequencer can go back to step 1
+  bool consumeRestart() { bool r = restarted_; restarted_ = false; return r; }
+
+  // Helpers for a note length of `div` ticks:
+  bool pulse(uint16_t div) const { return running_ && std::fmod(pos_, (double)div) < div * 0.5; }  // 50 % duty
+  uint32_t count(uint16_t div) const { return (uint32_t)(pos_ / div); }       // which one we're in
+  float phase(uint16_t div) const { return (float)(std::fmod(pos_, (double)div) / div); }  // 0..1 inside it
+
+ private:
+  double pos_ = 0, midiTicks_ = 0;
+  float bpm_ = 120, midiBpm_ = 0, tickMs_ = 0, sinceTickMs_ = 0;
+  uint32_t lastMidiMs_ = 0;
+  bool followingMidi_ = false, running_ = true, restarted_ = false, firstAfterStart_ = false;
+};

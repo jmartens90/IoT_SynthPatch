@@ -1,10 +1,13 @@
 #include "modengine.h"
 
+#include <cmath>
 #include <memory>
 
 #include "Envelope.h"  // from firmware/synthpatch/lib/engine (Jokke's C++ lesson classes)
 #include "Lfo.h"
 #include "pins.h"
+#include "sequencer.h"
+#include "tempoclock.h"
 #include "tuner.h"
 #include "voct.h"
 
@@ -29,6 +32,7 @@ class Output {
       lfo_.resetPhase();
     }
     cfg_ = c;
+    syncHz_ = 0;
     lfo_.setParam("shape", c.shape);  // setParam is the name-based setter of Modulator
     lfo_.setParam("rate", c.rate);
     lfo_.setParam("depth", c.depth);
@@ -41,12 +45,28 @@ class Output {
   }
 
   // trig = trigger level now, retrig = a new note arrived (restart even if trig stayed high),
-  // vel = 0..1 velocity of the trigger, mod = 0..1 mod wheel. Returns the jack voltage.
-  float tick(float dt, bool trig, bool retrig, float vel, float mod) {
+  // vel = 0..1 velocity of the trigger, mod = 0..1 mod wheel, clk = the master clock,
+  // seqNote = the sequencer's MIDI note now, zeroNote = the note that is 0 V.
+  // Returns the jack voltage.
+  float tick(float dt, bool trig, bool retrig, float vel, float mod, const TempoClock &clk, uint8_t seqNote,
+             uint8_t zeroNote) {
     bool rising = (trig && !lastTrig_) || (trig && retrig);
     bool falling = !trig && lastTrig_;
     lastTrig_ = trig;
     const float lo = patch::outMin(index_), hi = patch::outMax(index_);
+    const uint16_t div = patch::DIV_TICKS[cfg_.div < patch::DIV_COUNT ? cfg_.div : patch::DIV_DEFAULT];
+    // Synced LFO: one cycle per `div`. The rate follows the tempo, and at the start of every
+    // cycle the phase goes back to 0, so it stays locked to the beat however the tempo moves.
+    if (cfg_.sync && (cfg_.mode == OutMode::Lfo || cfg_.mode == OutMode::LfoGated)) {
+      float hz = clk.bpm() / 60.0f * 24.0f / div;
+      if (std::fabs(hz - syncHz_) > syncHz_ * 0.001f) {  // setParam only when it really changed
+        lfo_.setParam("rate", hz);
+        syncHz_ = hz;
+      }
+      uint32_t n = clk.count(div);
+      if (n != lastCount_ && cfg_.mode == OutMode::Lfo) lfo_.resetPhase();
+      lastCount_ = n;
+    }
     float v = 0;
     switch (cfg_.mode) {
       case OutMode::Off:
@@ -77,6 +97,12 @@ class Output {
       case OutMode::Fixed:
         v = cfg_.fixedV;
         break;
+      case OutMode::Clock:
+        v = clk.pulse(div) ? hi : 0;
+        break;
+      case OutMode::SeqPitch:
+        v = (seqNote - (int)zeroNote) / 12.0f;  // 1 V per octave
+        break;
       default:
         break;
     }
@@ -89,6 +115,8 @@ class Output {
   synth::Lfo lfo_;
   synth::Envelope env_;
   bool lastTrig_ = false;
+  float syncHz_ = 0;
+  uint32_t lastCount_ = 0;
 };
 
 // ---------------------------------------------------------------- shared state
@@ -99,6 +127,7 @@ static Live liveData{};
 static uint8_t mutes = 0;
 static int ledOverride = -1;
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
+
 
 struct Lock {  // RAII lock, as in tuner.cpp
   Lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
@@ -111,8 +140,14 @@ struct Lock {  // RAII lock, as in tuner.cpp
 class MidiParser {
  public:
   // Returns true when a complete channel message is in st/d1/d2.
-  bool feed(uint8_t b, uint8_t &st, uint8_t &d1, uint8_t &d2) {
-    if (b >= 0xF8) return false;  // real-time bytes (clock...) may come anywhere: ignore
+  // Real-time bytes (0xF8 clock, 0xFA start, 0xFB continue, 0xFC stop) may come anywhere,
+  // even between the data bytes of a note: they go to `rt` and don't disturb the parsing.
+  bool feed(uint8_t b, uint8_t &st, uint8_t &d1, uint8_t &d2, uint8_t &rt) {
+    rt = 0;
+    if (b >= 0xF8) {
+      rt = b;
+      return false;
+    }
     if (b & 0x80) {               // status byte
       running_ = (b < 0xF0) ? b : 0;  // system messages cancel running status
       n_ = 0;
@@ -143,6 +178,9 @@ static void task(void *) {
   static patch::Settings cfg;
   static VoiceAllocator voices;
   static MidiParser parser;
+  static TempoClock clk;
+  static Sequencer seq;
+  float lastBpmSetting = -1;
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
   uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
@@ -164,6 +202,10 @@ static void task(void *) {
       seenVersion = pendingVersion;
       for (int i = 0; i < patch::NUM_OUT; i++) outputs[i].configure(cfg.out[i]);
       voices.setVoices(cfg.midi.voices);
+      if (cfg.clock.bpm != lastBpmSetting) {
+        clk.setBpm(cfg.clock.bpm);
+        lastBpmSetting = cfg.clock.bpm;
+      }
       lastVoct[0] = lastVoct[1] = NAN;  // rewrite the V/oct DACs
     }
 
@@ -174,8 +216,13 @@ static void task(void *) {
 
     // 3. MIDI
     while (Serial1.available()) {
-      uint8_t st, d1, d2;
-      if (!parser.feed(Serial1.read(), st, d1, d2)) continue;
+      uint8_t st, d1, d2, rt;
+      bool msg = parser.feed(Serial1.read(), st, d1, d2, rt);
+      if (rt == 0xF8) clk.midiTick(millis());
+      else if (rt == 0xFA) clk.midiStart();
+      else if (rt == 0xFB) clk.midiContinue();
+      else if (rt == 0xFC) clk.midiStop();
+      if (!msg) continue;
       uint8_t ch = (st & 0x0F) + 1, type = st & 0xF0;
       if (cfg.midi.channel && ch != cfg.midi.channel) continue;  // not our channel
       midiCount++;
@@ -186,7 +233,11 @@ static void task(void *) {
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) voices.allOff();  // all notes / sound off
     }
 
-    // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice
+    // 3b. clock and sequencer
+    clk.tick(0.001f, millis(), cfg.clock.source == patch::ClockSrc::Midi);
+    seq.tick(clk, cfg.seq);
+
+    // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
     const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
     bool two = voices.voices() > 1;
     bool srcTrig[patch::TRIG_COUNT];
@@ -208,6 +259,11 @@ static void task(void *) {
       srcRetrig[patch::TRIG_MIDI1 + k] = tc[k] != lastTrigCount[k];
       lastTrigCount[k] = tc[k];
     }
+    srcTrig[patch::TRIG_SEQ] = seq.gate();
+    srcRetrig[patch::TRIG_SEQ] = seq.retrig();
+    srcVel[patch::TRIG_SEQ] = 1.0f;
+    srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
+    srcVel[patch::TRIG_CLOCK] = 1.0f;
 
     // 5. outputs
     uint8_t muted;
@@ -219,20 +275,32 @@ static void task(void *) {
     Live l{};
     for (int i = 0; i < patch::NUM_OUT; i++) {
       uint8_t src = cfg.out[i].trigger < patch::TRIG_COUNT ? cfg.out[i].trigger : i;
-      float v = outputs[i].tick(0.001f, srcTrig[src], srcRetrig[src], srcVel[src], modWheel / 127.0f);
+      bool trig = srcTrig[src];
+      if (src == patch::TRIG_CLOCK) {
+        uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
+        trig = clk.pulse(patch::DIV_TICKS[d]);
+      }
+      float v = outputs[i].tick(0.001f, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seq.note(),
+                                cfg.midi.zeroNote);
       if (muted & (1 << i)) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
       l.cv[i] = v;
-      if (srcTrig[src]) l.trig |= 1 << i;
+      if (trig) l.trig |= 1 << i;
     }
 
-    // 6. V/oct outputs that follow a MIDI voice
+    // 6. V/oct outputs played by a MIDI voice or the sequencer
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
-      const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
-      float volts = (vc.note - (int)cfg.midi.zeroNote) / 12.0f  // 1 V per octave
-                    + bend * cfg.midi.bendRange / 12.0f + (cfg.midi.driftCorr ? voctCorr[o] : 0.0f);
+      float volts;
+      if (f == patch::VoctFunc::Seq) {
+        volts = (seq.note() - (int)cfg.midi.zeroNote) / 12.0f;
+      } else {
+        const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
+        volts = (vc.note - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
+      }
+      // + the learned drift correction, + the quantizer's correction when it is on
+      volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
       if (volts != lastVoct[o]) {
         voct::setVolts(o, volts);
         lastVoct[o] = volts;
@@ -272,6 +340,13 @@ static void task(void *) {
     l.bend = bend;
     l.midiMessages = midiCount;
     l.panel = ps;
+    l.bpm = clk.bpm();
+    l.clockExt = clk.external();
+    l.clockRunning = clk.running();
+    l.beat = clk.pulse(24);
+    l.seqStep = seq.step();
+    l.seqNote = seq.note();
+    l.seqGate = seq.gate();
     Lock lk;
     liveData = l;
   }

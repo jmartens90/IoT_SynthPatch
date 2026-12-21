@@ -242,7 +242,7 @@ static String chStatus(int ch, const Env &e) {
   j += ",\"base\":" + num(s.baseV, 4);
   j += ",\"gain\":" + num(s.gain, 3);
   j += ",\"maxcorr\":" + num(s.maxCorrV, 3);
-  j += ",\"mode\":\"" + String(s.mode == tuner::Mode::Hold ? "hold" : "free") + "\"";
+  j += ",\"mode\":\"" + String(s.mode == tuner::Mode::Hold ? "hold" : s.mode == tuner::Mode::Quantize ? "quant" : "free") + "\"";
   j += ",\"clamped\":" + String(s.clamped ? "true" : "false");
   j += ",\"outofrange\":" + String(s.outOfRange ? "true" : "false");
   j += ",\"noresponse\":" + String(s.noResponse ? "true" : "false");
@@ -459,7 +459,10 @@ static void handleSet() {
       return;
     }
     tuner::Tuner &t = tuner::tuners[ch];
-    if (has("mode")) t.setMode(server.arg("mode") == "free" ? tuner::Mode::Free : tuner::Mode::Hold);
+    if (has("mode")) {
+      String m = server.arg("mode");
+      t.setMode(m == "free" ? tuner::Mode::Free : m == "quant" ? tuner::Mode::Quantize : tuner::Mode::Hold);
+    }
     if (has("target")) t.setTarget(f("target"));
     if (has("base")) t.setBase(f("base"));
     if (has("gain")) t.setGain(f("gain"));

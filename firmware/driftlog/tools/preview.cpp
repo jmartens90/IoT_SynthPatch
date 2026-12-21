@@ -14,7 +14,10 @@
 class FakeHost : public UiHost {
  public:
   void settingsChanged(const patch::Settings &) override {}
-  void driftSetHold(int, bool) override {}
+  void driftSetMode(int, int) override {}
+  void trimVolts(int, float v) override { trimV = v; }
+  float trimV = 0;
+  void driftSetQuant(int, float, float) override {}
   void driftLock(int) override {}
   void driftSnap(int) override {}
   void driftSetGain(int, float) override {}
@@ -50,14 +53,14 @@ int main(int argc, char **argv) {
   s.out[2].shape = 1;
   s.out[2].rate = 4.0f;
   s.out[3].mode = patch::OutMode::Envelope;
-  s.out[3].trigger = patch::TRIG_MIDI1;
-  s.out[4].mode = patch::OutMode::Gate;
-  s.out[4].trigger = patch::TRIG_MIDI1;
+  s.out[3].trigger = patch::TRIG_SEQ;
+  s.out[4].mode = patch::OutMode::Clock;
+  s.out[4].div = patch::DIV_EIGHTH;
   s.out[5].mode = patch::OutMode::Gate;
   s.out[5].trigger = patch::TRIG_MIDI2;
   s.out[6].mode = patch::OutMode::Velocity;
   s.out[6].trigger = patch::TRIG_MIDI_ANY;
-  s.voct[1] = patch::VoctFunc::Voice1;
+  s.voct[1] = patch::VoctFunc::Seq;
 
   FakeHost host;
   Ui ui(host, s);
@@ -74,7 +77,7 @@ int main(int argc, char **argv) {
   l.trig = 0x32;
   l.gates = 0x02;
   l.mutes = 0x80;
-  l.drift[0] = {true, true, false, false, false, false, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
+  l.drift[0] = {true, true, false, false, false, false, 1, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
   l.drift[1].external = true;
   l.voiceGate[0] = true;
   l.voiceNote[0] = 60;
@@ -133,19 +136,49 @@ int main(int argc, char **argv) {
   save(c, dir + "10_midi.ppm");
   ui.back();
   ui.turn(1);
+  ui.press();  // clock
+  l.beat = true;
+  ui.draw(c, l);
+  save(c, dir + "11_clock.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();  // sequencer
+  l.seqStep = 2;
+  ui.draw(c, l);
+  save(c, dir + "12_sequencer.ppm");
+  ui.back();
+  ui.turn(1);
   ui.press();  // tuner
   for (int k = 2; k < 6; k++) {
     l.in[0] = {true, 130.82f, 2.0f, (uint32_t)k};
     ui.draw(c, l);
   }
-  save(c, dir + "11_tuner_in.ppm");
-  l.in[0] = {true, 126.3f, 2.0f, 9};
-  ui.draw(c, l);
-  save(c, dir + "12_tuner_flat.ppm");
+  save(c, dir + "13_tuner_in.ppm");
   ui.back();
   ui.turn(1);
-  ui.press();  // drift
+  ui.press();  // octave trim
+  // A made-up oscillator: octaves 4.2 cents too wide, the top one 8 cents flat (HF droop)
+  for (int k = 10; k < 60; k++) {
+    float v = host.trimV;
+    double cents = v * (1200 + 4.2) - (v >= 2.5f ? 8 : 0);
+    l.in[0] = {true, (float)(55.0 * std::pow(2.0, cents / 1200)), 2.0f, (uint32_t)k};
+    ui.draw(c, l);
+  }
+  save(c, dir + "14_octave_trim.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();  // pitch hold / quantize
+  l.drift[0].mode = 2;
   ui.draw(c, l);
-  save(c, dir + "13_drift.ppm");
+  ui.draw(c, l);
+  save(c, dir + "14b_pitch.ppm");
+  ui.home();
+  ui.turn(-10);
+  ui.turn(4);  // CV5 = clock
+  run(60);
+  save(c, dir + "15_home_cv5_clock.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "16_output_clock.ppm");
   printf("ok\n");
 }

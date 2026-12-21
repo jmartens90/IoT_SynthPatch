@@ -111,8 +111,8 @@ The log, the drift settings and the WiFi stay as they were.
 |---|---|
 | encoder turn | home: next output; menus: move the cursor, or change the value being edited (turn fast = 4x steps) |
 | encoder push | select: open the output / item, or start / stop editing a value (the value turns blue while editing) |
-| SW12 (bottom) | back (stops editing first) |
-| SW13 (top) | menu (press again = close it); **hold 1 s = screen off / on** |
+| SW12 (top) | menu (press again = close it); **hold 1 s = screen off / on** |
+| SW13 (bottom) | back (stops editing first) |
 | mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V) |
 
 With the screen off, the first turn or push only wakes it, so nothing changes blind.
@@ -129,6 +129,18 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
   - *Gate*, *Velocity*, *Mod wheel*, *Fixed V*, *Off*
   - *Gate*: the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
   - Unipolar outputs (CV1, 2, 5, 6) swing an LFO around 5 V, bipolar ones (CV3, 4, 7, 8) around 0 V.
+- **Clock**: source *Internal* or *MIDI, else int.* (follows MIDI clock 0xF8 and Start/Stop/Continue; with no
+  clock for 0.5 s it carries on internally at the last tempo), tempo 20..300 BPM. Note lengths everywhere:
+  4 bars .. 1/32, with dotted (.) and triplet (T) values. CV modes *Clock* (pulses) and *Seq pitch*;
+  the Gate of an output can be *Clock* (at its note length) or *Sequencer*; LFOs have *Sync to clock*.
+- **Sequencer**: 1..16 steps, step length, gate length, a note or rest per step. V/oct A or B plays it when set
+  to *Sequencer* (MIDI page); envelopes on CV outs fire on every step with Gate = *Sequencer*.
+- **Octave trim**: steps the V/oct output through 2..5 octaves, measures each, and shows the octave error in
+  cents per octave (trim to 0 with the scale trimmer) and an HF warning when the top octave bends away.
+  Tell it once what a clockwise turn does ("CW turn makes": wider / narrower) and it says which way to turn.
+- **Pitch hold / quantize**: per oscillator *Free*, *Hold* (slow drift hold) or *Quantize*: 20 times a second
+  the pitch is pulled to the nearest semitone; *speed* = how much of the way per 50 ms, *amount* = how close
+  (100 % = on the note). Also works while MIDI or the sequencer plays the V/oct.
 - **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (with in L) and B (with in R) do (drift hold, MIDI voice 1, voice 2),
   which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
   Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.

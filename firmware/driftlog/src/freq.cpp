@@ -14,12 +14,14 @@ static constexpr float ADC_FS_PEAK_V = 1.5f;  // PCM1808 full scale 3 Vpp at VCC
 static constexpr int CHUNK = 256;             // frames per i2s_read
 static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate (drift log)
 static constexpr uint32_t FAST_GATE = SAMPLE_RATE / 4;  // 0.25 s gate (tuner screen)
+static constexpr uint32_t QUICK_GATE = SAMPLE_RATE / 20; // 50 ms gate (pitch quantizer)
 static constexpr float MIN_PEAK = 0.002f;     // ~ -54 dBFS: below this = no signal
 
 static float feGain = 1.0f;
 static SemaphoreHandle_t mtx;
 static Reading last[CHANNELS]{};
 static Reading lastFast[CHANNELS]{};
+static Reading lastQuick[CHANNELS]{};
 
 // Everything below is only touched by the capture task.
 //
@@ -49,9 +51,9 @@ struct Counter {
   uint32_t gate = GATE;        // samples per reading
   Reading *out = nullptr;      // where the readings go
 };
-// Two counters per input: the 1 s one for the log and a 0.25 s one for the tuner screen.
-// They see the same samples but have their own gates.
-static Counter counters[CHANNELS], fastCounters[CHANNELS];
+// Three counters per input: 1 s for the log, 0.25 s for the tuner screen and 50 ms for the
+// quantizer. They see the same samples but have their own gates.
+static Counter counters[CHANNELS], fastCounters[CHANNELS], quickCounters[CHANNELS];
 
 static void publish(int ch, const Counter &c, bool valid, float hz) {
   Reading r;
@@ -159,6 +161,7 @@ static void captureTask(void *) {
         float x = (float)buf[2 * i + ch] / 2147483648.0f;
         sample(ch, counters[ch], x);
         sample(ch, fastCounters[ch], x);
+        sample(ch, quickCounters[ch], x);
       }
   }
 }
@@ -169,6 +172,8 @@ bool begin() {
     counters[ch].out = last;
     fastCounters[ch].out = lastFast;
     fastCounters[ch].gate = FAST_GATE;
+    quickCounters[ch].out = lastQuick;
+    quickCounters[ch].gate = QUICK_GATE;
   }
   Preferences p;
   if (p.begin("adc", true)) {  // same key as the bring-up firmware
@@ -207,6 +212,13 @@ Reading latest(int ch) {
 Reading latestFast(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   Reading r = lastFast[ch & 1];
+  xSemaphoreGive(mtx);
+  return r;
+}
+
+Reading latestQuick(int ch) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Reading r = lastQuick[ch & 1];
   xSemaphoreGive(mtx);
   return r;
 }

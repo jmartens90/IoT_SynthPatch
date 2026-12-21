@@ -32,6 +32,13 @@ struct Live {
   uint32_t midiMessages;      // counts up with every MIDI message (activity)
   uint32_t tickUs;            // how long one engine tick took (max of the last second)
   panel::State panel;         // latest debounced buttons, for the UI
+  float bpm;                  // master clock tempo now
+  bool clockExt;              // following MIDI clock
+  bool clockRunning;
+  bool beat;                  // high for the first half of every quarter note
+  int seqStep;                // sequencer step now (0..15)
+  uint8_t seqNote;
+  bool seqGate;
 };
 
 void begin(const patch::Settings &s);  // starts the 1 kHz task

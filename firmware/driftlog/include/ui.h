@@ -35,10 +35,16 @@ struct UiLive {
   float bend = 0;
   uint32_t midiMessages = 0;
   float voctV[2] = {};
+  float bpm = 120;          // master clock
+  bool clockExt = false, clockRunning = true, beat = false;
+  int seqStep = 0;          // sequencer
+  uint8_t seqNote = 36;
+  bool seqGate = false;
 
   struct Drift {  // one drift-hold loop (0 = J26 -> J23, 1 = J28 -> J22)
     bool hold = true, signal = false, external = false, paused = false, clamped = false, noResponse = false;
-    float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f;
+    uint8_t mode = 1;  // 0 = free, 1 = hold, 2 = quantize
+    float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f, qSpeed = 0.5f, qAmount = 1.0f;
   } drift[2];
   bool bipolar = false;  // SW3
   bool voctSwap = true;  // V/oct pairing: true = in L -> J22, in R -> J23
@@ -66,7 +72,8 @@ class UiHost {
  public:
   virtual ~UiHost() = default;
   virtual void settingsChanged(const patch::Settings &s) = 0;  // engine + save to flash
-  virtual void driftSetHold(int ch, bool hold) = 0;
+  virtual void driftSetMode(int ch, int mode) = 0;  // 0 free, 1 hold, 2 quantize
+  virtual void driftSetQuant(int ch, float speed, float amount) = 0;
   virtual void driftLock(int ch) = 0;        // target = current frequency
   virtual void driftSnap(int ch) = 0;        // target = nearest note to the current frequency
   virtual void driftSetGain(int ch, float g) = 0;  // how fast the loop corrects
@@ -76,6 +83,7 @@ class UiHost {
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
+  virtual void trimVolts(int input, float volts) = 0;  // octave trim: exact V/oct voltage (NAN = base)
   virtual void toggleMute(int out) = 0;
   virtual void screenOff() = 0;
 };
@@ -242,6 +250,7 @@ class Ui {
   Page *tunerPage() const { return tuner_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
+  Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
   static void titleBar(Canvas &c, const std::string &title, const UiLive &l);
@@ -253,7 +262,7 @@ class Ui {
   patch::Settings &s_;
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
-  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr;
+  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

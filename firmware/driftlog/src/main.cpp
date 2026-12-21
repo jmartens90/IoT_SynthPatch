@@ -37,7 +37,7 @@
 #include "web.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.1";
+const char *FW_VERSION = "driftlog-3.2";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -98,12 +98,20 @@ struct Interval {
 static TaskHandle_t controlHandle = nullptr;
 
 static void controlTask(void *) {
-  uint32_t lastSeq[2] = {0, 0}, lastShtMs = 0, lastSlot = 0;
+  uint32_t lastSeq[2] = {0, 0}, lastQuickSeq[2] = {0, 0}, lastShtMs = 0, lastSlot = 0;
   bool firstRecord = true;
   Interval iv;
   web::Env env{};
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(20));
+    vTaskDelay(pdMS_TO_TICKS(5));  // 5 ms: the quantizer reacts soon after each 50 ms reading
+
+    // Quantizer: every new 50 ms reading (does nothing unless that loop is in Quantize mode)
+    for (int ch = 0; ch < 2; ch++) {
+      freq::Reading q = freq::latestQuick(ch);
+      if (q.seq == lastQuickSeq[ch]) continue;
+      lastQuickSeq[ch] = q.seq;
+      tuner::tuners[ch].quickUpdate(q);
+    }
 
     for (int ch = 0; ch < 2; ch++) {
       freq::Reading r = freq::latest(ch);
@@ -165,7 +173,7 @@ static void printStatus() {
     auto s = tuner::tuners[ch].state();
     auto r = freq::latest(ch);
     Serial.printf(" [%d] %s -> %s  %s %s\n", ch, ch ? "J28" : "J26", voct::jack(ch),
-                  s.mode == tuner::Mode::Hold ? "HOLD" : "FREE", r.valid ? "" : "(no signal)");
+                  s.mode == tuner::Mode::Hold ? "HOLD" : s.mode == tuner::Mode::Quantize ? "QUANT" : "FREE", r.valid ? "" : "(no signal)");
     Serial.printf("     freq %.4f Hz  target %.4f Hz  error %+.2f ct  Vpp %.2f\n", s.lastHz, s.targetHz,
                   s.errCents, r.vpp);
     Serial.printf("     out %.4f V = base %.4f + corr %+.5f V (%+.1f ct)%s  gain %.2f\n", s.outV, s.baseV, s.corrV,
@@ -206,6 +214,7 @@ static void command(String line) {
     bool v = isfinite(arg);
     if (c == "hold") return t.setMode(tuner::Mode::Hold);
     if (c == "free") return t.setMode(tuner::Mode::Free);
+    if (c == "quant") return t.setMode(tuner::Mode::Quantize);
     if (c == "lock") return (void)Serial.println(t.lockNow() ? "locked" : "no signal");
     if (c == "resetcorr") return t.resetCorrection();
     if (c == "target" && v) return t.setTarget(arg);
@@ -214,7 +223,7 @@ static void command(String line) {
     if (c == "maxcorr" && v) return t.setMaxCorr(arg);
   }
   Serial.println("per oscillator (ch 0 = J26->J23, 1 = J28->J22):\n"
-                 "  hold <ch>, free <ch>, lock <ch>, resetcorr <ch>, target <ch> <Hz>, base <ch> <V>,\n"
+                 "  hold <ch>, free <ch>, quant <ch>, lock <ch>, resetcorr <ch>, target <ch> <Hz>, base <ch> <V>,\n"
                  "  gain <ch> <0..1>, maxcorr <ch> <V>\n"
                  "global: status, bipolar 0|1 (SW3), fegain <1|0.27>, flush, days, tft, reboot");
 }

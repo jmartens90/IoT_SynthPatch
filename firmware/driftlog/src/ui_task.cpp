@@ -72,9 +72,8 @@ class FirmwareHost : public UiHost {
     dirty = true;  // saved a few seconds after the last change, so turning a knob
     dirtyMs = millis();  // doesn't write the flash 20 times a second
   }
-  void driftSetHold(int ch, bool hold) override {
-    tuner::tuners[ch].setMode(hold ? tuner::Mode::Hold : tuner::Mode::Free);
-  }
+  void driftSetMode(int ch, int mode) override { tuner::tuners[ch].setMode((tuner::Mode)mode); }
+  void driftSetQuant(int ch, float speed, float amount) override { tuner::tuners[ch].setQuant(speed, amount); }
   void driftLock(int ch) override { tuner::tuners[ch].lockNow(); }
   void driftSnap(int ch) override { tuner::tuners[ch].snapToNote(); }
   void driftSetGain(int ch, float g) override { tuner::tuners[ch].setGain(g); }
@@ -88,6 +87,7 @@ class FirmwareHost : public UiHost {
   }
   void tunerOpen(int input) override { tuner::tuners[input].pause(); }
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
+  void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
   void tunerLeds(int mask) override {
     if (mask == leds_) return;
     leds_ = mask;
@@ -134,11 +134,21 @@ static UiLive collect() {
   l.bend = m.bend;
   l.midiMessages = m.midiMessages;
   l.tickUs = m.tickUs;
+  l.bpm = m.bpm;
+  l.clockExt = m.clockExt;
+  l.clockRunning = m.clockRunning;
+  l.beat = m.beat;
+  l.seqStep = m.seqStep;
+  l.seqNote = m.seqNote;
+  l.seqGate = m.seqGate;
 
   for (int ch = 0; ch < 2; ch++) {
     tuner::State s = tuner::tuners[ch].state();
     UiLive::Drift &d = l.drift[ch];
     d.hold = s.mode == tuner::Mode::Hold;
+    d.mode = (uint8_t)s.mode;
+    d.qSpeed = s.qSpeed;
+    d.qAmount = s.qAmount;
     d.signal = s.signal;
     d.external = s.external;
     d.paused = s.paused;
@@ -223,20 +233,21 @@ static void task(void *) {
     int turn = det - lastDet;
     lastDet = det;
     bool encPress = ps.encButton && !prevEnc;
-    bool backPress = ps.menu1 && !prevBack;
-    bool homeDown = ps.menu2 && !prevHome, homeUp = !ps.menu2 && prevHome;
+    // Top button = SW12 (menu1), bottom button = SW13 (menu2), checked on the V2 panel.
+    bool backPress = ps.menu2 && !prevBack;
+    bool homeDown = ps.menu1 && !prevHome, homeUp = !ps.menu1 && prevHome;
     prevEnc = ps.encButton;
-    prevBack = ps.menu1;
-    prevHome = ps.menu2;
+    prevBack = ps.menu2;
+    prevHome = ps.menu1;
     bool anything = turn || encPress || backPress || homeDown;
 
-    // SW13 (top button): short press = menu (again = close it), hold 1 s = screen off (or on).
-    // SW12 (bottom button) = back. Encoder push = select.
+    // SW12 (top button): short press = menu (again = close it), hold 1 s = screen off (or on).
+    // SW13 (bottom button) = back. Encoder push = select.
     if (homeDown) {
       homeDownMs = now;
       homeHeldDone = false;
     }
-    if (ps.menu2 && !homeHeldDone && now - homeDownMs > 1000) {
+    if (ps.menu1 && !homeHeldDone && now - homeDownMs > 1000) {
       homeHeldDone = true;
       setScreen(!screenOn);
       continue;

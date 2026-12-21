@@ -45,6 +45,8 @@ void Tuner::save() {
   p.putFloat("gain", s_.gain);
   p.putFloat("maxcorr", s_.maxCorrV);
   p.putFloat("corr", s_.corrV);
+  p.putFloat("qspeed", s_.qSpeed);
+  p.putFloat("qamount", s_.qAmount);
   p.end();
   lastSaveMs_ = millis();
 }
@@ -53,7 +55,9 @@ void Tuner::apply() {
   s_.external = external_;
   s_.paused = paused_;
   if (external_) return;  // MIDI owns the DAC now
-  float v = s_.baseV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f);
+  float v = s_.baseV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
+            (s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f);
+  if (paused_ && !isnan(override_)) v = override_;  // the octave trim guide steps the voltage
   voct::setVolts(ch_, v);
   s_.outV = voct::volts(ch_);
 }
@@ -68,6 +72,8 @@ void Tuner::begin() {
   Preferences p;
   p.begin(ns(ch_), true);
   s_.mode = (Mode)p.getUChar("mode", (uint8_t)Mode::Hold);
+  s_.qSpeed = p.getFloat("qspeed", 0.5f);
+  s_.qAmount = p.getFloat("qamount", 1.0f);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
   s_.gain = p.getFloat("gain", DEFAULT_GAIN);
@@ -80,6 +86,7 @@ void Tuner::begin() {
 
 void Tuner::update(const freq::Reading &r) {
   Guard lk;
+  if (s_.mode == Mode::Quantize) return;  // the quantizer (quickUpdate) owns target and error
   s_.signal = r.valid;
   s_.lastHz = r.valid ? r.hz : 0;
   if (!r.valid || s_.targetHz <= 0) {
@@ -133,6 +140,42 @@ State Tuner::state() {
 }
 
 void Tuner::restartCheck() { chkN_ = 0; }
+
+void Tuner::quickUpdate(const freq::Reading &r) {
+  Guard lk;
+  if (s_.mode != Mode::Quantize || paused_) {
+    s_.qCorrV = 0;
+    qNote_ = INT32_MIN;
+    return;
+  }
+  if (!r.valid || r.hz <= 0) return;  // keep the last correction through a short gap
+  // The pitch the oscillator would have WITHOUT our correction, in cents from A4.
+  // (The 50 ms gate that just ended ran with the correction we have now.)
+  float cents = 1200.0f * log2f(r.hz / 440.0f) - s_.qCorrV * 1200.0f;
+  // Nearest semitone, with hysteresis: only switch notes once we're 60 cents away,
+  // so a pitch right between two notes doesn't flip back and forth.
+  if (qNote_ == INT32_MIN || fabsf(cents - qNote_ * 100.0f) > 60.0f) qNote_ = (int)lroundf(cents / 100.0f);
+  float err = cents - qNote_ * 100.0f;          // + = sharp
+  float want = -err * s_.qAmount / 1200.0f;     // volts that would cancel (amount of) it
+  s_.qCorrV += (want - s_.qCorrV) * s_.qSpeed;  // move there, speed = fraction per reading
+  s_.targetHz = 440.0f * powf(2.0f, qNote_ / 12.0f);
+  s_.errCents = 1200.0f * log2f(r.hz / s_.targetHz);
+  s_.signal = true;
+  s_.lastHz = r.hz;
+  apply();
+}
+
+float Tuner::quantCorr() {
+  Guard lk;
+  return s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f;
+}
+
+void Tuner::setQuant(float speed, float amount) {
+  Guard lk;
+  s_.qSpeed = constrain(speed, 0.01f, 1.0f);
+  s_.qAmount = constrain(amount, 0.0f, 1.0f);
+  settingChanged();
+}
 
 void Tuner::setMode(Mode m) {
   Guard lk;
@@ -210,8 +253,15 @@ void Tuner::pause() {
   apply();
 }
 
+void Tuner::setOverride(float volts) {
+  Guard lk;
+  override_ = volts;
+  apply();
+}
+
 void Tuner::resume(float targetHz) {
   Guard lk;
+  override_ = NAN;
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   paused_ = false;
