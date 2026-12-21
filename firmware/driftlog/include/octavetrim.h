@@ -12,6 +12,7 @@
 //           while the rest is straight is the typical "high frequency" droop: that is what the
 //           HF trimmer (CEM3340 and most VCOs have one) is for. Trim scale first, then HF.
 #pragma once
+#include <algorithm>
 #include <cmath>
 
 class OctaveTrim {
@@ -20,8 +21,26 @@ class OctaveTrim {
   void reset(int span) {
     span_ = span < 1 ? 1 : (span > MAX - 1 ? MAX - 1 : span);
     for (double &f : hz_) f = 0;
+    for (double &n : noise_) n = 0;
   }
-  void set(int k, double hz) { if (k >= 0 && k <= span_) hz_[k] = hz; }
+  // A new measurement of octave k. It is averaged with the earlier ones (half/half, in cents),
+  // and noise() remembers how much it moved, so you can see what is measurement noise.
+  void set(int k, double hz) {
+    if (k < 0 || k > span_ || hz <= 0) return;
+    if (hz_[k] > 0) {
+      double move = 1200.0 * std::fabs(std::log2(hz / hz_[k]));
+      noise_[k] = noise_[k] > 0 ? noise_[k] * 0.7 + move * 0.3 : move;
+      hz_[k] = std::sqrt(hz_[k] * hz);  // the average of the two pitches (geometric mean)
+    } else {
+      hz_[k] = hz;
+    }
+  }
+  // Typical change between two sweeps, in cents (the biggest of all octaves).
+  double noise() const {
+    double n = 0;
+    for (int k = 0; k <= span_; k++) n = std::max(n, noise_[k]);
+    return n;
+  }
   int span() const { return span_; }
   bool have(int k) const { return hz_[k] > 0; }
   double hz(int k) const { return hz_[k]; }
@@ -48,5 +67,5 @@ class OctaveTrim {
 
  private:
   int span_ = 3;
-  double hz_[MAX] = {};
+  double hz_[MAX] = {}, noise_[MAX] = {};
 };

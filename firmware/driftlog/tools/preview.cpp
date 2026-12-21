@@ -158,7 +158,7 @@ int main(int argc, char **argv) {
   ui.turn(1);
   ui.press();  // octave trim
   // A made-up oscillator: octaves 4.2 cents too wide, the top one 8 cents flat (HF droop)
-  for (int k = 10; k < 60; k++) {
+  for (int k = 10; k < 400; k++) {
     float v = host.trimV;
     double cents = v * (1200 + 4.2) - (v >= 2.5f ? 8 : 0);
     l.in[0] = {true, (float)(55.0 * std::pow(2.0, cents / 1200)), 2.0f, (uint32_t)k};

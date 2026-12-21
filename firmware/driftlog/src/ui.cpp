@@ -474,6 +474,13 @@ class TrimPage : public MenuPage {
                                    restart();
                                  },
                                  2, 5, 1, Number::Scale::Linear, "", 0));
+    // Slower = more settling time and more readings per octave: steadier numbers.
+    add(std::make_unique<Choice>("Speed", std::vector<std::string>{"fast", "normal", "slow"},
+                                 [this] { return speed_; },
+                                 [this](int v) {
+                                   speed_ = v;
+                                   restart();
+                                 }));
     add(std::make_unique<Choice>("CW turn makes", std::vector<std::string>{"?", "wider", "narrower"},
                                  [this] { return (int)ui_.settings().trimDir[input_]; },
                                  [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)v; }));
@@ -519,7 +526,7 @@ class TrimPage : public MenuPage {
     double s = t_.scale();
     uint16_t sc = std::fabs(s) < 1 ? col::GOOD : std::fabs(s) < 5 ? col::WARN : col::BAD;
     c.text(10, y + 28, fmt("%+.1f", s), sc, Font::Big);
-    c.text(130, y + 32, "ct / octave", col::DIM);
+    c.text(130, y + 32, fmt("ct/oct  noise %.1f", t_.noise()), col::DIM);
     std::string what = std::fabs(s) < 1 ? "octaves OK" : s > 0 ? "octaves too WIDE" : "octaves too NARROW";
     c.text(130, y + 50, what, sc);
     // Which way to turn: known once you told the page what a clockwise turn does.
@@ -540,29 +547,47 @@ class TrimPage : public MenuPage {
   }
 
  private:
-  // The measuring loop, run at every frame: set a voltage, skip the reading that was running
-  // while it changed, take the next one, go to the next octave.
+  // The measuring loop, run at every frame. Per octave:
+  //   1. put its voltage on the jack (one octave up or down from the last one: small steps
+  //      settle faster than a jump over the whole range)
+  //   2. wait `settle` readings: the oscillator core needs time after a pitch change (the
+  //      exponential converter's transistors warm up or cool down a little)
+  //   3. take the median of `avg` readings (0.25 s each) as this octave's pitch
+  // and then the next octave: 0, 1, 2, 3, 2, 1, 0, 1 ...
   void step(const UiLive &l) {
     const UiLive::Input &in = l.in[input_];
     bipolar_ = l.bipolar;
+    static const int SETTLE[3] = {1, 3, 6}, AVG[3] = {2, 4, 8};  // fast / normal / slow
     if (waitSeq_ == 0) {  // just (re)started: put octave 0 on the jack
       setPoint(0, in.seq);
       return;
     }
-    if (in.seq < waitSeq_) return;  // that reading started before the voltage changed
-    if (in.valid) t_.set(pt_, in.hz);
-    setPoint(pt_ >= t_.span() ? 0 : pt_ + 1, in.seq);
+    if (in.seq == lastSeq_) return;  // no new reading yet
+    lastSeq_ = in.seq;
+    if (in.seq < waitSeq_ + SETTLE[speed_]) return;  // still settling
+    if (in.valid && nGot_ < 8) got_[nGot_++] = in.hz;
+    if (in.seq < waitSeq_ + SETTLE[speed_] + AVG[speed_]) return;
+    if (nGot_) {
+      std::sort(got_, got_ + nGot_);
+      t_.set(pt_, got_[nGot_ / 2]);
+    }
+    // ping-pong through the octaves
+    int next = pt_ + (up_ ? 1 : -1);
+    if (next > t_.span()) { up_ = false; next = t_.span() - 1; }
+    if (next < 0) { up_ = true; next = 1; }
+    setPoint(next, in.seq);
   }
   void setPoint(int k, uint32_t seqNow) {
     pt_ = k;
-    float low = l0();
-    ui_.host().trimVolts(input_, low + k);
-    waitSeq_ = seqNow + 2;  // the next reading is mixed, the one after is clean
+    nGot_ = 0;
+    ui_.host().trimVolts(input_, l0() + k);
+    waitSeq_ = seqNow + 1;  // the reading running now is mixed: settling starts after it
   }
   float l0() const { return bipolar_ ? -2.0f : 0.0f; }  // lowest octave's voltage (SW3)
   void restart() {
     t_.reset(span_);
     waitSeq_ = 0;
+    up_ = true;
   }
   void switchInput(int v) {
     if (v == input_) return;
@@ -575,8 +600,10 @@ class TrimPage : public MenuPage {
   Ui &ui_;
   OctaveTrim t_;
   int input_ = 0, span_ = 3, pt_ = 0;
-  uint32_t waitSeq_ = 0;
-  bool bipolar_ = false;
+  uint32_t waitSeq_ = 0, lastSeq_ = 0;
+  bool bipolar_ = false, up_ = true;
+  int speed_ = 1, nGot_ = 0;  // 0 fast, 1 normal, 2 slow
+  float got_[8] = {};
 };
 
 // ---------------------------------------------------------------- drift hold
