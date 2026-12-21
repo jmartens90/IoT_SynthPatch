@@ -507,7 +507,7 @@ function convert(){
  drawRoll(steps,[A].concat(two?[B]:[]));return txt;}
 function drawRoll(steps,voices){const c=$('roll'),g=c.getContext('2d');g.fillStyle='#0b0b0b';g.fillRect(0,0,c.width,c.height);
  const all=voices.flat().filter(x=>x).map(x=>x&127);if(!all.length)return;const lo=Math.min(...all)-1,hi=Math.max(...all)+1,w=c.width/steps,h=c.height/(hi-lo+1);
- const col=['#6cf','#f8c'];voices.forEach((V,k)=>{g.fillStyle=col[k];V.forEach((x,i)=>{if(!x)return;g.fillRect(i*w,(hi-(x&127))*h,Math.max(1,V[i+1]>128?w+0.5:w-1),Math.max(2,h-1));  // a held note is one bar});});
+ const col=['#6cf','#f8c'];voices.forEach((V,k)=>{g.fillStyle=col[k];V.forEach((x,i)=>{if(!x)return;g.fillRect(i*w,(hi-(x&127))*h,Math.max(1,V[i+1]>128?w+0.5:w-1),Math.max(2,h-1));});});
  g.strokeStyle='#333';for(let i=0;i<steps;i+=16){g.beginPath();g.moveTo(i*w,0);g.lineTo(i*w,c.height);g.stroke();}}
 function songFromText(t){const o={};t.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0&&l[0]!='#')o[l.slice(0,i)]=l.slice(i+1)});
  return {steps:+o.steps||0,voices:[o.a,o.b].filter(Boolean).map(s=>s.split(',').map(Number))};}
