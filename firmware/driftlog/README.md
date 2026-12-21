@@ -294,3 +294,14 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
   push = type, hold = done, back = delete). The network from secrets.h is saved the first time.
 - **QR code** page (Menu -> QR code): scan it with a phone to open http://<ip>/patch. With the
   hotspot open, push for a code that joins the hotspot.
+
+## v3.11
+
+- /patch restyled: flat greys like a DAW, colour only for the module type, sliders instead of knobs
+  (click or drag, Shift = fine, wheel, double-click the value to type).
+- Sequencer: a cell grid like a DAW piano roll, with key (C..B) and scale (chromatic, major, minor,
+  dorian, phrygian, lydian, mixolydian, locrian, minor pentatonic) choosing the rows; the tempo slider
+  on top; random notes stay in the chosen key.
+- Patch categories: Bass, Lead, Pad, Rhythmic, Drone, Experimental, Drums, Utilities. Chosen when
+  saving (or on a card later), stored as "meta.category=..." in the patch file; cards are grouped and
+  can be filtered. Presets have one too.

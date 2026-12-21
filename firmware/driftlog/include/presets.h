@@ -138,4 +138,11 @@ constexpr Preset LIST[] = {
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
+// The category of each preset (same order as LIST), for the cards on the Patches tab.
+// Saved patches carry theirs in the file: a line "meta.category=Bass".
+constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
+constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
+                                    "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental"};
+static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
+
 }  // namespace presets

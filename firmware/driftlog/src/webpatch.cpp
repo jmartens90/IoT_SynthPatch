@@ -118,7 +118,21 @@ static void handleSave() {
   String name;
   if (!nameArg(name)) return;
   patch::Settings s = ui_task::settingsForEdit();
+  // The category: from the request, else the one the file already has (an "Overwrite")
+  String cat = patchio::cleanName(srv->arg("cat").c_str()).c_str();
+  if (!cat.length()) {
+    String old;
+    if (storage::read(pathOf(name), old)) {
+      int at = old.indexOf("meta.category=");
+      if (at >= 0) {
+        int nl = old.indexOf('\n', at);
+        cat = old.substring(at + 14, nl < 0 ? old.length() : nl);
+        cat.trim();
+      }
+    }
+  }
   String text = "# SynthPatch patch - one setting per line, name=value. Missing lines = default.\n";
+  if (cat.length()) text += "meta.category=" + cat + "\n";  // only for the Patches tab, not a setting
   text += patchio::toText(s).c_str();
   if (songName.length()) text += "seq.song=" + songName + "\n";  // the song this patch plays
   if (!storage::write(pathOf(name), text)) {
@@ -171,7 +185,7 @@ static void presetList() {
     const auto &p = presets::LIST[i];
     j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"about\":\"" + esc(p.about) +
          "\",\"wiring\":\"" + esc(p.wiring) +
-         "\",\"text\":\"" + esc(p.text) + "\"}";
+         "\",\"text\":\"" + esc(p.text) + "\",\"cat\":\"" + esc(presets::CATEGORY[i]) + "\"}";
   }
   srv->send(200, "application/json", j + "]");
 }
