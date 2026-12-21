@@ -515,9 +515,9 @@ class CalPage : public MenuPage {
     std::vector<std::string> notes;
     for (int n = 24; n <= 60; n++) notes.push_back(noteName(n));
     add(std::make_unique<Choice>("Low note", notes, [this] { return ref_ - 24; }, [this](int v) { ref_ = 24 + v; }));
-    add(std::make_unique<Choice>("SCALE CW makes", std::vector<std::string>{"?", "wider", "narrower"},
-                                 [this] { return (int)ui_.settings().trimDir[input_]; },
-                                 [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)v; }));
+    add(std::make_unique<Choice>("SCALE CW makes", std::vector<std::string>{"wider", "narrower"},
+                                 [this] { return ui_.settings().trimDir[input_] == 2 ? 1 : 0; },
+                                 [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)(v + 1); }));
     add(std::make_unique<Choice>("Mute CV outs", std::vector<std::string>{"No", "Yes"}, [this] { return (int)mute_; },
                                  [this](int v) {
                                    mute_ = v;
@@ -568,11 +568,22 @@ class CalPage : public MenuPage {
       c.text(8, y + 40, noteName(n), col::TEXT, Font::Big);
       c.text(110, y + 48, fmt("%+.1f ct from ", off) + noteName(ref_), cc);
       // Far below anything musical: the jack is probably at -5 V (SW3 and the menu disagree)
+      // Near enough (within 50 ct) and steady for 1 s: start by itself. The sweep measures
+      // octave WIDTHS, so the exact tuning doesn't matter; it only keeps the voltages sensible.
+      if (in.seq != lastSeq_) {
+        lastSeq_ = in.seq;
+        near_ = std::fabs(off) < 50 ? near_ + 1 : 0;
+        if (near_ >= 4) {
+          startMeasuring();
+          return 121;
+        }
+      }
       if (in.hz < 20) c.text(8, y + 80, "very low: check SW3 vs Pitch hold > SW3 range", col::BAD);
       else if (std::fabs(off) >= 600) c.text(8, y + 80, std::fabs(off) > 3000 ? "octaves off: check SW3 setting"
                                                                              : "turn the VCO's tune / octave", col::WARN);
     }
-    c.text(8, y + 98, "2. then: Start measuring", col::DIM);
+    c.text(8, y + 98, retune_.empty() ? std::string("starts by itself within 50 ct") : retune_,
+           retune_.empty() ? col::DIM : col::WARN);
     c.hline(0, y + 118, Canvas::W, col::LINE);
     return 121;
   }
@@ -622,8 +633,7 @@ class CalPage : public MenuPage {
     using V = VcoCal::Verdict;
     uint8_t dir = ui_.settings().trimDir[input_];
     auto turn = [dir](bool needWider) -> std::string {
-      if (!dir) return "";
-      bool cw = (dir == 1) == needWider;  // CW widens and we need wider, or CW narrows and we need narrower
+      bool cw = (dir != 2) == needWider;  // CW widens and we need wider, or CW narrows and we need narrower
       return cw ? " CW" : " CCW";
     };
     switch (v) {
@@ -666,6 +676,18 @@ class CalPage : public MenuPage {
       return;
     }
     cal_.analyse();
+    {
+      double lowOff = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (ref_ - 69) / 12.0)));
+      if (cal_.badPoint() >= 0) {
+        backToTuning("last sweep failed (octave " + std::to_string(cal_.badPoint()) + " " +
+                     cal_.pointProblem(cal_.badPoint()) + "): retune");
+        return;
+      }
+      if (std::fabs(lowOff) > 100) {  // the scale trimmer moved the low note far away
+        backToTuning(fmt("low note %+.0f ct off: retune to ", lowOff) + noteName(ref_));
+        return;
+      }
+    }
     if (single_) {
       running_ = false;
       setPoint(0, in.seq, 0);  // park at the low note
@@ -724,6 +746,8 @@ class CalPage : public MenuPage {
   void restart() {  // back to step 1 (tuning)
     cal_.reset(span_);
     waitSeq_ = 0;
+    near_ = 0;
+    retune_.clear();
     tuning_ = true;
     running_ = false;
     nHist_ = 0;
@@ -734,6 +758,11 @@ class CalPage : public MenuPage {
     waitSeq_ = 0;
     tuning_ = false;
     running_ = true;
+    retune_.clear();
+  }
+  void backToTuning(const std::string &why) {
+    restart();
+    retune_ = why;
   }
   void switchInput(int v) {
     if (v == input_) return;
@@ -748,6 +777,8 @@ class CalPage : public MenuPage {
   VcoCal cal_;
   int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 1, ref_ = 36, pt_ = 0, got_ = 0;
   bool mute_ = true, running_ = false, bipolar_ = false, tuning_ = true;
+  int near_ = 0;          // tuning step: readings in a row within 50 ct
+  std::string retune_;    // why we went back to tuning
   uint32_t waitSeq_ = 0, lastSeq_ = 0;
   // octave switch
   double hist_[4] = {}, stable_ = 0, jump_ = 0;

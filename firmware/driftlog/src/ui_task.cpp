@@ -41,6 +41,8 @@ static void load() {
     if (p.getBytesLength("cfg") == sizeof(s)) {
       p.getBytes("cfg", &s, sizeof(s));
       if (s.version == patch::Settings::VERSION) cfg = s;  // else: an old layout, keep defaults
+      for (auto &d : cfg.trimDir)
+        if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
     }
     p.end();
   }

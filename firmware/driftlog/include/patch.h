@@ -119,8 +119,8 @@ struct Settings {
   WifiMode wifi;
   ClockCfg clock;
   SeqCfg seq;
-  uint8_t trimDir[2];  // octave trim guide, per oscillator: what a clockwise turn of the
-                       // scale trimmer does. 0 = not known yet, 1 = wider, 2 = narrower
+  uint8_t trimDir[2];  // VCO calibration, per oscillator: what a clockwise turn of the
+                       // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
 
   Settings() { defaults(); }
   void defaults() {
@@ -135,7 +135,7 @@ struct Settings {
     wifi = WifiMode::On;
     clock = ClockCfg{ClockSrc::Midi, {0, 0, 0}, 120.0f};
     // A little bass line to start from: C2 C3 G2 A#2 C2 - D#2 F2 (the 0 is a rest)
-    trimDir[0] = trimDir[1] = 0;
+    trimDir[0] = trimDir[1] = 1;  // Erica Synths: clockwise = wider octaves
     seq = SeqCfg{8, DIV_EIGHTH, 50, 0, {36, 48, 43, 46, 36, 0, 39, 41, 36, 48, 43, 46, 36, 0, 39, 41}};
   }
 };
