@@ -34,6 +34,8 @@ struct UiLive {
   uint8_t voices = 2, modWheel = 0;
   float bend = 0;
   uint32_t midiMessages = 0;
+  uint32_t midiBytes = 0, midiAgeMs = UINT32_MAX;  // MIDI input check
+  uint8_t midiLastCh = 0;
   float voctV[2] = {};
   float bpm = 120;          // master clock
   bool clockExt = false, clockRunning = true, beat = false;

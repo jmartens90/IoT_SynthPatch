@@ -136,6 +136,9 @@ static UiLive collect() {
   l.modWheel = m.modWheel;
   l.bend = m.bend;
   l.midiMessages = m.midiMessages;
+  l.midiBytes = m.midiBytes;
+  l.midiAgeMs = m.midiAgeMs;
+  l.midiLastCh = m.midiLastCh;
   l.tickUs = m.tickUs;
   l.bpm = m.bpm;
   l.clockExt = m.clockExt;

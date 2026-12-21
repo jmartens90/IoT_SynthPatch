@@ -29,7 +29,10 @@ struct Live {
   uint8_t modWheel;           // 0..127
   float bend;                 // -1..+1
   float voctV[2];             // V/oct volts while MIDI plays them
-  uint32_t midiMessages;      // counts up with every MIDI message (activity)
+  uint32_t midiMessages;      // counts up with every MIDI message on our channel (activity)
+  uint32_t midiBytes;         // every byte on the MIDI input, any channel (is anything coming in?)
+  uint8_t midiLastCh;         // channel (1..16) of the last note/CC/bend message, 0 = none yet
+  uint32_t midiAgeMs;         // ms since the last MIDI byte (UINT32_MAX = never)
   uint32_t tickUs;            // how long one engine tick took (max of the last second)
   panel::State panel;         // latest debounced buttons, for the UI
   float bpm;                  // master clock tempo now

@@ -7,6 +7,7 @@
 
 #include "datalog.h"
 #include "freq.h"
+#include "modengine.h"
 #include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
@@ -277,6 +278,12 @@ static void handleStatus() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   ui_task::Info si = ui_task::info();
   j += ",\"fw\":\"" + String(FW_VERSION) + "\"";
+  {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
+    modengine::Live ml = modengine::live();
+    j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
+         ",\"last_ch\":" + String(ml.midiLastCh) +
+         ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
+  }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +
        ",\"frames\":" + String(si.frames) + ",\"strips\":" + String(si.strips) +

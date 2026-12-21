@@ -189,6 +189,8 @@ static void task(void *) {
   uint8_t modWheel = 0;
   float bend = 0;
   uint32_t midiCount = 0, worstUs = 0, worstReset = millis();
+  uint32_t midiBytes = 0, midiLastMs = 0;  // input check: any byte at all, and when
+  uint8_t midiLastCh = 0;
   float lastVoct[2] = {NAN, NAN};
 
   TickType_t wake = xTaskGetTickCount();
@@ -218,13 +220,17 @@ static void task(void *) {
     // 3. MIDI
     while (Serial1.available()) {
       uint8_t st, d1, d2, rt;
-      bool msg = parser.feed(Serial1.read(), st, d1, d2, rt);
+      uint8_t b = Serial1.read();
+      midiBytes++;
+      midiLastMs = millis();
+      bool msg = parser.feed(b, st, d1, d2, rt);
       if (rt == 0xF8) clk.midiTick(millis());
       else if (rt == 0xFA) clk.midiStart();
       else if (rt == 0xFB) clk.midiContinue();
       else if (rt == 0xFC) clk.midiStop();
       if (!msg) continue;
       uint8_t ch = (st & 0x0F) + 1, type = st & 0xF0;
+      midiLastCh = ch;  // remembered before the channel filter: shows a wrong channel setting
       if (cfg.midi.channel && ch != cfg.midi.channel) continue;  // not our channel
       midiCount++;
       if (type == 0x90 && d2 > 0) voices.noteOn(d1, d2);
@@ -340,6 +346,9 @@ static void task(void *) {
     l.modWheel = modWheel;
     l.bend = bend;
     l.midiMessages = midiCount;
+    l.midiBytes = midiBytes;
+    l.midiLastCh = midiLastCh;
+    l.midiAgeMs = midiBytes ? millis() - midiLastMs : UINT32_MAX;
     l.panel = ps;
     l.bpm = clk.bpm();
     l.clockExt = clk.external();

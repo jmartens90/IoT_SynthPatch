@@ -387,7 +387,20 @@ class MidiPage : public MenuPage {
       dot(c, x + 70, y + 10, active ? (l.voiceGate[v] ? 1 : 0) : -1, col::MIDI);
     }
     c.text(Canvas::W - 6, y + 2, "mod " + std::to_string(l.modWheel), col::DIM, Font::Small, Align::Right);
-    c.text(6, y + 20, "0 V = " + noteName(*zero_) + "   msgs " + std::to_string(l.midiMessages % 100000), col::DIM);
+    // MIDI input check: does anything arrive at all, and on which channel?
+    std::string in;
+    uint16_t inCol = col::DIM;
+    if (!l.midiBytes) {
+      in = "IN: nothing yet";
+      inCol = col::WARN;
+    } else if (l.midiAgeMs < 1000) {
+      in = l.midiLastCh ? "IN: ch " + std::to_string(l.midiLastCh) + " now" : "IN: clock now";
+      inCol = col::GOOD;
+    } else {
+      in = "IN: " + std::to_string(l.midiAgeMs / 1000) + " s ago";
+    }
+    c.text(6, y + 20, "0 V = " + noteName(*zero_), col::DIM);
+    c.text(Canvas::W - 6, y + 20, in, inCol, Font::Small, Align::Right);
     c.hline(0, y + 39, Canvas::W, col::LINE);
     return 42;
   }
