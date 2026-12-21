@@ -7,11 +7,17 @@
 #include "Lfo.h"
 #include "pins.h"
 #include "sequencer.h"
+#include "song.h"
 #include "tempoclock.h"
 #include "tuner.h"
 #include "voct.h"
 
 namespace modengine {
+
+// The loaded song (sequencer source "Song"), filled by the web/patch code, read by the engine.
+static SongBank songBank;
+SongBank &songs() { return songBank; }
+
 
 using patch::OutMode;
 
@@ -194,9 +200,19 @@ static void task(void *) {
   float lastVoct[2] = {NAN, NAN};
 
   TickType_t wake = xTaskGetTickCount();
+  uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
   for (;;) {
-    vTaskDelayUntil(&wake, 1);  // exactly every 1 ms (FreeRTOS tick = 1 kHz on the ESP32)
+    vTaskDelayUntil(&wake, 1);  // every 1 ms (FreeRTOS tick = 1 kHz on the ESP32)
     uint32_t t0 = micros();
+    // Real time since the last tick. Normally 1 ms, but while the flash is being written
+    // (settings saved, log written) the ESP32 pauses code running from flash on BOTH cores
+    // for a few ms. With the real time the clock, sequencer and LFOs catch up afterwards
+    // instead of falling behind (they used to assume 1 ms, so every pause made them late).
+    uint32_t gapUs = t0 - prevUs;
+    prevUs = t0;
+    if (gapUs > gapWorstUs) gapWorstUs = gapUs;
+    if (gapUs > 3000) lateTicks++;
+    float dt = gapUs > 50000 ? 0.05f : gapUs / 1e6f;  // never jump more than 50 ms at once
 
     // 1. new settings from the menu?
     if (pendingVersion != seenVersion) {
@@ -241,8 +257,8 @@ static void task(void *) {
     }
 
     // 3b. clock and sequencer
-    clk.tick(0.001f, millis(), cfg.clock.source == patch::ClockSrc::Midi);
-    seq.tick(clk, cfg.seq);
+    clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi);
+    seq.tick(clk, cfg.seq, songBank.current());
 
     // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
     const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
@@ -266,9 +282,12 @@ static void task(void *) {
       srcRetrig[patch::TRIG_MIDI1 + k] = tc[k] != lastTrigCount[k];
       lastTrigCount[k] = tc[k];
     }
-    srcTrig[patch::TRIG_SEQ] = seq.gate();
-    srcRetrig[patch::TRIG_SEQ] = seq.retrig();
+    srcTrig[patch::TRIG_SEQ] = seq.gate(0);
+    srcRetrig[patch::TRIG_SEQ] = seq.retrig(0);
     srcVel[patch::TRIG_SEQ] = 1.0f;
+    srcTrig[patch::TRIG_SEQ2] = seq.gate(1);
+    srcRetrig[patch::TRIG_SEQ2] = seq.retrig(1);
+    srcVel[patch::TRIG_SEQ2] = 1.0f;
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
 
@@ -287,7 +306,7 @@ static void task(void *) {
         uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
         trig = clk.pulse(patch::DIV_TICKS[d]);
       }
-      float v = outputs[i].tick(0.001f, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seq.note(),
+      float v = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seq.note(),
                                 cfg.midi.zeroNote);
       if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
@@ -301,7 +320,7 @@ static void task(void *) {
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
       float volts;
       if (f == patch::VoctFunc::Seq) {
-        volts = (seq.note() - (int)cfg.midi.zeroNote) / 12.0f;
+        volts = (seq.note(o) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
       } else {
         const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
         volts = (vc.note - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
@@ -334,10 +353,13 @@ static void task(void *) {
     if (millis() - worstReset > 1000) {
       worstReset = millis();
       l.tickUs = worstUs;
-      worstUs = 0;
+      l.gapUs = gapWorstUs;  // longest time between two ticks in the last second
+      worstUs = gapWorstUs = 0;
     } else {
       l.tickUs = liveData.tickUs;
+      l.gapUs = liveData.gapUs;
     }
+    l.lateTicks = lateTicks;
     l.gates = ps.gates;
     l.mutes = muted;
     l.voice[0] = v1;

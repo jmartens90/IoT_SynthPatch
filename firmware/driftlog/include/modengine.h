@@ -11,6 +11,7 @@
 // it and picks it up at its next tick, so the UI never touches the engine's objects directly
 // (that would be a data race between two tasks).
 #pragma once
+#include "song.h"
 #include <Arduino.h>
 
 #include "panel.h"
@@ -34,6 +35,8 @@ struct Live {
   uint8_t midiLastCh;         // channel (1..16) of the last note/CC/bend message, 0 = none yet
   uint32_t midiAgeMs;         // ms since the last MIDI byte (UINT32_MAX = never)
   uint32_t tickUs;            // how long one engine tick took (max of the last second)
+  uint32_t gapUs;             // longest gap between two ticks in the last second (1000 = on time)
+  uint32_t lateTicks;         // ticks that came more than 3 ms late since boot (flash writes ...)
   panel::State panel;         // latest debounced buttons, for the UI
   float bpm;                  // master clock tempo now
   bool clockExt;              // following MIDI clock
@@ -47,6 +50,7 @@ struct Live {
 void begin(const patch::Settings &s);  // starts the 1 kHz task
 void apply(const patch::Settings &s);  // new settings (thread-safe)
 Live live();
+SongBank &songs();  // the song the sequencer plays in "Song" mode (double-buffered)
 void toggleMute(int out);
 void setMutes(uint8_t mask);  // at boot: the saved mutes
 // The tuner screen uses the 8 mute LEDs as a meter: -1 = normal (mute LEDs), else a bit mask.

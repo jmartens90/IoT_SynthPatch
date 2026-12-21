@@ -26,6 +26,7 @@
 #include <time.h>
 
 #include "datalog.h"
+#include "storage.h"
 #include "freq.h"
 #include "modengine.h"
 #include "pins.h"
@@ -37,7 +38,7 @@
 #include "web.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.5.1";
+const char *FW_VERSION = "driftlog-3.6";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -244,6 +245,7 @@ void setup() {
   // Screen before the SD card (they share a bus): the display starts on a clean bus, like in maintest.
   const patch::Settings &cfg = ui_task::begin();
   datalog::begin();
+  storage::begin();  // patches + songs: SD card if there is one
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
 

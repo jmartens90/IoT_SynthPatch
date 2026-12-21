@@ -50,7 +50,7 @@ int main() {
   int last = -1;
   for (int i = 0; i < 1000; i++) {  // 1 s = 48 ticks = 4 eighths
     s.tick(0.001f, i + 1, false);
-    q.tick(s, c);
+    q.tick(s, c, nullptr);
     if (q.retrig()) retrigs++;
     if (q.step() != last && n < 64) steps[n++] = last = q.step();
   }

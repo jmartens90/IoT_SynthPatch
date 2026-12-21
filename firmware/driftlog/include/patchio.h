@@ -72,6 +72,7 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_MAX});
   f("seq.div", Field{Field::U8, &s.seq.div, 0, DIV_COUNT - 1, DIV_NAMES});
   f("seq.gate", Field{Field::U8, &s.seq.gateLen, 5, 100});
+  f("seq.source", Field{Field::U8, &s.seq.source, 0, 1, SEQ_SOURCE_NAMES});
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
 }
 

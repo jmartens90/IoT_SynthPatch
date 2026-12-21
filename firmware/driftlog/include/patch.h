@@ -45,10 +45,11 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // Where the trigger (gate) of an output comes from.
 // 0..7 = gate jack GATE 1..8 (J2..J9), then the MIDI voices.
 // "Clock" = the master clock at the output's own note length, "Sequencer" = every sequencer step.
-constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_COUNT = 13;
+constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
+                  TRIG_COUNT = 14;
 constexpr const char *TRIG_NAMES[] = {"Gate 1", "Gate 2",       "Gate 3",       "Gate 4",   "Gate 5",
                                       "Gate 6", "Gate 7",       "Gate 8",       "MIDI voice 1", "MIDI voice 2",
-                                      "MIDI any", "Clock",      "Sequencer"};
+                                      "MIDI any", "Clock",      "Sequencer", "Seq voice 2"};
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
 
@@ -74,6 +75,7 @@ constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI v
 // The master clock
 enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
 constexpr const char *CLOCK_SRC_NAMES[] = {"Internal", "MIDI, else int."};
+constexpr const char *SEQ_SOURCE_NAMES[] = {"16 steps", "Song"};
 struct ClockCfg {
   ClockSrc source;
   uint8_t pad[3];
@@ -86,7 +88,7 @@ struct SeqCfg {
   uint8_t steps;    // 1..16
   uint8_t div;      // step length (DIV_TICKS index)
   uint8_t gateLen;  // % of the step the gate is high
-  uint8_t pad;
+  uint8_t source;   // 0 = the 16 steps below, 1 = the loaded song (song.h, e.g. from a MIDI file)
   uint8_t note[SEQ_MAX];  // MIDI note per step, 0 = rest
 };
 

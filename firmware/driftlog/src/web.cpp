@@ -285,6 +285,9 @@ static void handleStatus() {
     j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
          ",\"last_ch\":" + String(ml.midiLastCh) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
+    // Engine timing: is anything holding up the 1 kHz engine (sequencer "hangs")?
+    j += ",\"engine\":{\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
+         ",\"late\":" + String(ml.lateTicks) + "}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +

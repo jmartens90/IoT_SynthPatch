@@ -208,3 +208,25 @@ functions, MIDI, clock and sequencer (not screen, WiFi or the VCO calibration). 
 text (`/patches/<name>.txt` on the flash, `name=value` per line, see `include/patchio.h`), so old
 patches still load after an update that adds settings. REST API: see the top of `src/webpatch.cpp`.
 Envelope times are in ms (screen and web), sustain is a %.
+
+## Songs: long sequences from MIDI files (v3.6)
+
+Web page `/patch` → **Song** tab. Pick a `.mid` file; the browser reads it (nothing is sent until
+you press the button) and shows a piano roll of the result:
+
+- **Track / channel**: which part of the file. "all tracks" merges them.
+- **Polyphony**: chords can't all play on one V/oct. *mono: highest / lowest / last played* keeps one
+  note, *2 voices* puts the highest (or lowest) on V/oct A and the next one on V/oct B.
+- **Grid** 1/32 ... 1/8 (triplets too), **start bar**, **length** (up to 2048 steps: 256 beats = 64 bars
+  at 1/32, 128 bars at 1/16), **transpose**.
+- Held notes become ties (the gate stays high, no retrigger), repeated notes retrigger.
+
+"Send to module and play" stores the song on the SD card (`/songs/<name>.txt`, text, see `include/song.h`)
+and loads it into RAM; set the V/oct jack(s) to *Sequencer* and the sequencer to *Song*
+(menu → Sequencer → Plays, or the tab). Gate "Sequencer" = voice 1, "Seq voice 2" = voice 2.
+Without an SD card songs and patches go to the flash. A saved patch remembers its song.
+Patches are on the SD card too since v3.6 (older ones on the flash are copied over at boot).
+
+Engine timing: `/api/status` → `engine` shows the longest gap between two 1 ms engine ticks
+(`gap_us`) and how many came >3 ms late. Since 3.6 the clock, sequencer and LFOs use the real time,
+so a pause (the ESP32 halts both cores for a moment while writing the flash) no longer makes them late.

@@ -462,6 +462,8 @@ class SeqPage : public MenuPage {
     }
     SeqCfg *q = &ui.settings().seq;
     seq_ = q;
+    add(std::make_unique<Choice>("Plays", names(SEQ_SOURCE_NAMES), [q] { return (int)q->source; },
+                                 [q](int v) { q->source = (uint8_t)v; }));  // Song = imported on the web page
     add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
                                  SEQ_MAX, 1, Number::Scale::Linear, "", 0));
     add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
