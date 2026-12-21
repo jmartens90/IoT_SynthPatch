@@ -95,6 +95,13 @@ int main(int argc, char **argv) {
   auto frame = [&](int k) {
     for (int i = 0; i < 8; i++) l.cv[i] = patch::outCentre(i) + 3.0f * std::sin(k * 0.1f + i);
     l.cv[7] = 0;
+    for (int i = 0; i < 8; i++) {
+      l.phase[i] = 0.3f;
+      l.hz[i] = s.out[i].rate;
+      l.stage[i] = 2;
+    }
+    l.cv[0] = patch::outCentre(0) + s.out[0].offset + s.out[0].depth * std::sin(6.2831853f * 0.3f);
+    l.cv[1] = 4.0f;
   };
   // Home: one output at a time. Draw a few hundred frames so the scope is full.
   auto run = [&](int frames) {

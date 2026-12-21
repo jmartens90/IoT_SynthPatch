@@ -244,3 +244,14 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
   backward, ping-pong, random), MIDI key transposes (C4 = as written). The stored notes don't change.
 - **Presets** (web → Patches): Acid Run, Two-Voice Song, Ping-Pong Arp, Slow Drone, MIDI Duo,
   Clock Hub, each with a suggested wiring (include/presets.h).
+
+## v3.8
+
+- **Default voice** (a fresh start, or Patches -> "New (default voice)"): CV1 = envelope of V/oct A,
+  CV2 = envelope of V/oct B (gate "V/oct A/B" = whatever plays that jack: sequencer voice, MIDI voice,
+  or GATE 1/2 on Drift hold), CV3 = 1 Hz sine LFO, CV4 = 0.25 Hz triangle LFO. Envelopes peak at 5 V.
+- **Home CV view**: a still picture of the output (one LFO cycle / the ADSR shape) with a dot where
+  it is now, plus the rate in Hz (LFO) or what triggers it (envelope).
+- **V/oct on the home screen**: short push = its settings, hold 0.6 s = recenter.
+- 12 presets (6 new: Wobble Bass, Random Pentatonic, Octave Bounce, Pad Swell, Drum Triggers, Tape Wow).
+  A loaded patch file or preset starts from all outputs off.

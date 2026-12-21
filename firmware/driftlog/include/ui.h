@@ -28,6 +28,9 @@
 // Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
 struct UiLive {
   float cv[patch::NUM_OUT] = {};
+  float phase[patch::NUM_OUT] = {};  // LFO phase 0..1
+  uint8_t stage[patch::NUM_OUT] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
+  float hz[patch::NUM_OUT] = {};       // LFO rate now
   uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
   bool voiceGate[2] = {};
   uint8_t voiceNote[2] = {60, 60}, voiceVel[2] = {};
@@ -196,6 +199,7 @@ class Page {
   virtual void draw(Canvas &c, const UiLive &l, Ui &ui) = 0;
   virtual void turn(int /*d*/, Ui & /*ui*/) {}
   virtual void press(Ui & /*ui*/) {}
+  virtual bool longPress(Ui & /*ui*/) { return false; }  // encoder held 0.6 s; true = used
   virtual bool back(Ui & /*ui*/) { return false; }  // true = handled here (don't leave the page)
   virtual void enter(Ui & /*ui*/) {}                // the page was opened
   virtual void leave(Ui & /*ui*/) {}                // the page was closed
@@ -238,7 +242,8 @@ class Ui {
 
   // Inputs (already debounced, from the encoder and buttons)
   void turn(int detents);
-  void press();  // encoder push
+  void press();  // encoder push (on release)
+  bool longPress();  // encoder held 0.6 s: true = the page used it
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again

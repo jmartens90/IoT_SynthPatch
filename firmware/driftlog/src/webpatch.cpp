@@ -9,7 +9,7 @@
 //   POST /api/patches/load?name=       load a stored patch (missing settings = defaults)
 //   GET  /api/presets  POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
 //   GET  /api/presets, POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
-//   POST /api/patches/new              defaults (everything off), not stored until you save
+//   POST /api/patches/new              the default voice, not stored until you save
 //   POST /api/patches/delete?name=
 //   GET  /api/patches/file?name=       the patch file (text, "name=value" per line) - download
 //   POST /api/patches/upload?name=     body = a patch file - store it (e.g. from your PC)
@@ -141,6 +141,8 @@ static void applyPatchText(const String &text) {
   s.clock = d.clock;
   s.seq = d.seq;
   s.play = d.play;
+  // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
+  for (auto &o : s.out) o.mode = patch::OutMode::Off;
   patchio::fromText(s, text.c_str());
   ui_task::requestPatch(s);
   int at = text.indexOf("seq.song=");  // the patch's song, if it has one
@@ -440,7 +442,7 @@ canvas{width:100%;background:#0b0b0b;border:1px solid #2a2a2a;border-radius:4px}
  <table id="plist"></table>
  <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px">
   <button onclick="save($('newName').value)">Save current as</button>
-  <button onclick="newPatch()">New (all off)</button></div>
+  <button onclick="newPatch()">New (default voice)</button></div>
  <h2>Presets</h2>
  <p class="hint">Ready-made patches, with a suggestion how to patch them. Load one, try it, then "Save current as" to keep your version.</p>
  <div id="presets"></div>
@@ -515,7 +517,7 @@ async function preset(i){await post('/api/presets/load?i='+i);await reload();}
 async function load(n){await post('/api/patches/load?name='+encodeURIComponent(n));await reload();}
 async function save(n){if(!n.trim())return alert('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n));await reload();}
 async function del(n){if(confirm('Delete patch '+n+'?')){await post('/api/patches/delete?name='+encodeURIComponent(n));await reload();}}
-async function newPatch(){if(confirm('Switch all outputs off and start a new patch? Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
+async function newPatch(){if(confirm('Start a new patch from the default voice (CV1/CV2 = envelopes of V/oct A/B, CV3/CV4 = LFOs)? Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
 async function dlAll(){const l=await list();for(const p of l.list){const a=document.createElement('a');a.href='/api/patches/file?name='+encodeURIComponent(p.name);a.download=p.name+'.txt';a.click();await new Promise(r=>setTimeout(r,400));}}
 $('up').onchange=async e=>{for(const f of e.target.files){const n=f.name.replace(/\.txt$/,'');const r=await fetch('/api/patches/upload?name='+encodeURIComponent(n),{method:'POST',headers:{'Content-Type':'text/plain'},body:await f.text()});if(!r.ok)alert(f.name+': '+await r.text());}e.target.value='';list();};
 // ---- song: MIDI file import (all done here in the browser, the module only gets the steps)

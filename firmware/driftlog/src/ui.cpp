@@ -208,18 +208,20 @@ class HomePage : public Page {
       ui.push(ui.outputPage(sel_));
       return;
     }
-    // V/oct: push = recenter. Measure the note that sounds now once and shift this jack so it
-    // sits exactly on the nearest semitone (also under MIDI / the sequencer). Its settings
-    // are in the menu (top button): Sequencer, MIDI or Pitch hold.
-    int o = sel_ - NUM_OUT;
-    msg_ = ui.host().voctRecenter(o) ? "recentered" : "no signal: can't measure";
+    // V/oct: short push = its settings (what it plays decides which page)
+    VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
+    ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage() : ui.midiPage());
+  }
+  // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
+  // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
+  bool longPress(Ui &ui) override {
+    if (sel_ < NUM_OUT) return false;
+    msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
     msgFrames_ = 50;  // ~2 s
+    return true;
   }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
-    // Every frame, remember all 8 outputs, so the scope is already full when you scroll to one.
-    for (int i = 0; i < NUM_OUT; i++) hist_[i][head_] = l.cv[i];
-    head_ = (head_ + 1) % N;
 
     c.clear(col::BG);
     // Position dots along the top: which of the 10 you are looking at.
@@ -232,7 +234,7 @@ class HomePage : public Page {
       drawVoct(c, l, ui.settings(), o);
       // The recenter offset, and how to set it
       float off = l.drift[o].offsetV * 1200.0f;
-      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("push = recenter"),
+      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
              col::DIM, Font::Small);
     }
     if (msgFrames_ > 0) {
@@ -242,39 +244,102 @@ class HomePage : public Page {
   }
 
  private:
+  // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape) with
+  // a dot that runs along it where the output is now, and the one number you want to see.
   void drawCv(Canvas &c, const UiLive &l, const OutCfg &o) {
     const int i = sel_;
     bool muted = l.mutes & (1 << i);
-    c.text(10, 30, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
-    c.text(Canvas::W - 10, 40, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
-           muted ? col::BAD : modeColour(o.mode), Font::Small, Align::Right);
+    c.text(10, 22, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
+    uint16_t mc = muted ? col::LINE : modeColour(o.mode);
+    c.text(Canvas::W - 10, 30, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
+           muted ? col::BAD : mc, Font::Small, Align::Right);
+    const int x0 = 12, y0 = 66, w = Canvas::W - 24, h = 92;  // the picture
+    c.rect(x0 - 2, y0 - 2, w + 4, h + 4, col::LINE);
+    bool trig = (l.trig >> i) & 1;
+    const float v = l.cv[i];
 
-    // Scope: the last N frames (about 10 s)
-    const int x0 = 10, y0 = 80, w = Canvas::W - 20, h = 110;
-    float lo = outMin(i), hi = outMax(i);
-    int zero = y0 + h - 1 - (int)((0 - lo) / (hi - lo) * (h - 1));
-    c.hline(x0, zero, w, col::LINE);
-    int prevY = -1;
-    uint16_t lc = muted ? col::LINE : modeColour(o.mode);
-    for (int k = 0; k < N; k++) {
-      float v = hist_[i][(head_ + k) % N];
-      int py = y0 + h - 1 - (int)((v - lo) / (hi - lo) * (h - 1));
-      int px = x0 + k * w / N;
-      if (prevY >= 0) c.line(px - w / N, prevY, px, py, lc);
-      prevY = py;
-    }
-
-    // Bottom line: the gate that triggers it (if the mode uses one) and the voltage now.
-    if (o.mode == OutMode::Clock) {
-      dot(c, 16, 214, l.cv[i] > 0.1f ? 1 : 0);
-      c.text(28, 205, DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT], col::DIM);
-    } else if (usesTrigger(o.mode)) {
-      dot(c, 16, 214, (l.trig >> i) & 1);
-      std::string t = TRIG_NAMES[o.trigger];
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) {
+      // One cycle of the wave, scaled to the jack's range, and the dot at the phase now
+      float lo = outMin(i), hi = outMax(i), mid = outCentre(i);
+      auto yOf = [&](float volts) { return y0 + h - 1 - (int)((volts - lo) / (hi - lo) * (h - 1)); };
+      c.hline(x0, yOf(mid), w, col::LINE);
+      int py = -1;
+      for (int x = 0; x < w; x++) {
+        float ph = (float)x / (w - 1), s = 0;
+        switch (o.shape) {
+          case 0: s = std::sin(6.2831853f * ph); break;
+          case 1: s = ph < 0.5f ? 4 * ph - 1 : 3 - 4 * ph; break;
+          case 2: s = 2 * ph - 1; break;
+          default: s = ph < 0.5f ? 1 : -1; break;
+        }
+        int y = yOf(std::min(hi, std::max(lo, mid + o.offset + o.depth * s)));
+        if (py >= 0) c.line(x0 + x - 1, py, x0 + x, y, mc);
+        py = y;
+      }
+      bool running = o.mode == OutMode::Lfo || trig;
+      int dx = x0 + (int)(l.phase[i] * (w - 1));
+      c.fillCircle(dx, yOf(v), running ? 5 : 3, running ? col::ACCENT : col::DIM);
+      // The number: its rate
+      float hz = l.hz[i];
+      std::string rate = hz >= 10 ? fmt("%.1f Hz", hz) : hz >= 1 ? fmt("%.2f Hz", hz) : fmt("%.3f Hz", hz);
+      c.text(x0, 166, rate, col::TEXT, Font::Big);
+      std::string sub = std::string(SHAPE_NAMES[o.shape & 3]) + fmt("  +-%.1f V", o.depth);
+      if (o.sync) sub += std::string("  sync ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      if (o.mode == OutMode::LfoGated) sub += std::string("  gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      c.text(x0, 210, sub, col::DIM);
+    } else if (o.mode == OutMode::Envelope) {
+      // The ADSR shape. Attack, decay and release get a width that grows with the square root
+      // of their time (so 5 ms and 2 s both stay visible); sustain gets a fixed quarter.
+      float a = std::sqrt(o.attack), d = std::sqrt(o.decay), r = std::sqrt(o.release), sum = a + d + r;
+      float k = sum > 0 ? 0.75f * (w - 1) / sum : 0;
+      int xa = x0 + (int)(a * k), xd = xa + (int)(d * k), xs = xd + (w - 1) / 4, xr = x0 + w - 1;
+      float peak = o.peak > 0.01f ? o.peak : 0.01f;
+      auto yOf = [&](float volts) { return y0 + h - 1 - (int)(std::min(1.0f, std::max(0.0f, volts / peak)) * (h - 1)); };
+      int ys = yOf(o.sustain * peak);
+      c.line(x0, yOf(0), xa, yOf(peak), mc);
+      c.line(xa, yOf(peak), xd, ys, mc);
+      c.line(xd, ys, xs, ys, mc);
+      c.line(xs, ys, xr, yOf(0), mc);
+      // Where are we? From the stage and the voltage now.
+      int dx = x0;
+      float sv = o.sustain * peak;
+      switch (l.stage[i]) {
+        case 1: dx = x0 + (int)((xa - x0) * v / peak); break;
+        case 2: dx = xa + (int)((xd - xa) * (peak - v) / std::max(0.01f, peak - sv)); break;
+        case 3: dx = (xd + xs) / 2; break;
+        case 4: dx = xs + (int)((xr - xs) * (1 - v / std::max(0.01f, sv > 0.01f ? sv : peak))); break;
+        default: dx = x0; break;
+      }
+      dx = std::min(xr, std::max(x0, dx));
+      bool active = l.stage[i] != 0;
+      c.fillCircle(dx, yOf(v), active ? 5 : 3, active ? col::ACCENT : col::DIM);
+      // The number: what triggers it (lit while the gate is high)
+      dot(c, x0 + 8, 184, trig ? 1 : 0);
+      std::string t = TRIG_NAMES[o.trigger % TRIG_COUNT];
       if (o.trigger == TRIG_CLOCK) t += std::string(" ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
-      c.text(28, 205, t, col::DIM);
+      c.text(x0 + 24, 166, t, trig ? col::ACCENT : col::TEXT, Font::Big);
+      c.text(x0, 210,
+             "A " + fmt("%.0f", o.attack * 1000) + "  D " + fmt("%.0f", o.decay * 1000) + "  S " +
+                 fmt("%.0f%%", o.sustain * 100) + "  R " + fmt("%.0f ms", o.release * 1000),
+             col::DIM);
+    } else {
+      // Gate, clock, velocity, mod wheel, fixed, seq pitch, off: a bar of the voltage now
+      float lo = outMin(i), hi = outMax(i);
+      int zx = x0 + (int)((0 - lo) / (hi - lo) * (w - 1)), vx = x0 + (int)((std::min(hi, std::max(lo, v)) - lo) / (hi - lo) * (w - 1));
+      c.fillRect(std::min(zx, vx), y0 + h / 2 - 12, std::abs(vx - zx) + 1, 24, mc);
+      c.vline(zx, y0 + 10, h - 20, col::LINE);
+      c.text(x0, 166, volts(v), col::TEXT, Font::Big);
+      std::string sub;
+      if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
+      if (!sub.empty()) {
+        dot(c, x0 + 8, 218, (o.mode == OutMode::Clock ? v > 0.1f : trig) ? 1 : 0);
+        c.text(x0 + 24, 210, sub, col::DIM);
+      }
     }
-    c.text(Canvas::W - 10, 205, volts(l.cv[i]), col::TEXT, Font::Small, Align::Right);
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope)
+      c.text(Canvas::W - 12, 166 + 10, volts(v), col::DIM, Font::Small, Align::Right);
   }
 
   void drawVoct(Canvas &c, const UiLive &l, const Settings &s, int o) {
@@ -315,12 +380,9 @@ class HomePage : public Page {
     if (d.targetHz > 0) c.text(Canvas::W / 2, 160, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Center);
   }
 
-  static constexpr int N = 150;  // scope length in frames
   int sel_ = 0;
   std::string msg_;     // short message after a push (recentered / no signal)
   int msgFrames_ = 0;
-  float hist_[NUM_OUT][N] = {};
-  int head_ = 0;
 };
 
 // ---------------------------------------------------------------- one CV output
@@ -1206,6 +1268,7 @@ void Ui::pop() {
 
 void Ui::turn(int d) { current()->turn(d, *this); }
 void Ui::press() { current()->press(*this); }
+bool Ui::longPress() { return current()->longPress(*this); }
 void Ui::back() {
   if (!current()->back(*this)) pop();
 }

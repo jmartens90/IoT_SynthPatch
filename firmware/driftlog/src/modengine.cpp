@@ -115,6 +115,11 @@ class Output {
     return v < lo ? lo : (v > hi ? hi : v);
   }
 
+  // For the screen
+  float phase() const { return lfo_.phase(); }
+  uint8_t stage() const { return (uint8_t)env_.stage(); }  // 0 idle, 1 attack, 2 decay, 3 sustain, 4 release
+  float rateHz() const { return cfg_.sync && syncHz_ > 0 ? syncHz_ : cfg_.rate; }
+
  private:
   int index_;
   patch::OutCfg cfg_{};
@@ -292,6 +297,17 @@ static void task(void *) {
     srcTrig[patch::TRIG_SEQ2] = seq.gate(1);
     srcRetrig[patch::TRIG_SEQ2] = seq.retrig(1);
     srcVel[patch::TRIG_SEQ2] = 1.0f;
+    // "V/oct A / B": follow whatever plays that jack
+    for (int o = 0; o < 2; o++) {
+      patch::VoctFunc f = cfg.voct[o];
+      int from = f == patch::VoctFunc::Seq      ? (o ? patch::TRIG_SEQ2 : patch::TRIG_SEQ)
+                 : f == patch::VoctFunc::Voice1 ? patch::TRIG_MIDI1
+                 : f == patch::VoctFunc::Voice2 ? patch::TRIG_MIDI2
+                                                : o;  // Drift hold: GATE 1 / GATE 2
+      srcTrig[patch::TRIG_VOCTA + o] = srcTrig[from];
+      srcRetrig[patch::TRIG_VOCTA + o] = srcRetrig[from];
+      srcVel[patch::TRIG_VOCTA + o] = srcVel[from];
+    }
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
 
@@ -315,6 +331,9 @@ static void task(void *) {
       if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
       l.cv[i] = v;
+      l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
+      l.stage[i] = outputs[i].stage();
+      l.hz[i] = outputs[i].rateHz();
       if (trig) l.trig |= 1 << i;
     }
 

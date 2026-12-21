@@ -136,7 +136,12 @@ void setScreen(bool on) {
 static UiLive collect() {
   UiLive l;
   modengine::Live m = modengine::live();
-  for (int i = 0; i < patch::NUM_OUT; i++) l.cv[i] = m.cv[i];
+  for (int i = 0; i < patch::NUM_OUT; i++) {
+    l.cv[i] = m.cv[i];
+    l.phase[i] = m.phase[i];
+    l.stage[i] = m.stage[i];
+    l.hz[i] = m.hz[i];
+  }
   l.trig = m.trig;
   l.gates = m.gates;
   l.mutes = m.mutes;
@@ -232,6 +237,8 @@ static void task(void *) {
   bool prevEnc = false, prevBack = false, prevHome = false;
   uint32_t homeDownMs = 0;
   bool homeHeldDone = false;
+  uint32_t encDownMs = 0;
+  bool encLong = false, encLongUsed = false, encIgnore = false;
   bool firstFrame = true;
 
   for (;;) {
@@ -268,7 +275,14 @@ static void task(void *) {
     int32_t det = panel::encoderDetents();
     int turn = det - lastDet;
     lastDet = det;
-    bool encPress = ps.encButton && !prevEnc;
+    bool encPress = ps.encButton && !prevEnc;   // pushed down just now
+    bool encUp = !ps.encButton && prevEnc;      // let go just now
+    // Encoder push = "select" on release; held 0.6 s = long press (recenter on a V/oct page).
+    // So a short push still opens things, and a long one never does both.
+    if (encPress) {
+      encDownMs = now;
+      encLong = false;
+    }
     // Top button = SW12 (menu1), bottom button = SW13 (menu2), checked on the V2 panel.
     bool backPress = ps.menu2 && !prevBack;
     bool homeDown = ps.menu1 && !prevHome, homeUp = !ps.menu1 && prevHome;
@@ -294,13 +308,21 @@ static void task(void *) {
       if (ui.current() == ui.tunerPage()) ui.home();
       // Any touch wakes the screen. That touch is used up, so you never change a value blind.
       if (anything && !homeDown) setScreen(true);
+      if (encPress) encIgnore = true;  // this push only woke the screen
       if (homeUp && !homeHeldDone) setScreen(true);
       continue;
     }
 
     if (anything) lastInputMs = now;
     if (turn) ui.turn(turn);
-    if (encPress) ui.press();
+    if (ps.encButton && !encLong && !encIgnore && now - encDownMs > 600) {
+      encLong = true;
+      encLongUsed = ui.longPress();  // false = this page has no long press: select on release
+    }
+    if (encUp) {
+      if (!encIgnore && !(encLong && encLongUsed)) ui.press();
+      encIgnore = encLong = encLongUsed = false;
+    }
     if (backPress) ui.back();
     if (homeUp && !homeHeldDone) ui.menu();
     if (!screenOn) continue;  // "Turn screen off now" was just pressed

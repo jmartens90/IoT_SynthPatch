@@ -45,11 +45,14 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // Where the trigger (gate) of an output comes from.
 // 0..7 = gate jack GATE 1..8 (J2..J9), then the MIDI voices.
 // "Clock" = the master clock at the output's own note length, "Sequencer" = every sequencer step.
+// "V/oct A" / "V/oct B" = whatever plays that jack: the sequencer voice, the MIDI voice, or GATE 1 / GATE 2
+// when it is on Drift hold. That is the default for the VCA envelopes on CV1 and CV2.
 constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
-                  TRIG_COUNT = 14;
+                  TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_COUNT = 16;
 constexpr const char *TRIG_NAMES[] = {"Gate 1", "Gate 2",       "Gate 3",       "Gate 4",   "Gate 5",
                                       "Gate 6", "Gate 7",       "Gate 8",       "MIDI voice 1", "MIDI voice 2",
-                                      "MIDI any", "Clock",      "Sequencer", "Seq voice 2"};
+                                      "MIDI any", "Clock",      "Sequencer", "Seq voice 2", "V/oct A",
+                                      "V/oct B"};
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
 
@@ -138,10 +141,23 @@ struct Settings {
   Settings() { defaults(); }
   void defaults() {
     for (int i = 0; i < NUM_OUT; i++) {
-      // Everything off at first, so the outputs stay at 0 V like the driftlog firmware did.
       out[i] = OutCfg{OutMode::Off, (uint8_t)i, 0, DIV_DEFAULT, 1.0f, 2.5f, 0.0f, 0.01f, 0.2f, 0.6f, 0.5f, 5.0f, 0.0f,
                       0, {0, 0, 0}};
     }
+    // The default voice (v3.8): CV1 = VCA envelope of V/oct A, CV2 = VCA envelope of V/oct B,
+    // CV3 and CV4 = modulators (both -5..+5 V jacks), the rest off.
+    // Envelopes go 0..5 V: plenty for most VCAs and filters. 10 V is there for modules that want
+    // more (some VCAs only open fully at 8..10 V, drum and trigger inputs, wide filter sweeps).
+    out[0].mode = out[1].mode = OutMode::Envelope;
+    out[0].trigger = TRIG_VOCTA;
+    out[1].trigger = TRIG_VOCTB;
+    out[0].attack = out[1].attack = 0.005f;
+    out[0].decay = out[1].decay = 0.25f;
+    out[0].release = out[1].release = 0.2f;
+    out[2].mode = OutMode::Lfo;  // sine, 1 Hz, +-2.5 V
+    out[3].mode = OutMode::Lfo;
+    out[3].shape = 1;            // triangle, slower
+    out[3].rate = 0.25f;
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
@@ -169,12 +185,12 @@ inline bool autoSeqEnvelopes(Settings &s, const VoctFunc before[2]) {
     if (s.voct[o] != VoctFunc::Seq || before[o] == VoctFunc::Seq || s.out[o].mode != OutMode::Off) continue;
     OutCfg &e = s.out[o];
     e.mode = OutMode::Envelope;
-    e.trigger = o == 0 ? TRIG_SEQ : TRIG_SEQ2;
+    e.trigger = o == 0 ? TRIG_VOCTA : TRIG_VOCTB;
     e.attack = 0.005f;  // 5 ms: a click-free but snappy start
     e.decay = 0.25f;
     e.sustain = 0.6f;
     e.release = 0.15f;
-    e.peak = 8.0f;      // 0..8 V: fully open for most VCAs, not clipping
+    e.peak = 5.0f;      // 0..5 V
     changed = true;
   }
   return changed;

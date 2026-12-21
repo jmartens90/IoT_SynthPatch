@@ -30,6 +30,9 @@ struct Live {
   uint8_t modWheel;           // 0..127
   float bend;                 // -1..+1
   float voctV[2];             // V/oct volts while MIDI plays them
+  float phase[8];             // LFO phase 0..1 per CV output (for the screen)
+  uint8_t stage[8];           // envelope stage per CV output
+  float hz[8];                // LFO rate now (a synced one follows the tempo)
   uint32_t midiMessages;      // counts up with every MIDI message on our channel (activity)
   uint32_t midiBytes;         // every byte on the MIDI input, any channel (is anything coming in?)
   uint8_t midiLastCh;         // channel (1..16) of the last note/CC/bend message, 0 = none yet
