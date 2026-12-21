@@ -10,12 +10,14 @@ namespace freq {
 static constexpr i2s_port_t PORT = I2S_NUM_0;
 static constexpr float ADC_FS_PEAK_V = 1.5f;  // PCM1808 full scale 3 Vpp at VCC = 5 V
 static constexpr int CHUNK = 256;             // frames per i2s_read
-static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate
+static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate (drift log)
+static constexpr uint32_t FAST_GATE = SAMPLE_RATE / 4;  // 0.25 s gate (tuner screen)
 static constexpr float MIN_PEAK = 0.002f;     // ~ -54 dBFS: below this = no signal
 
 static float feGain = 1.0f;
 static SemaphoreHandle_t mtx;
 static Reading last[CHANNELS]{};
+static Reading lastFast[CHANNELS]{};
 
 // Everything below is only touched by the capture task.
 struct Counter {
@@ -28,8 +30,12 @@ struct Counter {
   uint32_t crossings = 0;
   uint32_t inGate = 0;
   float mn = 0, mx = 0;
+  uint32_t gate = GATE;    // samples per reading
+  Reading *out = nullptr;  // where the readings go
 };
-static Counter counters[CHANNELS];
+// Two counters per input: the 1 s one for the log and a 0.25 s one for the tuner screen.
+// They see the same samples but have their own gates.
+static Counter counters[CHANNELS], fastCounters[CHANNELS];
 
 static void publish(int ch, const Counter &c, bool valid, float hz) {
   Reading r;
@@ -39,8 +45,8 @@ static void publish(int ch, const Counter &c, bool valid, float hz) {
   r.vpp = pp * ADC_FS_PEAK_V / feGain;
   r.dbfs = pp > 1e-7f ? 20.0f * log10f(pp / 2.0f) : -150.0f;
   xSemaphoreTake(mtx, portMAX_DELAY);
-  r.seq = last[ch].seq + 1;
-  last[ch] = r;
+  r.seq = c.out[ch].seq + 1;
+  c.out[ch] = r;
   xSemaphoreGive(mtx);
 }
 
@@ -66,7 +72,7 @@ static inline void sample(int ch, Counter &c, float x) {
   c.prev = y;
   c.n++;
 
-  if (++c.inGate >= GATE) {
+  if (++c.inGate >= c.gate) {
     bool ok = c.crossings >= 3 && (c.mx - c.mn) > 2 * MIN_PEAK && c.lastCross > c.first;
     float hz = ok ? (float)((c.crossings - 1) * (double)SAMPLE_RATE / (c.lastCross - c.first)) : 0;
     publish(ch, c, ok, hz);
@@ -85,12 +91,21 @@ static void captureTask(void *) {
     i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
     for (int i = 0; i < frames; i++)  // interleaved: [L, R, L, R, ...]
-      for (int ch = 0; ch < CHANNELS; ch++) sample(ch, counters[ch], (float)buf[2 * i + ch] / 2147483648.0f);
+      for (int ch = 0; ch < CHANNELS; ch++) {
+        float x = (float)buf[2 * i + ch] / 2147483648.0f;
+        sample(ch, counters[ch], x);
+        sample(ch, fastCounters[ch], x);
+      }
   }
 }
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  for (int ch = 0; ch < CHANNELS; ch++) {
+    counters[ch].out = last;
+    fastCounters[ch].out = lastFast;
+    fastCounters[ch].gate = FAST_GATE;
+  }
   Preferences p;
   if (p.begin("adc", true)) {  // same key as the bring-up firmware
     feGain = p.getFloat("gain", 1.0f);
@@ -121,6 +136,13 @@ bool begin() {
 Reading latest(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   Reading r = last[ch & 1];
+  xSemaphoreGive(mtx);
+  return r;
+}
+
+Reading latestFast(int ch) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Reading r = lastFast[ch & 1];
   xSemaphoreGive(mtx);
   return r;
 }

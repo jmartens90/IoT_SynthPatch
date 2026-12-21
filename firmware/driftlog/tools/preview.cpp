@@ -1,0 +1,169 @@
+// Renders the TFT pages on a PC, to PPM image files (convert to PNG with any image tool).
+// Uses the very same ui.cpp / canvas.cpp as the firmware, with a dummy UiHost.
+//
+//   g++ -std=c++17 -Iinclude tools/preview.cpp src/ui.cpp src/canvas.cpp -o preview && ./preview out/
+//
+// C++ lesson: here the abstract class UiHost gets a second implementation (the first is in
+// ui_task.cpp). The Ui can't tell the difference - that is what an interface is for.
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "ui.h"
+
+class FakeHost : public UiHost {
+ public:
+  void settingsChanged(const patch::Settings &) override {}
+  void driftSetHold(int, bool) override {}
+  void driftLock(int) override {}
+  void driftResetCorr(int) override {}
+  void setBipolar(bool) override {}
+  void tunerOpen(int) override {}
+  void tunerClose(int, float) override {}
+  void tunerLeds(int) override {}
+  void toggleMute(int) override {}
+  void screenOff() override {}
+};
+
+static void save(const Canvas &c, const std::string &path) {
+  FILE *f = fopen(path.c_str(), "wb");
+  fprintf(f, "P6\n%d %d\n255\n", Canvas::W, Canvas::H);
+  for (int i = 0; i < Canvas::W * Canvas::H; i++) {
+    uint16_t p = c.pixels()[i];
+    unsigned char rgb[3] = {(unsigned char)((p >> 11) << 3), (unsigned char)(((p >> 5) & 63) << 2),
+                            (unsigned char)((p & 31) << 3)};
+    fwrite(rgb, 1, 3, f);
+  }
+  fclose(f);
+}
+
+int main(int argc, char **argv) {
+  std::string dir = argc > 1 ? argv[1] : "./";
+  patch::Settings s;
+  // A patch like Jokke might set up
+  s.out[0].mode = patch::OutMode::Lfo;
+  s.out[1].mode = patch::OutMode::Envelope;
+  s.out[2].mode = patch::OutMode::LfoGated;
+  s.out[2].shape = 1;
+  s.out[2].rate = 4.0f;
+  s.out[3].mode = patch::OutMode::Envelope;
+  s.out[3].trigger = patch::TRIG_MIDI1;
+  s.out[4].mode = patch::OutMode::Gate;
+  s.out[4].trigger = patch::TRIG_MIDI1;
+  s.out[5].mode = patch::OutMode::Gate;
+  s.out[5].trigger = patch::TRIG_MIDI2;
+  s.out[6].mode = patch::OutMode::Velocity;
+  s.out[6].trigger = patch::TRIG_MIDI_ANY;
+  s.voct[1] = patch::VoctFunc::Voice1;
+
+  FakeHost host;
+  Ui ui(host, s);
+  Canvas c;
+  UiLive l;
+  l.wifi = UiLive::Wifi::Connected;
+  l.ip = "192.168.129.57";
+  l.rssi = -58;
+  l.clock = "14:05";
+  l.shtOk = true;
+  l.tempC = 22.4f;
+  l.rh = 41.2f;
+  l.fw = "driftlog-3.0";
+  l.trig = 0x32;
+  l.gates = 0x02;
+  l.mutes = 0x80;
+  l.drift[0] = {true, true, false, false, false, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
+  l.drift[1].external = true;
+  l.voiceGate[0] = true;
+  l.voiceNote[0] = 60;
+  l.voiceNote[1] = 64;
+  l.voctV[1] = 2.0f;
+  l.logRecords = 1234;
+  l.flashUsedKB = 720;
+  l.flashTotalKB = 3392;
+  l.uptimeS = 200000;
+  l.tickUs = 85;
+  // Some moving values for the scope
+  auto frame = [&](int k) {
+    for (int i = 0; i < 8; i++) l.cv[i] = patch::outCentre(i) + 3.0f * std::sin(k * 0.1f + i);
+    l.cv[7] = 0;
+  };
+  for (int k = 0; k < 200; k++) frame(k);
+
+  ui.draw(c, l);
+  save(c, dir + "01_home.ppm");
+  ui.turn(3);  // select CV3
+  ui.draw(c, l);
+  save(c, dir + "02_home_selected.ppm");
+  ui.press();  // open CV3
+  for (int k = 0; k < 200; k++) {
+    frame(k);
+    ui.draw(c, l);
+  }
+  save(c, dir + "03_output_lfo.ppm");
+  ui.turn(3);
+  ui.press();  // edit Rate
+  ui.draw(c, l);
+  save(c, dir + "04_output_edit.ppm");
+  ui.home();
+  ui.turn(-10);
+  ui.turn(2);  // CV2 = envelope
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "05_output_env.ppm");
+  ui.home();
+  ui.turn(-10);
+  ui.press();  // main menu
+  ui.draw(c, l);
+  save(c, dir + "06_menu.ppm");
+  ui.turn(1);
+  ui.press();  // gates
+  ui.draw(c, l);
+  save(c, dir + "07_gates.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();  // MIDI
+  ui.draw(c, l);
+  save(c, dir + "08_midi.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();  // tuner
+  l.in[0] = {true, 130.9f, 2.0f, 1};
+  ui.draw(c, l);
+  save(c, dir + "09_tuner_off.ppm");
+  for (int k = 2; k < 6; k++) {
+    l.in[0] = {true, 130.82f, 2.0f, (uint32_t)k};
+    ui.draw(c, l);
+  }
+  save(c, dir + "10_tuner_in.ppm");
+  l.in[0] = {true, 126.3f, 2.0f, 9};
+  ui.draw(c, l);
+  save(c, dir + "11_tuner_flat.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();  // drift
+  ui.draw(c, l);
+  save(c, dir + "12_drift.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "13_screen.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "14_wifi.ppm");
+  ui.back();
+  ui.turn(1);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "15_info.ppm");
+  ui.home();
+  ui.turn(-10);
+  ui.press();     // main menu
+  ui.turn(-10);   // to the top: "Outputs"
+  ui.press();     // outputs list
+  ui.draw(c, l);
+  save(c, dir + "16_outputs.ppm");
+  printf("ok\n");
+}

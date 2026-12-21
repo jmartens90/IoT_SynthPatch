@@ -1,0 +1,255 @@
+// ui.h - the menu and pages on the TFT.
+//
+// C++ lessons in this file
+// ------------------------
+// * COMPOSITE PATTERN: a menu page holds a list of Items, and one kind of Item (Link) opens
+//   another page. So menus nest as deep as you like, and drawing/navigating code doesn't care
+//   how deep it is.
+// * INTERFACE / DEPENDENCY INVERSION: the UI doesn't know about DACs, WiFi or NVS. Everything it
+//   needs from the firmware goes through the abstract class UiHost. The firmware implements it
+//   (ui_task.cpp); the PC preview tool implements it with dummies. That is why this file and
+//   ui.cpp compile on a PC.
+// * std::function + LAMBDAS: an Item gets small functions "how to read the value" and "how to
+//   write it" instead of a raw pointer, so one Choice class works for settings, the drift loop's
+//   Hold/Free and anything else.
+// * std::unique_ptr in a std::vector: the Ui OWNS all pages and items; they are deleted with it.
+#pragma once
+#include <stdint.h>
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "canvas.h"
+#include "patch.h"
+
+// ---------------------------------------------------------------- live values for the screen
+// Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
+struct UiLive {
+  float cv[patch::NUM_OUT] = {};
+  uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
+  bool voiceGate[2] = {};
+  uint8_t voiceNote[2] = {60, 60}, voiceVel[2] = {};
+  uint8_t voices = 2, modWheel = 0;
+  float bend = 0;
+  uint32_t midiMessages = 0;
+  float voctV[2] = {};
+
+  struct Drift {  // one drift-hold loop (0 = J26 -> J23, 1 = J28 -> J22)
+    bool hold = true, signal = false, external = false, paused = false, clamped = false;
+    float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0;
+  } drift[2];
+  bool bipolar = false;  // SW3
+
+  struct Input {  // fast (0.25 s) frequency reading of audio input L / R
+    bool valid = false;
+    float hz = 0, vpp = 0;
+    uint32_t seq = 0;
+  } in[2];
+
+  bool shtOk = false;
+  float tempC = 0, rh = 0;
+  enum class Wifi : uint8_t { Off, Connecting, Connected } wifi = Wifi::Off;
+  bool wifiPowerSave = false;
+  std::string ip;
+  int rssi = 0;
+  std::string clock;  // "14:05" local time, empty if not known yet
+  uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0;
+  bool sd = false;
+  std::string fw;
+};
+
+// ---------------------------------------------------------------- what the UI asks the firmware
+class UiHost {
+ public:
+  virtual ~UiHost() = default;
+  virtual void settingsChanged(const patch::Settings &s) = 0;  // engine + save to flash
+  virtual void driftSetHold(int ch, bool hold) = 0;
+  virtual void driftLock(int ch) = 0;        // target = current frequency
+  virtual void driftResetCorr(int ch) = 0;
+  virtual void setBipolar(bool bi) = 0;       // SW3 position
+  virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
+  virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
+  virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
+  virtual void toggleMute(int out) = 0;
+  virtual void screenOff() = 0;
+};
+
+class Ui;
+
+// ---------------------------------------------------------------- menu items
+class Item {
+ public:
+  explicit Item(std::string label) : label_(std::move(label)) {}
+  virtual ~Item() = default;
+  virtual std::string label() const { return label_; }
+  virtual std::string value() const { return ""; }
+  virtual bool editable() const { return false; }  // true: push, then turn to change the value
+  virtual void change(int /*detents*/) {}
+  virtual void press(Ui & /*ui*/) {}                // for non-editable items: do / open something
+  virtual uint16_t valueColour() const { return col::DIM; }
+
+  bool visible() const { return !visibleIf_ || visibleIf_(); }
+  // Returns `this`, so it can be chained when building a menu: add(...)->showIf(...)
+  Item *showIf(std::function<bool()> f) {
+    visibleIf_ = std::move(f);
+    return this;
+  }
+  std::function<int(const UiLive &)> dot;  // optional live LED next to the value: -1 none, 0 off, 1 on
+
+ protected:
+  std::string label_;
+  std::function<bool()> visibleIf_;
+};
+
+// One of a list of names (mode, shape, trigger...).
+class Choice : public Item {
+ public:
+  Choice(std::string label, std::vector<std::string> names, std::function<int()> get, std::function<void(int)> set)
+      : Item(std::move(label)), names_(std::move(names)), get_(std::move(get)), set_(std::move(set)) {}
+  std::string value() const override;
+  bool editable() const override { return true; }
+  void change(int d) override;
+  uint16_t valueColour() const override { return col::TEXT; }
+
+ private:
+  std::vector<std::string> names_;
+  std::function<int()> get_;
+  std::function<void(int)> set_;
+};
+
+// A number with a range. Log = every click multiplies (good for times and rates, which span
+// 1 ms .. 10 s); Linear = every click adds `step`.
+class Number : public Item {
+ public:
+  enum class Scale { Linear, Log };
+  Number(std::string label, std::function<float()> get, std::function<void(float)> set, float min, float max,
+         float step, Scale scale, std::string unit, int decimals)
+      : Item(std::move(label)), get_(std::move(get)), set_(std::move(set)), min_(min), max_(max), step_(step),
+        scale_(scale), unit_(std::move(unit)), decimals_(decimals) {}
+  std::string value() const override;
+  bool editable() const override { return true; }
+  void change(int d) override;
+  uint16_t valueColour() const override { return col::TEXT; }
+
+ private:
+  std::function<float()> get_;
+  std::function<void(float)> set_;
+  float min_, max_, step_;
+  Scale scale_;
+  std::string unit_;
+  int decimals_;
+};
+
+// Push = do something.
+class Action : public Item {
+ public:
+  Action(std::string label, std::function<void(Ui &)> fn, std::function<std::string()> val = nullptr)
+      : Item(std::move(label)), fn_(std::move(fn)), val_(std::move(val)) {}
+  std::string value() const override { return val_ ? val_() : ""; }
+  void press(Ui &ui) override { fn_(ui); }
+
+ private:
+  std::function<void(Ui &)> fn_;
+  std::function<std::string()> val_;
+};
+
+class Page;
+// Push = open another page (the "composite" part).
+class Link : public Item {
+ public:
+  Link(std::string label, Page *page, std::function<std::string()> val = nullptr)
+      : Item(std::move(label)), page_(page), val_(std::move(val)) {}
+  std::string value() const override { return val_ ? val_() : ">"; }
+  void press(Ui &ui) override;
+
+ private:
+  Page *page_;  // not owned: the Ui owns all pages
+  std::function<std::string()> val_;
+};
+
+// ---------------------------------------------------------------- pages
+class Page {
+ public:
+  virtual ~Page() = default;
+  virtual std::string title() const = 0;
+  virtual void draw(Canvas &c, const UiLive &l, Ui &ui) = 0;
+  virtual void turn(int /*d*/, Ui & /*ui*/) {}
+  virtual void press(Ui & /*ui*/) {}
+  virtual bool back(Ui & /*ui*/) { return false; }  // true = handled here (don't leave the page)
+  virtual void enter(Ui & /*ui*/) {}                // the page was opened
+  virtual void leave(Ui & /*ui*/) {}                // the page was closed
+};
+
+// A list of items with a cursor. Child classes can draw a live header above the list.
+class MenuPage : public Page {
+ public:
+  explicit MenuPage(std::string title) : title_(std::move(title)) {}
+  std::string title() const override { return title_; }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override;
+  void turn(int d, Ui &ui) override;
+  void press(Ui &ui) override;
+  bool back(Ui &ui) override;
+  void enter(Ui &) override { editing_ = false; }
+
+  // Adds an item; the page takes ownership. Returns a plain pointer for showIf(...) chaining.
+  Item *add(std::unique_ptr<Item> item) {
+    items_.push_back(std::move(item));
+    return items_.back().get();
+  }
+
+ protected:
+  // Draws above the list from y, returns the height used (0 = no header).
+  virtual int header(Canvas & /*c*/, const UiLive & /*l*/, int /*y*/) { return 0; }
+
+ private:
+  std::vector<Item *> visibleItems() const;
+  std::string title_;
+  std::vector<std::unique_ptr<Item>> items_;
+  int sel_ = 0, top_ = 0;
+  bool editing_ = false;
+};
+
+// ---------------------------------------------------------------- the UI itself
+class Ui {
+ public:
+  Ui(UiHost &host, patch::Settings &settings);
+  ~Ui();  // defined in ui.cpp, where all the page classes are known
+
+  // Inputs (already debounced, from the encoder and buttons)
+  void turn(int detents);
+  void press();  // encoder push
+  void back();   // SW12
+  void home();   // SW13
+
+  void draw(Canvas &c, const UiLive &l);
+
+  // Used by pages and items
+  void push(Page *p);
+  void pop();
+  Page *current() const { return stack_.back(); }
+  UiHost &host() { return host_; }
+  patch::Settings &settings() { return s_; }
+  void changed() { host_.settingsChanged(s_); }  // call after any change to settings()
+  Page *outputPage(int i) const { return outPages_[i]; }
+  Page *mainMenu() const { return main_; }
+  Page *tunerPage() const { return tuner_; }
+
+  // Shared drawing helpers
+  static void titleBar(Canvas &c, const std::string &title, const UiLive &l);
+  static constexpr int TITLE_H = 26;
+
+ private:
+  void build();
+  UiHost &host_;
+  patch::Settings &s_;
+  std::vector<std::unique_ptr<Page>> pages_;  // owns every page
+  std::vector<Page *> stack_;                 // open pages, home at the bottom
+  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr;
+  Page *outPages_[patch::NUM_OUT] = {};
+};
+
+// Small helpers, also used by the firmware
+std::string noteName(int midiNote);  // 60 -> "C4"
+std::string fmt(const char *f, double v);

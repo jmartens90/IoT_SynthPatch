@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "pins.h"
+#include "tftbus.h"
 
 namespace datalog {
 
@@ -19,7 +20,6 @@ static Record buf[BUF];
 static int nBuf = 0;
 static uint32_t nTotal = 0;
 static bool sdOk = false;
-static SPIClass sdSpi(FSPI);
 // The control task adds records while the web server may be reading: guard the RAM buffer.
 static SemaphoreHandle_t mtx;
 static void lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
@@ -82,12 +82,12 @@ bool begin() {
   }
   LittleFS.mkdir("/log");
 
-  // SD on the display module. Keep the display deselected so it ignores the traffic.
-  pinMode(PIN_TFT_CS, OUTPUT);
-  digitalWrite(PIN_TFT_CS, HIGH);
-  sdSpi.begin(PIN_TFT_SCLK, PIN_TFT_MISO, PIN_TFT_MOSI, PIN_SD_CS);
-  sdOk = SD.begin(PIN_SD_CS, sdSpi, 10000000);
-  if (sdOk) SD.mkdir("/log");
+  // SD on the display module. It shares the SPI bus with the screen, so lock it.
+  {
+    tftbus::Lock lk;
+    sdOk = SD.begin(PIN_SD_CS, tftbus::spi(), 10000000);
+    if (sdOk) SD.mkdir("/log");
+  }
   Serial.printf("log: flash %u / %u KB used, SD %s\n", (unsigned)(LittleFS.usedBytes() / 1024),
                 (unsigned)(LittleFS.totalBytes() / 1024), sdOk ? "found" : "not found");
   return true;
@@ -111,7 +111,10 @@ void flush() {
   unlock();
   if (!n) return;
   appendTo(LittleFS, copy, n);
-  if (sdOk) appendTo(SD, copy, n);
+  if (sdOk) {
+    tftbus::Lock lk;  // the screen may be drawing on the same bus
+    appendTo(SD, copy, n);
+  }
   trim();
 }
 

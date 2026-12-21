@@ -1,4 +1,4 @@
-// V/oct outputs: channel 0 = J23 (DAC8562 A), channel 1 = J22 (DAC8562 B). Also parks the other DACs and LEDs at a safe state.
+// All DAC outputs. V/oct outputs: channel 0 = J23 (DAC8562 A), channel 1 = J22 (DAC8562 B). Also parks the other DACs and LEDs at a safe state.
 #pragma once
 #include <Arduino.h>
 
@@ -11,5 +11,13 @@ void setBipolar(bool b);       // must match toggle switch SW3 (both outputs): t
 bool bipolar();
 float minVolts();
 float maxVolts();
+
+// The 8 CV outputs J10..J17 (index 0..7). J10, J11, J14, J15 are 0..10 V, the others -5..+5 V.
+constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, true};
+void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
+float cvMin(int i);
+float cvMax(int i);
+// Mute LEDs DS4..DS11 (bit 0 = above CV1 ... bit 7 = above CV8)
+void setLeds(uint8_t mask);
 
 }  // namespace voct

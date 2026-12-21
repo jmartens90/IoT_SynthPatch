@@ -42,6 +42,14 @@ void setEnv(const Env &e) {
   xSemaphoreGive(mtx);
 }
 
+Env getEnv() {
+  if (!mtx) return Env{};
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Env e = env;
+  xSemaphoreGive(mtx);
+  return e;
+}
+
 static String num(float v, int dec) { return isfinite(v) ? String(v, dec) : String("null"); }
 
 // ---------------------------------------------------------------- page
@@ -479,5 +487,11 @@ void begin() {
 }
 
 void loop() { server.handleClient(); }
+
+void restartMdns() {
+  MDNS.end();
+  MDNS.begin("synthpatch");
+  MDNS.addService("http", "tcp", 80);
+}
 
 }  // namespace web

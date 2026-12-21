@@ -1,0 +1,44 @@
+// The modulation engine: runs 1000 times a second and makes the CV outputs move.
+//
+// Every millisecond it
+//   1. reads the gate jacks and buttons (74HC165 chain)
+//   2. reads MIDI bytes and updates the two voices (voices.h)
+//   3. advances each output's LFO or envelope by 1 ms - these are the synth::Lfo and
+//      synth::Envelope classes from firmware/synthpatch/lib/engine, the ones with the C++ lessons
+//   4. writes the 8 CV DACs and, for V/oct outputs set to a MIDI voice, the V/oct DAC.
+//
+// The menu changes settings by calling apply() with a new Settings struct. The engine copies
+// it and picks it up at its next tick, so the UI never touches the engine's objects directly
+// (that would be a data race between two tasks).
+#pragma once
+#include <Arduino.h>
+
+#include "panel.h"
+#include "patch.h"
+#include "voices.h"
+
+namespace modengine {
+
+struct Live {
+  float cv[patch::NUM_OUT];   // volts on each CV jack right now
+  uint8_t trig;               // bit n = trigger of output n is high
+  uint8_t gates;              // bit n = gate jack n is high
+  uint8_t mutes;              // bit n = output n muted
+  VoiceAllocator::Voice voice[2];
+  uint8_t voices;
+  uint8_t modWheel;           // 0..127
+  float bend;                 // -1..+1
+  float voctV[2];             // V/oct volts while MIDI plays them
+  uint32_t midiMessages;      // counts up with every MIDI message (activity)
+  uint32_t tickUs;            // how long one engine tick took (max of the last second)
+  panel::State panel;         // latest debounced buttons, for the UI
+};
+
+void begin(const patch::Settings &s);  // starts the 1 kHz task
+void apply(const patch::Settings &s);  // new settings (thread-safe)
+Live live();
+void toggleMute(int out);
+// The tuner screen uses the 8 mute LEDs as a meter: -1 = normal (mute LEDs), else a bit mask.
+void setLedOverride(int mask);
+
+}  // namespace modengine

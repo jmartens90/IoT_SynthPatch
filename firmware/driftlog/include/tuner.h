@@ -36,6 +36,8 @@ struct State {
   bool clamped;      // correction at its limit
   bool outOfRange;   // |error| > 300 cents: not integrated (re-patched? retuned?)
   float lastHz;
+  bool external;     // the V/oct output is played by MIDI, this loop only measures
+  bool paused;       // tuner screen open on this input: output = base, no correcting
 };
 
 // One correction loop. A class, because there are two identical ones with their own data:
@@ -57,6 +59,15 @@ class Tuner {
   void reapply();            // after SW3 changed: clamp base and rewrite the DAC
   bool consumeChanged();     // true once after any setting changed (for the log flags)
 
+  // MIDI plays this V/oct output: stop writing the DAC and stop correcting (the learned
+  // correction is kept, MIDI can add it to its own pitch). false = back to the loop.
+  void setExternal(bool on);
+  // Tuner screen: output only the base voltage while you turn the oscillator's knob, so the
+  // loop doesn't fight you. resume(targetHz): continue, and if targetHz > 0 the new target
+  // is that note with a fresh correction (you just tuned the oscillator to it at base).
+  void pause();
+  void resume(float targetHz);
+
  private:
   void save();
   void apply();
@@ -64,6 +75,8 @@ class Tuner {
   int ch_;
   State s_{};
   bool changed_ = false;
+  bool external_ = false;
+  bool paused_ = false;
   uint32_t lastSaveMs_ = 0;
 };
 

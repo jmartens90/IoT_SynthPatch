@@ -1,4 +1,6 @@
-// IoT_SYNTHPATCH driftlog: two-week oscillator stability test.
+// IoT_SYNTHPATCH driftlog 3: two-week oscillator stability test, now with the full front panel:
+// TFT menu, LFOs / envelopes / MIDI on the CV outputs, a tuner, screen and WiFi sleep.
+// The drift log keeps running underneath all of it (also with the screen or WiFi off).
 //
 //   oscillator 1 out -> J26 (audio in L)    J23 (V/oct A) -> oscillator 1 V/oct in
 //   oscillator 2 out -> J28 (audio in R)    J22 (V/oct B) -> oscillator 2 V/oct in
@@ -10,9 +12,12 @@
 // temperature and humidity.
 // Browse to http://synthpatch.local/ (or the IP) for live values, graphs and CSV download.
 //
-// Two FreeRTOS tasks share the work:
+// FreeRTOS tasks share the work:
+//   mod task     (core 1, priority 4, 1 kHz): gates, buttons, MIDI, LFOs/envelopes -> CV DACs  (modengine.cpp)
 //   control task (core 1, priority 3): readings -> tuner -> log, SHT45   (never waits on WiFi)
-//   Arduino loop (core 1, priority 1): web server, OTA, serial commands  (may block on a download)
+//   freq task    (core 0, priority 5): I2S samples -> frequency counter  (freq.cpp)
+//   ui task      (core 0, priority 2, 25 Hz): encoder/buttons -> menu -> screen   (ui_task.cpp)
+//   Arduino loop (core 1, priority 1): web server, OTA, serial commands, WiFi mode  (may block on a download)
 
 #include <Arduino.h>
 #include <ArduinoOTA.h>
@@ -21,14 +26,17 @@
 
 #include "datalog.h"
 #include "freq.h"
+#include "modengine.h"
 #include "pins.h"
 #include "secrets.h"
 #include "sht45.h"
 #include "tuner.h"
+#include "ui_task.h"
 #include "voct.h"
 #include "web.h"
 
-static const char *FW_VERSION = "driftlog-2.0";
+// Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
+const char *FW_VERSION = "driftlog-3.0";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -65,7 +73,8 @@ struct ChannelStats {
     c.jitC100 = constrain(lround(sqrt(var > 0 ? var : 0) * 100), 0L, 65535L);
     c.corr10k = constrain(lroundf((s.outV - s.baseV) * 10000), -32767L, 32767L);  // applied correction
     c.vpp20 = constrain(lroundf(maxVpp * 20), 0L, 255L);
-    if (s.mode == tuner::Mode::Hold) c.flags |= datalog::flag::HOLD;
+    // HOLD only if the loop really corrected (not while MIDI plays the output or the tuner is open)
+    if (s.mode == tuner::Mode::Hold && !s.external && !s.paused) c.flags |= datalog::flag::HOLD;
     if (nValid) c.flags |= datalog::flag::SIGNAL;
     if (clamped) c.flags |= datalog::flag::CLAMPED;
     if (outOfRange) c.flags |= datalog::flag::OUTRANGE;
@@ -204,6 +213,8 @@ static void command(String line) {
 }
 
 // ---------------------------------------------------------------- setup / loop
+static bool otaRestart = false;
+
 void setup() {
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
@@ -216,6 +227,11 @@ void setup() {
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
 
+  // Front panel: settings from flash -> engine (CV outs, MIDI) -> screen
+  const patch::Settings &cfg = ui_task::begin();
+  modengine::begin(cfg);
+  ui_task::start();
+
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // power save makes OTA stall
   WiFi.setHostname("synthpatch");
@@ -226,8 +242,10 @@ void setup() {
   Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "FAILED (keeps retrying)",
                 WiFi.localIP().toString().c_str());
 
-  // UTC on the device; the web page shows local time. NTP re-syncs every hour by default.
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  // The clock counts UTC (the log uses UTC); TZ = Belgian time, only for the clock on the screen.
+  // NTP re-syncs every hour while WiFi is on. With WiFi off the ESP keeps counting on its
+  // crystal (a second or two per day off).
+  configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
 
   ArduinoOTA.setHostname("synthpatch");
   ArduinoOTA.setPassword(OTA_PASS);
@@ -248,7 +266,40 @@ void setup() {
   Serial.println("type help for commands");
 }
 
+// ---------------------------------------------------------------- WiFi mode from the menu
+// On: normal. Power save: the radio sleeps between beacons (less current, slower replies, OTA
+// may stall). Off: radio off, nothing reachable, logging carries on. At boot WiFi always comes
+// up first so NTP can set the clock (without a clock nothing gets logged), then goes off.
+static void wifiManage() {
+  static patch::WifiMode applied = patch::WifiMode::On;  // what setup() did
+  patch::WifiMode want = ui_task::wifiRequest();
+  if (want == applied) return;
+  if (want == patch::WifiMode::Off) {
+    if (!timeValid() && millis() < 120000) return;  // wait for NTP (max 2 min after boot)
+    Serial.println("WiFi off (logging continues)");
+    ArduinoOTA.end();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  } else {
+    if (applied == patch::WifiMode::Off) {
+      Serial.println("WiFi on");
+      WiFi.mode(WIFI_STA);
+      WiFi.setHostname("synthpatch");
+      WiFi.begin(WIFI_SSID, WIFI_PASS);
+      otaRestart = true;  // ArduinoOTA + mDNS again once connected
+    }
+    WiFi.setSleep(want == patch::WifiMode::PowerSave);
+  }
+  applied = want;
+}
+
 void loop() {
+  wifiManage();
+  if (otaRestart && WiFi.isConnected()) {
+    otaRestart = false;
+    ArduinoOTA.begin();
+    web::restartMdns();
+  }
   ArduinoOTA.handle();
   web::loop();
   static String line;

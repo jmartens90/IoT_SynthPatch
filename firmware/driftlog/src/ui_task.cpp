@@ -1,0 +1,273 @@
+#include "ui_task.h"
+
+#include <Arduino.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <WiFi.h>
+#include <time.h>
+
+#include <atomic>
+
+#include "canvas.h"
+#include "datalog.h"
+#include "freq.h"
+#include "modengine.h"
+#include "panel.h"
+#include "st7789.h"
+#include "tuner.h"
+#include "ui.h"
+#include "voct.h"
+#include "web.h"
+
+extern const char *FW_VERSION;  // defined in main.cpp
+
+namespace ui_task {
+
+static patch::Settings cfg;          // THE settings; the Ui edits them through a reference
+static std::atomic<uint8_t> wifiReq{(uint8_t)patch::WifiMode::On};
+static St7789 tft;
+static bool screenOn = true;
+static uint32_t lastInputMs = 0;
+static bool dirty = false;           // settings changed, not yet saved
+static uint32_t dirtyMs = 0;
+
+// ---------------------------------------------------------------- settings in flash
+static void load() {
+  Preferences p;
+  if (p.begin("app", true)) {
+    patch::Settings s;
+    if (p.getBytesLength("cfg") == sizeof(s)) {
+      p.getBytes("cfg", &s, sizeof(s));
+      if (s.version == patch::Settings::VERSION) cfg = s;  // else: an old layout, keep defaults
+    }
+    p.end();
+  }
+}
+
+static void save() {
+  Preferences p;
+  if (p.begin("app", false)) {
+    p.putBytes("cfg", &cfg, sizeof(cfg));
+    p.end();
+  }
+  dirty = false;
+}
+
+void setScreen(bool on);  // below; declared here because FirmwareHost uses it
+
+// ---------------------------------------------------------------- the UiHost implementation
+// The menu (ui.cpp) only knows this interface. Each function forwards to the right module.
+class FirmwareHost : public UiHost {
+ public:
+  void settingsChanged(const patch::Settings &s) override {
+    modengine::apply(s);  // the engine picks it up at its next 1 ms tick
+    tft.backlight(screenOn ? s.screen.brightness * 255 / 100 : 0);
+    if (s.screen.flip != flip_) {
+      flip_ = s.screen.flip;
+      tft.setFlip(flip_);
+    }
+    wifiReq = (uint8_t)s.wifi;
+    dirty = true;  // saved a few seconds after the last change, so turning a knob
+    dirtyMs = millis();  // doesn't write the flash 20 times a second
+  }
+  void driftSetHold(int ch, bool hold) override {
+    tuner::tuners[ch].setMode(hold ? tuner::Mode::Hold : tuner::Mode::Free);
+  }
+  void driftLock(int ch) override { tuner::tuners[ch].lockNow(); }
+  void driftResetCorr(int ch) override { tuner::tuners[ch].resetCorrection(); }
+  void setBipolar(bool bi) override { tuner::setBipolar(bi); }
+  void tunerOpen(int input) override { tuner::tuners[input].pause(); }
+  void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
+  void tunerLeds(int mask) override {
+    if (mask == leds_) return;
+    leds_ = mask;
+    modengine::setLedOverride(mask);
+  }
+  void toggleMute(int out) override { modengine::toggleMute(out); }
+  void screenOff() override { setScreen(false); }
+
+  uint8_t flip_ = 0;
+  int leds_ = -1;
+};
+static FirmwareHost host;
+
+// ---------------------------------------------------------------- screen on / off
+void setScreen(bool on) {
+  if (on == screenOn) return;
+  screenOn = on;
+  if (on) {
+    tft.sleep(false);
+    tft.backlight(cfg.screen.brightness * 255 / 100);
+  } else {
+    tft.backlight(0);  // the backlight is most of the module's current
+    tft.sleep(true);   // and the controller goes to sleep too
+  }
+  lastInputMs = millis();
+}
+
+// ---------------------------------------------------------------- live values for the pages
+static UiLive collect() {
+  UiLive l;
+  modengine::Live m = modengine::live();
+  for (int i = 0; i < patch::NUM_OUT; i++) l.cv[i] = m.cv[i];
+  l.trig = m.trig;
+  l.gates = m.gates;
+  l.mutes = m.mutes;
+  for (int v = 0; v < 2; v++) {
+    l.voiceGate[v] = m.voice[v].gate && v < m.voices;
+    l.voiceNote[v] = m.voice[v].note;
+    l.voiceVel[v] = m.voice[v].velocity;
+    l.voctV[v] = m.voctV[v];
+  }
+  l.voices = m.voices;
+  l.modWheel = m.modWheel;
+  l.bend = m.bend;
+  l.midiMessages = m.midiMessages;
+  l.tickUs = m.tickUs;
+
+  for (int ch = 0; ch < 2; ch++) {
+    tuner::State s = tuner::tuners[ch].state();
+    UiLive::Drift &d = l.drift[ch];
+    d.hold = s.mode == tuner::Mode::Hold;
+    d.signal = s.signal;
+    d.external = s.external;
+    d.paused = s.paused;
+    d.clamped = s.clamped;
+    d.hz = s.lastHz;
+    d.targetHz = s.targetHz;
+    d.errCents = s.errCents;
+    d.corrV = s.corrV;
+    d.outV = s.outV;
+    freq::Reading r = freq::latestFast(ch);
+    l.in[ch].valid = r.valid;
+    l.in[ch].hz = r.hz;
+    l.in[ch].vpp = r.vpp;
+    l.in[ch].seq = r.seq;
+  }
+  l.bipolar = voct::bipolar();
+
+  web::Env e = web::getEnv();
+  l.shtOk = e.shtOk;
+  l.tempC = e.tempC;
+  l.rh = e.rh;
+
+  if (WiFi.getMode() == WIFI_OFF) l.wifi = UiLive::Wifi::Off;
+  else l.wifi = WiFi.isConnected() ? UiLive::Wifi::Connected : UiLive::Wifi::Connecting;
+  l.wifiPowerSave = WiFi.getSleep();
+  if (l.wifi == UiLive::Wifi::Connected) {
+    l.ip = WiFi.localIP().toString().c_str();
+    l.rssi = WiFi.RSSI();
+  }
+  time_t now = time(nullptr);
+  if (now > 1700000000) {
+    struct tm tm;
+    localtime_r(&now, &tm);  // local time (TZ is set in main.cpp), the log itself stays UTC
+    char b[8];
+    strftime(b, sizeof(b), "%H:%M", &tm);
+    l.clock = b;
+  }
+  l.logRecords = datalog::recordCount();
+  l.flashUsedKB = datalog::fsUsed() / 1024;
+  l.flashTotalKB = datalog::fsTotal() / 1024;
+  l.sd = datalog::sdPresent();
+  l.uptimeS = millis() / 1000;
+  l.fw = FW_VERSION;
+  return l;
+}
+
+// ---------------------------------------------------------------- the task
+static void task(void *) {
+  static Canvas canvas;  // 150 KB, in PSRAM if there is any
+  static Ui ui(host, cfg);
+  if (!canvas.ok()) Serial.println("ui: no memory for the screen picture, screen stays dark");
+  int32_t lastDet = panel::encoderDetents();
+  bool prevEnc = false, prevBack = false, prevHome = false;
+  uint32_t homeDownMs = 0;
+  bool homeHeldDone = false;
+  bool firstFrame = true;
+
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(40));  // ~25 frames per second
+    uint32_t now = millis();
+    panel::State ps = modengine::live().panel;
+
+    // --- collect input events (edges)
+    int32_t det = panel::encoderDetents();
+    int turn = det - lastDet;
+    lastDet = det;
+    bool encPress = ps.encButton && !prevEnc;
+    bool backPress = ps.menu1 && !prevBack;
+    bool homeDown = ps.menu2 && !prevHome, homeUp = !ps.menu2 && prevHome;
+    prevEnc = ps.encButton;
+    prevBack = ps.menu1;
+    prevHome = ps.menu2;
+    bool anything = turn || encPress || backPress || homeDown;
+
+    // SW13: short press = home, hold 1 s = screen off (or on)
+    if (homeDown) {
+      homeDownMs = now;
+      homeHeldDone = false;
+    }
+    if (ps.menu2 && !homeHeldDone && now - homeDownMs > 1000) {
+      homeHeldDone = true;
+      setScreen(!screenOn);
+      continue;
+    }
+
+    if (!screenOn) {
+      // Don't leave the tuner open in the dark: it pauses a drift loop.
+      if (ui.current() == ui.tunerPage()) ui.home();
+      // Any touch wakes the screen. That touch is used up, so you never change a value blind.
+      if (anything && !homeDown) setScreen(true);
+      if (homeUp && !homeHeldDone) setScreen(true);
+      continue;
+    }
+
+    if (anything) lastInputMs = now;
+    if (turn) ui.turn(turn);
+    if (encPress) ui.press();
+    if (backPress) ui.back();
+    if (homeUp && !homeHeldDone) ui.home();
+    if (!screenOn) continue;  // "Turn screen off now" was just pressed
+
+    // --- auto off
+    uint16_t offMin = patch::AUTO_OFF_MIN[cfg.screen.autoOff];
+    if (offMin && now - lastInputMs > offMin * 60000UL && ui.current() != ui.tunerPage()) {
+      setScreen(false);
+      continue;
+    }
+
+    // --- draw
+    if (canvas.ok()) {
+      ui.draw(canvas, collect());
+      tft.push(canvas, firstFrame);
+      if (firstFrame) {
+        tft.backlight(cfg.screen.brightness * 255 / 100);  // light up once there's a picture
+        firstFrame = false;
+      }
+    }
+
+    // --- save settings 3 s after the last change
+    if (dirty && now - dirtyMs > 3000) save();
+  }
+}
+
+const patch::Settings &begin() {
+  load();
+  wifiReq = (uint8_t)cfg.wifi;
+  host.flip_ = cfg.screen.flip;
+  tft.begin(cfg.screen.flip);
+  return cfg;
+}
+
+void start() {
+  lastInputMs = millis();
+  // Core 0 (next to WiFi), low priority: drawing may take its time, the 1 kHz engine on core 1
+  // never waits for it.
+  xTaskCreatePinnedToCore(task, "ui", 8192, nullptr, 2, nullptr, 0);
+}
+
+patch::Settings settings() { return cfg; }
+patch::WifiMode wifiRequest() { return (patch::WifiMode)wifiReq.load(); }
+
+}  // namespace ui_task

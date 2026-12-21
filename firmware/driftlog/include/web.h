@@ -22,7 +22,9 @@ struct Env {          // latest sensor values, filled in by the control task
 
 void begin();
 void loop();
+void restartMdns();   // after WiFi was off
 void pushLive(int ch, uint32_t t, float hz, float errCents, float corrV);
 void setEnv(const Env &e);
+Env getEnv();         // for the screen
 
 }  // namespace web

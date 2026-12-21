@@ -1,4 +1,8 @@
-# driftlog: two-week oscillator stability test
+# driftlog: two-week oscillator stability test (+ front panel since v3)
+
+v3 adds the whole front panel on top of the drift log: a TFT menu, LFOs / envelopes / MIDI on
+the 8 CV outputs, a tuner, and screen + WiFi sleep. The drift loops and the log keep running
+underneath all of it, also with the screen or WiFi off. See [Front panel (v3)](#front-panel-v3).
 
 Counts the frequency of two oscillators (one per audio input), keeps each on pitch with a
 correction voltage on its own V/oct output, and logs both plus temperature and humidity
@@ -81,3 +85,75 @@ Global: `status, bipolar 0|1, fegain <1|0.27>, flush, days, reboot`.
 - `web.cpp`: page + REST API (`/api/status`, `/api/live`, `/api/hist`, `/log.csv`, `/api/set`).
 - `main.cpp`: a control task (measure, correct, log) separate from the web/OTA loop, so a long
   CSV download never stops the correction.
+
+## Front panel (v3)
+
+### Get it onto the board
+
+This version uses the LFO/envelope classes in `firmware/synthpatch/lib/engine`, so check out both folders:
+
+```
+git fetch origin
+git checkout origin/claude/project-thread-v95200 -- firmware/driftlog firmware/synthpatch
+platformio run -d firmware/driftlog -e ota -t upload
+```
+
+No new libraries are needed: the screen driver (`st7789.cpp`) and the fonts (`fonts.h`) are in this folder.
+The log, the drift settings and the WiFi stay as they were.
+
+### Controls
+
+| Control | Does |
+|---|---|
+| encoder turn | move the cursor, or change the value being edited (turn fast = 4x steps) |
+| encoder push | open the item, or start / stop editing a value (the value turns blue while editing) |
+| SW12 (upper) | back (stops editing first) |
+| SW13 (lower) | home; **hold 1 s = screen off / on** |
+| mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V) |
+
+With the screen off, the first turn or push only wakes it, so nothing changes blind.
+
+### Pages
+
+- **Home**: 8 tiles (CV1..CV8 = J10..J17) with mode, voltage, trigger LED; the two V/oct outputs below.
+  Turn to pick a tile and push to open it; with no tile picked, push opens the menu.
+- **Outputs / CVn**: mode per output, with a 10 s scope of the jack voltage:
+  - *LFO*: shape (sine, triangle, saw, square), rate 0.01..50 Hz, depth (peak volts), offset
+  - *LFO gated*: the same, but it restarts at every trigger and only runs while the trigger is high
+  - *Envelope*: attack, decay, sustain, release, peak volts, started by the trigger
+  - *Gate*, *Velocity*, *Mod wheel*, *Fixed V*, *Off*
+  - The trigger is the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
+  - Unipolar outputs (CV1, 2, 5, 6) swing an LFO around 5 V, bipolar ones (CV3, 4, 7, 8) around 0 V.
+- **Gates**: all 8 gate inputs live, and the trigger of every output in one list.
+- **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (J23) and B (J22) do (drift hold, MIDI voice 1, voice 2),
+  which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
+  Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.
+- **Tuner**: pick a note (C .. B, or Auto), play the oscillator into IN L (J26) or IN R (J28) (push switches),
+  and turn the oscillator's knob until the needle is in the middle. Within 3 cents for 3 readings in a row (~0.75 s)
+  the box turns green **IN TUNE** and the middle two mute LEDs light (left LEDs = flat, right = sharp).
+  While the tuner is open the drift loop of that input is paused (output = base voltage). If you leave the
+  tuner while it shows IN TUNE, the drift loop then holds exactly that note.
+- **Drift hold**: Hold/Free, lock to now, reset correction, SW3 range (same as the web page).
+- **Screen**: brightness, turn off after 1/5/15/60 min (never while the tuner is open), rotate 180, turn off now.
+- **WiFi**: On, Power save (radio sleeps between beacons: less current, slower, OTA may stall), Off (no web, no OTA).
+  **The log keeps recording in every mode.** At boot WiFi always connects first to get the time (NTP), then goes off.
+  With WiFi off the clock runs on the ESP's crystal (a second or two per day).
+- **Info**: firmware, uptime, log size, SD, sensor, engine load.
+
+All settings are saved in flash 3 s after the last change (NVS "app").
+
+### How it is built
+
+| File | What |
+|---|---|
+| `modengine.cpp` | 1 kHz task: reads gates/buttons, MIDI, runs `synth::Lfo` / `synth::Envelope` per output, writes the DACs |
+| `voices.h` | MIDI note -> 2 voices (test: `g++ -std=c++17 -Iinclude tools/test_voices.cpp && ./a.out`) |
+| `patch.h` | all settings in one struct |
+| `ui.h / ui.cpp` | the menu: Composite pattern (pages hold items, a Link item opens a page), UiHost interface |
+| `ui_task.cpp` | encoder/buttons -> menu, screen on/off, saving settings; implements UiHost |
+| `canvas.cpp`, `st7789.cpp`, `fonts.h` | draw in RAM (PSRAM), send only the strips that changed |
+| `panel.cpp` | 74HC165 chain, encoder interrupt, debouncing |
+| `tools/preview.cpp` | renders the pages on a PC (same ui.cpp), to check layouts without the board |
+
+The screen and the SD card share one SPI bus (`tftbus.cpp` lock); the DACs and LEDs share the other (lock in `voct.cpp`).
+Not tested on the board yet: the screen on V2 (headers), MIDI on V2, the mute LED order (DS4 assumed above CV1).

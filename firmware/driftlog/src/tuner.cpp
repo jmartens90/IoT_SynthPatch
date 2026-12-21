@@ -32,7 +32,10 @@ void Tuner::save() {
 }
 
 void Tuner::apply() {
-  float v = s_.baseV + (s_.mode == Mode::Hold ? s_.corrV : 0.0f);
+  s_.external = external_;
+  s_.paused = paused_;
+  if (external_) return;  // MIDI owns the DAC now
+  float v = s_.baseV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f);
   voct::setVolts(ch_, v);
   s_.outV = voct::volts(ch_);
 }
@@ -67,7 +70,7 @@ void Tuner::update(const freq::Reading &r) {
   }
   s_.errCents = 1200.0f * log2f(r.hz / s_.targetHz);
   s_.outOfRange = fabsf(s_.errCents) > OUT_OF_RANGE_CENTS;
-  if (s_.mode == Mode::Hold && !s_.outOfRange) {
+  if (s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_) {
     s_.corrV -= s_.gain * s_.errCents / 1200.0f;
     s_.clamped = fabsf(s_.corrV) >= s_.maxCorrV;
     s_.corrV = constrain(s_.corrV, -s_.maxCorrV, s_.maxCorrV);
@@ -132,6 +135,33 @@ void Tuner::reapply() {
   Guard lk;
   s_.baseV = constrain(s_.baseV, voct::minVolts(), voct::maxVolts());
   settingChanged();
+}
+
+void Tuner::setExternal(bool on) {
+  Guard lk;
+  if (on == external_) return;
+  external_ = on;
+  changed_ = true;  // shows up in the log flags: from here the pitch is not held
+  apply();          // when MIDI lets go, the loop's voltage goes back on the jack
+}
+
+void Tuner::pause() {
+  Guard lk;
+  paused_ = true;
+  apply();
+}
+
+void Tuner::resume(float targetHz) {
+  Guard lk;
+  paused_ = false;
+  if (targetHz > 0) {
+    s_.targetHz = targetHz;
+    s_.corrV = 0;
+    s_.clamped = false;
+    settingChanged();  // saves + applies
+  } else {
+    apply();
+  }
 }
 
 bool Tuner::consumeChanged() {

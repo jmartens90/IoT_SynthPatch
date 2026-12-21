@@ -25,7 +25,8 @@ struct Reading {
 constexpr int CHANNELS = 2;
 
 bool begin();
-Reading latest(int ch);        // 0 = J26 (left), 1 = J28 (right)
+Reading latest(int ch);        // 0 = J26 (left), 1 = J28 (right), new every 1 s
+Reading latestFast(int ch);    // same, but a new reading every 0.25 s (for the tuner screen)
 void setFrontEndGain(float g); // analog front-end gain: 1.0 or 0.27 (jumper J25/J27)
 float frontEndGain();
 
