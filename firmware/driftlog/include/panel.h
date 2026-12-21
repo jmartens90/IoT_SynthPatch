@@ -12,8 +12,8 @@ namespace panel {
 struct State {
   uint8_t gates;   // bit n = GATE n+1 (J2+n) is high
   uint8_t mutes;   // bit n = mute button above CV n+1 is pressed (debounced)
-  bool menu1;      // SW12 pressed (debounced) - "Back"
-  bool menu2;      // SW13 pressed (debounced) - "Home", hold = screen off
+  bool menu1;      // SW12 pressed (debounced) - bottom button, "Back"
+  bool menu2;      // SW13 pressed (debounced) - top button, "Menu", hold = screen off
   bool encButton;  // encoder push (debounced)
 };
 

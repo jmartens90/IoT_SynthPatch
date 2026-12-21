@@ -109,26 +109,26 @@ The log, the drift settings and the WiFi stay as they were.
 
 | Control | Does |
 |---|---|
-| encoder turn | move the cursor, or change the value being edited (turn fast = 4x steps) |
-| encoder push | open the item, or start / stop editing a value (the value turns blue while editing) |
-| SW12 (upper) | back (stops editing first) |
-| SW13 (lower) | home; **hold 1 s = screen off / on** |
+| encoder turn | home: next output; menus: move the cursor, or change the value being edited (turn fast = 4x steps) |
+| encoder push | select: open the output / item, or start / stop editing a value (the value turns blue while editing) |
+| SW12 (bottom) | back (stops editing first) |
+| SW13 (top) | menu (press again = close it); **hold 1 s = screen off / on** |
 | mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V) |
 
 With the screen off, the first turn or push only wakes it, so nothing changes blind.
 
 ### Pages
 
-- **Home**: 8 tiles (CV1..CV8 = J10..J17) with mode, voltage, trigger LED; the two V/oct outputs below.
-  Turn to pick a tile and push to open it; with no tile picked, push opens the menu.
-- **Outputs / CVn**: mode per output, with a 10 s scope of the jack voltage:
+- **Home**: one output at a time, big: CV1..CV8 (J10..J17), then V/oct A and B. CV outputs show their mode,
+  a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
+  Turn = next output, push = its settings.
+- **CVn** (push on home): mode and its settings, the gate first:
   - *LFO*: shape (sine, triangle, saw, square), rate 0.01..50 Hz, depth (peak volts), offset
   - *LFO gated*: the same, but it restarts at every trigger and only runs while the trigger is high
   - *Envelope*: attack, decay, sustain, release, peak volts, started by the trigger
   - *Gate*, *Velocity*, *Mod wheel*, *Fixed V*, *Off*
-  - The trigger is the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
+  - *Gate*: the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
   - Unipolar outputs (CV1, 2, 5, 6) swing an LFO around 5 V, bipolar ones (CV3, 4, 7, 8) around 0 V.
-- **Gates**: all 8 gate inputs live, and the trigger of every output in one list.
 - **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (with in L) and B (with in R) do (drift hold, MIDI voice 1, voice 2),
   which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
   Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.

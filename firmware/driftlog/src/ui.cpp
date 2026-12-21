@@ -34,15 +34,6 @@ static void dot(Canvas &c, int x, int y, int state, uint16_t on = col::GOOD) {
 }
 
 // Horizontal bar for a voltage in [lo, hi]; bipolar bars grow from the middle.
-static void vbar(Canvas &c, int x, int y, int w, int h, float v, float lo, float hi, uint16_t colr) {
-  c.fillRect(x, y, w, h, col::LINE);
-  float f0 = lo < 0 ? 0.5f : 0.0f;
-  float f = (v - lo) / (hi - lo);
-  f = f < 0 ? 0 : (f > 1 ? 1 : f);
-  int a = x + (int)(f0 * w), b = x + (int)(f * w);
-  if (b < a) std::swap(a, b);
-  c.fillRect(a, y, b - a + 1, h, colr);
-}
 
 static uint16_t modeColour(OutMode m) {
   switch (m) {
@@ -58,18 +49,6 @@ static uint16_t modeColour(OutMode m) {
 }
 
 // Short text for an output's setting, used in lists and on the home page.
-static std::string outSummary(const OutCfg &o) {
-  switch (o.mode) {
-    case OutMode::Lfo: return std::string(SHAPE_NAMES[o.shape]) + " " + fmt(o.rate < 10 ? "%.2f" : "%.1f", o.rate) + "Hz";
-    case OutMode::LfoGated: return "gated " + fmt(o.rate < 10 ? "%.2f" : "%.1f", o.rate) + "Hz";
-    case OutMode::Envelope: return "ADSR <" + std::string(TRIG_NAMES[o.trigger]);
-    case OutMode::Gate: return "gate <" + std::string(TRIG_NAMES[o.trigger]);
-    case OutMode::Velocity: return "vel <" + std::string(TRIG_NAMES[o.trigger]);
-    case OutMode::ModWheel: return "mod wheel";
-    case OutMode::Fixed: return volts(o.fixedV);
-    default: return "off";
-  }
-}
 
 // ================================================================ items
 std::string Choice::value() const {
@@ -200,73 +179,100 @@ void Ui::titleBar(Canvas &c, const std::string &title, const UiLive &l) {
 
 // ================================================================ the pages
 // ---------------------------------------------------------------- home
-// 8 tiles, one per CV output, plus the two V/oct outputs. Turn = pick a tile, push = open it.
+// One output at a time, big. Turn = the next output (CV1..CV8, then V/oct A and B),
+// push = its settings. Each CV output has its own gate (GATE n above CV n), so the gate
+// is shown and set together with the output.
 class HomePage : public Page {
  public:
+  static constexpr int ITEMS = NUM_OUT + 2;  // 8 CV outs + 2 V/oct outs
   std::string title() const override { return "SYNTHPATCH"; }
   void turn(int d, Ui &) override {
     sel_ += d;
-    sel_ = sel_ < -1 ? -1 : (sel_ > NUM_OUT - 1 ? NUM_OUT - 1 : sel_);
+    sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
   }
-  void press(Ui &ui) override { ui.push(sel_ < 0 ? ui.mainMenu() : ui.outputPage(sel_)); }
+  void press(Ui &ui) override {
+    if (sel_ < NUM_OUT) ui.push(ui.outputPage(sel_));
+    else ui.push(ui.settings().voct[sel_ - NUM_OUT] == VoctFunc::Drift ? ui.driftPage() : ui.midiPage());
+  }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    // Every frame, remember all 8 outputs, so the scope is already full when you scroll to one.
+    for (int i = 0; i < NUM_OUT; i++) hist_[i][head_] = l.cv[i];
+    head_ = (head_ + 1) % N;
+
     c.clear(col::BG);
-    Ui::titleBar(c, "SYNTHPATCH", l);
-    const Settings &s = ui.settings();
-    const int tw = 78, th = 72, x0 = 2, y0 = Ui::TITLE_H + 3;
-    for (int i = 0; i < NUM_OUT; i++) {
-      int x = x0 + (i % 4) * (tw + 1), y = y0 + (i / 4) * (th + 2);
-      const OutCfg &o = s.out[i];
-      bool muted = l.mutes & (1 << i);
-      c.fillRect(x, y, tw, th, col::PANEL);
-      if (i == sel_) {
-        c.rect(x, y, tw, th, col::ACCENT);
-        c.rect(x + 1, y + 1, tw - 2, th - 2, col::ACCENT);
-      }
-      // Kept to three things on purpose: which output, what it does, how high it is now.
-      // Jack names and exact volts are on the output's own page.
-      c.text(x + 6, y + 6, "CV" + std::to_string(i + 1), col::DIM);
-      if (muted) c.text(x + 6, y + 26, "MUTE", col::BAD);
-      else c.text(x + 6, y + 26, OUT_MODE_SHORT[(int)o.mode], modeColour(o.mode));
-      vbar(c, x + 6, y + th - 16, tw - 12, 8, l.cv[i], outMin(i), outMax(i), muted ? col::LINE : modeColour(o.mode));
-    }
-    // V/oct outputs
-    int y = y0 + 2 * (th + 2) + 1;
-    for (int o = 0; o < 2; o++) {
-      int x = 2 + o * 159, w = 157, h = Canvas::H - y - 2;
-      c.fillRect(x, y, w, h, col::PANEL);
-      c.text(x + 6, y + 4, o == 0 ? "V/OCT A" : "V/OCT B", col::DIM);
-      const UiLive::Drift &d = l.drift[o];
-      if (s.voct[o] == VoctFunc::Drift) {
-        bool holding = d.hold && !d.paused;
-        const char *st = d.noResponse ? "NO RESP" : d.paused ? "TUNING" : (holding ? "HOLD" : "FREE");
-        c.text(x + w - 6, y + 4, st, d.noResponse ? col::BAD : holding ? col::GOOD : col::WARN, Font::Small, Align::Right);
-        // The note it is on and how far off, instead of Hz: that is what you tune by.
-        if (!d.signal) {
-          c.text(x + 6, y + 24, "no signal", col::DIM);
-        } else {
-          int n = (int)std::lround(69.0 + 12.0 * std::log2(d.hz / 440.0));
-          c.text(x + 6, y + 24, noteName(n), col::TEXT);
-          if (d.targetHz > 0) c.text(x + w - 6, y + 24, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Right);
-        }
-      } else {
-        int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
-        c.text(x + w - 6, y + 4, v ? "MIDI v2" : "MIDI v1", col::MIDI, Font::Small, Align::Right);
-        c.text(x + 6, y + 24, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::MIDI : col::TEXT);
-      }
-    }
+    // Position dots along the top: which of the 10 you are looking at.
+    for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
+    if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
+
+    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_]);
+    else drawVoct(c, l, ui.settings(), sel_ - NUM_OUT);
   }
 
  private:
-  int sel_ = -1;  // -1 = nothing selected, push opens the main menu
+  void drawCv(Canvas &c, const UiLive &l, const OutCfg &o) {
+    const int i = sel_;
+    bool muted = l.mutes & (1 << i);
+    c.text(10, 30, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
+    c.text(Canvas::W - 10, 40, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
+           muted ? col::BAD : modeColour(o.mode), Font::Small, Align::Right);
+
+    // Scope: the last N frames (about 10 s)
+    const int x0 = 10, y0 = 80, w = Canvas::W - 20, h = 110;
+    float lo = outMin(i), hi = outMax(i);
+    int zero = y0 + h - 1 - (int)((0 - lo) / (hi - lo) * (h - 1));
+    c.hline(x0, zero, w, col::LINE);
+    int prevY = -1;
+    uint16_t lc = muted ? col::LINE : modeColour(o.mode);
+    for (int k = 0; k < N; k++) {
+      float v = hist_[i][(head_ + k) % N];
+      int py = y0 + h - 1 - (int)((v - lo) / (hi - lo) * (h - 1));
+      int px = x0 + k * w / N;
+      if (prevY >= 0) c.line(px - w / N, prevY, px, py, lc);
+      prevY = py;
+    }
+
+    // Bottom line: the gate that triggers it (if the mode uses one) and the voltage now.
+    if (usesTrigger(o.mode)) {
+      dot(c, 16, 214, (l.trig >> i) & 1);
+      c.text(28, 205, TRIG_NAMES[o.trigger], col::DIM);
+    }
+    c.text(Canvas::W - 10, 205, volts(l.cv[i]), col::TEXT, Font::Small, Align::Right);
+  }
+
+  void drawVoct(Canvas &c, const UiLive &l, const Settings &s, int o) {
+    c.text(10, 30, o == 0 ? "V/OCT A" : "V/OCT B", col::TEXT, Font::Big);
+    if (s.voct[o] != VoctFunc::Drift) {
+      int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
+      c.text(Canvas::W - 10, 40, v ? "MIDI voice 2" : "MIDI voice 1", col::MIDI, Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 110, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::MIDI : col::TEXT, Font::Big,
+             Align::Center);
+      return;
+    }
+    const UiLive::Drift &d = l.drift[o];
+    bool holding = d.hold && !d.paused;
+    const char *st = d.noResponse ? "NO RESPONSE" : d.paused ? "TUNING" : (holding ? "HOLD" : "FREE");
+    c.text(Canvas::W - 10, 40, st, d.noResponse ? col::BAD : holding ? col::GOOD : col::WARN, Font::Small, Align::Right);
+    if (!d.signal) {
+      c.text(Canvas::W / 2, 110, "no signal", col::DIM, Font::Big, Align::Center);
+      return;
+    }
+    int n = (int)std::lround(69.0 + 12.0 * std::log2(d.hz / 440.0));
+    c.text(Canvas::W / 2, 100, noteName(n), col::TEXT, Font::Big, Align::Center);
+    if (d.targetHz > 0) c.text(Canvas::W / 2, 160, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Center);
+  }
+
+  static constexpr int N = 150;  // scope length in frames
+  int sel_ = 0;
+  float hist_[NUM_OUT][N] = {};
+  int head_ = 0;
 };
 
 // ---------------------------------------------------------------- one CV output
 // A menu page with a live "scope" of the output above the settings.
 class OutputPage : public MenuPage {
  public:
-  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1) + " (" + OUT_JACK[i] + ")"), i_(i) {
+  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i) {
     Settings &s = ui.settings();
     OutCfg *o = &s.out[i];  // the lambdas below keep this pointer; the Settings live forever
     auto is = [o](std::initializer_list<OutMode> ms) {
@@ -279,7 +285,8 @@ class OutputPage : public MenuPage {
     using S = Number::Scale;
     add(std::make_unique<Choice>("Mode", names(OUT_MODE_NAMES), [o] { return (int)o->mode; },
                                  [o](int v) { o->mode = (OutMode)v; }));
-    add(std::make_unique<Choice>("Trigger", names(TRIG_NAMES), [o] { return (int)o->trigger; },
+    // The gate that starts it: GATE n by default (the jack above), or a MIDI voice.
+    add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
                                  [o](int v) { o->trigger = (uint8_t)v; }))
         ->showIf([o] { return usesTrigger(o->mode); });
     auto lfo = is({OutMode::Lfo, OutMode::LfoGated});
@@ -304,78 +311,10 @@ class OutputPage : public MenuPage {
                                  S::Linear, "V", 1))->showIf(env);
     add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),
                                  outMax(i), 0.05f, S::Linear, "V", 2))->showIf(is({OutMode::Fixed}));
-    add(std::make_unique<Action>("Mute", [i](Ui &u) { u.host().toggleMute(i); }, nullptr))->dot =
-        [i](const UiLive &l) { return (l.mutes >> i) & 1; };
-  }
-
- protected:
-  int header(Canvas &c, const UiLive &l, int y) override {
-    // Keep the last 200 values (10 s at 20 frames/s) in a ring buffer and draw them.
-    hist_[head_] = l.cv[i_];
-    head_ = (head_ + 1) % N;
-    const int x0 = 6, w = N, h = 46;
-    c.fillRect(x0, y, w, h, col::PANEL);
-    float lo = outMin(i_), hi = outMax(i_);
-    int zero = y + h - 1 - (int)((0 - lo) / (hi - lo) * (h - 1));
-    c.hline(x0, zero, w, col::LINE);
-    int prevY = -1;
-    for (int k = 0; k < N; k++) {
-      float v = hist_[(head_ + k) % N];
-      int py = y + h - 1 - (int)((v - lo) / (hi - lo) * (h - 1));
-      if (prevY >= 0) c.line(x0 + k - 1, prevY, x0 + k, py, col::LFO);
-      prevY = py;
-    }
-    int tx = x0 + w + 10;
-    c.text(tx, y + 2, volts(l.cv[i_]), col::TEXT);
-    c.text(tx, y + 20, l.mutes & (1 << i_) ? "MUTED" : (OUT_BIPOLAR[i_] ? "-5..+5 V" : "0..10 V"),
-           l.mutes & (1 << i_) ? col::BAD : col::DIM);
-    dot(c, Canvas::W - 14, y + 10, (l.trig >> i_) & 1);
-    return h + 4;
   }
 
  private:
-  static constexpr int N = 200;
   int i_;
-  float hist_[N] = {};
-  int head_ = 0;
-};
-
-// ---------------------------------------------------------------- gates
-class GatesPage : public MenuPage {
- public:
-  explicit GatesPage(Ui &ui) : MenuPage("Gates -> triggers") {
-    Settings &s = ui.settings();
-    for (int i = 0; i < NUM_OUT; i++) {
-      OutCfg *o = &s.out[i];
-      Item *it = add(std::make_unique<Choice>("CV" + std::to_string(i + 1) + " trigger", names(TRIG_NAMES),
-                                              [o] { return (int)o->trigger; }, [o](int v) { o->trigger = (uint8_t)v; }));
-      it->dot = [i](const UiLive &l) { return (l.trig >> i) & 1; };
-    }
-  }
-
- protected:
-  int header(Canvas &c, const UiLive &l, int y) override {
-    // The 8 gate jacks, live. GATE n is the jack above CV n.
-    for (int g = 0; g < 8; g++) {
-      int x = 6 + g * 39;
-      c.text(x, y + 2, "G" + std::to_string(g + 1), col::DIM);
-      dot(c, x + 27, y + 10, (l.gates >> g) & 1, col::WARN);
-    }
-    c.hline(0, y + 22, Canvas::W, col::LINE);
-    return 25;
-  }
-};
-
-// ---------------------------------------------------------------- outputs list
-class OutputsPage : public MenuPage {
- public:
-  explicit OutputsPage(Ui &ui) : MenuPage("Outputs") {
-    for (int i = 0; i < NUM_OUT; i++) {
-      const OutCfg *o = &ui.settings().out[i];
-      add(std::make_unique<Link>("CV" + std::to_string(i + 1) + " " + OUT_JACK[i], ui.outputPage(i),
-                                 [o] { return outSummary(*o); }));
-    }
-  }
 };
 
 // ---------------------------------------------------------------- MIDI
@@ -688,18 +627,16 @@ void Ui::build() {
   };
   home_ = make(std::make_unique<HomePage>());
   for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
-  Page *outputs = make(std::make_unique<OutputsPage>(*this));
-  Page *gates = make(std::make_unique<GatesPage>(*this));
   Page *midi = make(std::make_unique<MidiPage>(*this));
+  midi_ = midi;
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
+  drift_ = drift;
   Page *screen = make(std::make_unique<ScreenPage>(*this));
   Page *wifi = make(std::make_unique<WifiPage>(*this));
   Page *info = make(std::make_unique<InfoPage>());
 
   auto main = std::make_unique<MenuPage>("Menu");
-  main->add(std::make_unique<Link>("Outputs (LFO / ENV)", outputs));
-  main->add(std::make_unique<Link>("Gates", gates));
   main->add(std::make_unique<Link>("MIDI", midi, [this] {
     return std::to_string(s_.midi.voices) + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
@@ -732,6 +669,11 @@ void Ui::back() {
 }
 void Ui::home() {
   while (stack_.size() > 1) pop();
+}
+void Ui::menu() {
+  bool inMenu = current() == main_;
+  home();
+  if (!inMenu) push(main_);  // pressed in the menu = close it again
 }
 
 void Ui::draw(Canvas &c, const UiLive &l) { current()->draw(c, l, *this); }

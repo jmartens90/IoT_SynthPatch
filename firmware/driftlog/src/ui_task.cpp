@@ -230,7 +230,8 @@ static void task(void *) {
     prevHome = ps.menu2;
     bool anything = turn || encPress || backPress || homeDown;
 
-    // SW13: short press = home, hold 1 s = screen off (or on)
+    // SW13 (top button): short press = menu (again = close it), hold 1 s = screen off (or on).
+    // SW12 (bottom button) = back. Encoder push = select.
     if (homeDown) {
       homeDownMs = now;
       homeHeldDone = false;
@@ -254,7 +255,7 @@ static void task(void *) {
     if (turn) ui.turn(turn);
     if (encPress) ui.press();
     if (backPress) ui.back();
-    if (homeUp && !homeHeldDone) ui.home();
+    if (homeUp && !homeHeldDone) ui.menu();
     if (!screenOn) continue;  // "Turn screen off now" was just pressed
 
     // --- auto off

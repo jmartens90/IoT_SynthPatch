@@ -90,83 +90,62 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 8; i++) l.cv[i] = patch::outCentre(i) + 3.0f * std::sin(k * 0.1f + i);
     l.cv[7] = 0;
   };
-  for (int k = 0; k < 200; k++) frame(k);
-
-  ui.draw(c, l);
-  save(c, dir + "01_home.ppm");
-  ui.turn(3);  // select CV3
-  ui.draw(c, l);
-  save(c, dir + "02_home_selected.ppm");
+  // Home: one output at a time. Draw a few hundred frames so the scope is full.
+  auto run = [&](int frames) {
+    static int k = 0;
+    for (int f = 0; f < frames; f++) {
+      frame(k++);
+      ui.draw(c, l);
+    }
+  };
+  run(200);
+  save(c, dir + "01_home_cv1.ppm");
+  ui.turn(1);  // CV2 (envelope)
+  run(10);
+  save(c, dir + "02_home_cv2.ppm");
+  ui.turn(1);  // CV3
+  run(10);
+  save(c, dir + "03_home_cv3.ppm");
   ui.press();  // open CV3
-  for (int k = 0; k < 200; k++) {
-    frame(k);
-    ui.draw(c, l);
-  }
-  save(c, dir + "03_output_lfo.ppm");
-  ui.turn(3);
-  ui.press();  // edit Rate
   ui.draw(c, l);
-  save(c, dir + "04_output_edit.ppm");
-  ui.home();
-  ui.turn(-10);
-  ui.turn(2);  // CV2 = envelope
+  save(c, dir + "04_output_lfo.ppm");
+  ui.press();  // edit Mode
+  ui.draw(c, l);
+  save(c, dir + "05_output_edit.ppm");
+  ui.back();   // stop editing
+  ui.back();   // home
+  ui.turn(-1);  // CV2
   ui.press();
   ui.draw(c, l);
-  save(c, dir + "05_output_env.ppm");
+  save(c, dir + "06_output_env.ppm");
   ui.home();
-  ui.turn(-10);
-  ui.press();  // main menu
+  ui.turn(10);  // last = V/oct B (MIDI)
   ui.draw(c, l);
-  save(c, dir + "06_menu.ppm");
-  ui.turn(1);
-  ui.press();  // gates
+  save(c, dir + "08_home_voct_b.ppm");
+  ui.turn(-1);  // V/oct A (drift hold)
   ui.draw(c, l);
-  save(c, dir + "07_gates.ppm");
-  ui.back();
-  ui.turn(1);
+  save(c, dir + "07_home_voct_a.ppm");
+  ui.menu();  // top button
+  ui.draw(c, l);
+  save(c, dir + "09_menu.ppm");
   ui.press();  // MIDI
   ui.draw(c, l);
-  save(c, dir + "08_midi.ppm");
+  save(c, dir + "10_midi.ppm");
   ui.back();
   ui.turn(1);
   ui.press();  // tuner
-  l.in[0] = {true, 130.9f, 2.0f, 1};
-  ui.draw(c, l);
-  save(c, dir + "09_tuner_off.ppm");
   for (int k = 2; k < 6; k++) {
     l.in[0] = {true, 130.82f, 2.0f, (uint32_t)k};
     ui.draw(c, l);
   }
-  save(c, dir + "10_tuner_in.ppm");
+  save(c, dir + "11_tuner_in.ppm");
   l.in[0] = {true, 126.3f, 2.0f, 9};
   ui.draw(c, l);
-  save(c, dir + "11_tuner_flat.ppm");
+  save(c, dir + "12_tuner_flat.ppm");
   ui.back();
   ui.turn(1);
   ui.press();  // drift
   ui.draw(c, l);
-  save(c, dir + "12_drift.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();
-  ui.draw(c, l);
-  save(c, dir + "13_screen.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();
-  ui.draw(c, l);
-  save(c, dir + "14_wifi.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();
-  ui.draw(c, l);
-  save(c, dir + "15_info.ppm");
-  ui.home();
-  ui.turn(-10);
-  ui.press();     // main menu
-  ui.turn(-10);   // to the top: "Outputs"
-  ui.press();     // outputs list
-  ui.draw(c, l);
-  save(c, dir + "16_outputs.ppm");
+  save(c, dir + "13_drift.ppm");
   printf("ok\n");
 }

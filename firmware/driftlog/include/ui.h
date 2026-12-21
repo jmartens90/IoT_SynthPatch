@@ -224,8 +224,9 @@ class Ui {
   // Inputs (already debounced, from the encoder and buttons)
   void turn(int detents);
   void press();  // encoder push
-  void back();   // SW12
-  void home();   // SW13
+  void back();   // SW12 (bottom button)
+  void home();   // back to the home screen
+  void menu();   // SW13 (top button): open the menu, or close it again
 
   void draw(Canvas &c, const UiLive &l);
 
@@ -239,6 +240,8 @@ class Ui {
   Page *outputPage(int i) const { return outPages_[i]; }
   Page *mainMenu() const { return main_; }
   Page *tunerPage() const { return tuner_; }
+  Page *driftPage() const { return drift_; }
+  Page *midiPage() const { return midi_; }
 
   // Shared drawing helpers
   static void titleBar(Canvas &c, const std::string &title, const UiLive &l);
@@ -250,7 +253,7 @@ class Ui {
   patch::Settings &s_;
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
-  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr;
+  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 
