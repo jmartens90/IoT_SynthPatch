@@ -435,7 +435,19 @@ class DriftPage : public MenuPage {
                                      last_.drift[ch].hold = v;
                                      ui.host().driftSetHold(ch, v == 1);
                                    }));
-      add(std::make_unique<Action>(n + "lock to now", [ch](Ui &u) { u.host().driftLock(ch); }, nullptr));
+      add(std::make_unique<Action>(n + "hold nearest note", [ch](Ui &u) { u.host().driftSnap(ch); },
+                                   [this, ch] {
+                                     const UiLive::Drift &d = last_.drift[ch];
+                                     if (!d.signal || d.hz <= 0) return std::string("");
+                                     return noteName((int)std::lround(69 + 12 * std::log2(d.hz / 440.0)));
+                                   }));
+      add(std::make_unique<Action>(n + "hold this exact Hz", [ch](Ui &u) { u.host().driftLock(ch); }, nullptr));
+      add(std::make_unique<Number>(n + "speed", [this, ch] { return last_.drift[ch].gain * 100; },
+                                   [this, ch, &ui](float v) {
+                                     last_.drift[ch].gain = v / 100;
+                                     ui.host().driftSetGain(ch, v / 100);
+                                   },
+                                   1, 100, 0.25f, Number::Scale::Log, "%/s", 1));
       add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr));
     }
     add(std::make_unique<Choice>("SW3 range", std::vector<std::string>{"0..10 V", "-5..+5 V"},
@@ -460,7 +472,8 @@ class DriftPage : public MenuPage {
       c.text(76, ry, d.signal ? fmt("%.3f Hz", d.hz) : std::string("no signal"), d.signal ? col::TEXT : col::DIM);
       c.text(Canvas::W - 6, ry, d.paused ? "TUNING" : (d.hold ? "HOLD" : "FREE"), d.hold ? col::GOOD : col::WARN,
              Font::Small, Align::Right);
-      c.text(76, ry + 16, "err " + fmt("%+.2f", d.errCents) + "ct  corr " + fmt("%+.1f", d.corrV * 1200) + "ct",
+      std::string tgt = d.targetHz > 0 ? noteName((int)std::lround(69 + 12 * std::log2(d.targetHz / 440.0))) : "-";
+      c.text(76, ry + 16, "-> " + tgt + "  err " + fmt("%+.2f", d.errCents) + "  corr " + fmt("%+.1f", d.corrV * 1200),
              d.clamped ? col::BAD : col::DIM);
     }
     c.hline(0, y + 70, Canvas::W, col::LINE);

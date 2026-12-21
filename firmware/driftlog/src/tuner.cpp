@@ -2,6 +2,8 @@
 
 #include <Preferences.h>
 
+#include <algorithm>
+
 #include "voct.h"
 
 namespace tuner {
@@ -9,6 +11,12 @@ namespace tuner {
 Tuner tuners[CHANNELS] = {Tuner(0), Tuner(1)};
 
 static constexpr float OUT_OF_RANGE_CENTS = 300.0f;
+// v3: slower and steadier. 0.05 = 5 % of the remaining error per second (settles in ~1 min),
+// at most 1 cent of change per second, and errors under 0.3 cent are left alone.
+// Oscillators drift over minutes (warm-up, room temperature), so this is still fast enough.
+static constexpr float DEFAULT_GAIN = 0.05f;
+static constexpr float MAX_STEP_V = 1.0f / 1200.0f;  // 1 cent
+static constexpr float DEADBAND_CENTS = 0.3f;
 // update() runs in the control task, the setters in the web/serial task: one lock for all.
 static SemaphoreHandle_t mtx;
 struct Guard {
@@ -52,7 +60,8 @@ void Tuner::begin() {
   s_.mode = (Mode)p.getUChar("mode", (uint8_t)Mode::Hold);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
-  s_.gain = p.getFloat("gain", 0.3f);
+  s_.gain = p.getFloat("gain", DEFAULT_GAIN);
+  if (s_.gain == 0.3f) s_.gain = DEFAULT_GAIN;  // the old (too fast) default from driftlog 2
   s_.maxCorrV = p.getFloat("maxcorr", 0.5f);  // 0.5 V = 600 cents, far more than any drift
   s_.corrV = p.getFloat("corr", 0);           // start where we were before a reboot
   p.end();
@@ -70,8 +79,16 @@ void Tuner::update(const freq::Reading &r) {
   }
   s_.errCents = 1200.0f * log2f(r.hz / s_.targetHz);
   s_.outOfRange = fabsf(s_.errCents) > OUT_OF_RANGE_CENTS;
-  if (s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_) {
-    s_.corrV -= s_.gain * s_.errCents / 1200.0f;
+  // Median of the last 3 errors: one odd reading can't push the pitch around.
+  hist_[nHist_++ % 3] = s_.errCents;
+  float e = s_.errCents;
+  if (nHist_ >= 3) {
+    float a = hist_[0], b = hist_[1], c = hist_[2];
+    e = std::max(std::min(a, b), std::min(std::max(a, b), c));
+  }
+  if (s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_ && fabsf(e) > DEADBAND_CENTS) {
+    float step = constrain(s_.gain * e / 1200.0f, -MAX_STEP_V, MAX_STEP_V);
+    s_.corrV -= step;
     s_.clamped = fabsf(s_.corrV) >= s_.maxCorrV;
     s_.corrV = constrain(s_.corrV, -s_.maxCorrV, s_.maxCorrV);
     apply();
@@ -93,12 +110,14 @@ void Tuner::setMode(Mode m) {
 
 void Tuner::setTarget(float hz) {
   Guard lk;
+  nHist_ = 0;
   s_.targetHz = hz > 0 ? hz : 0;
   settingChanged();
 }
 
 bool Tuner::lockNow() {
   Guard lk;
+  nHist_ = 0;
   if (!s_.signal || s_.lastHz <= 0) return false;
   // Measured with the current output, so keep the correction as it is.
   s_.targetHz = s_.lastHz;
@@ -154,6 +173,7 @@ void Tuner::pause() {
 void Tuner::resume(float targetHz) {
   Guard lk;
   paused_ = false;
+  nHist_ = 0;
   if (targetHz > 0) {
     s_.targetHz = targetHz;
     s_.corrV = 0;
@@ -162,6 +182,17 @@ void Tuner::resume(float targetHz) {
   } else {
     apply();
   }
+}
+
+bool Tuner::snapToNote() {
+  Guard lk;
+  if (!s_.signal || s_.lastHz <= 0) return false;
+  // Nearest equal-tempered note: midi = 69 + 12 * log2(f / 440), rounded.
+  float note = roundf(69.0f + 12.0f * log2f(s_.lastHz / 440.0f));
+  s_.targetHz = 440.0f * powf(2.0f, (note - 69.0f) / 12.0f);
+  nHist_ = 0;
+  settingChanged();
+  return true;
 }
 
 bool Tuner::consumeChanged() {

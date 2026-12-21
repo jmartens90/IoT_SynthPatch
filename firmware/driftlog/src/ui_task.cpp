@@ -76,6 +76,8 @@ class FirmwareHost : public UiHost {
     tuner::tuners[ch].setMode(hold ? tuner::Mode::Hold : tuner::Mode::Free);
   }
   void driftLock(int ch) override { tuner::tuners[ch].lockNow(); }
+  void driftSnap(int ch) override { tuner::tuners[ch].snapToNote(); }
+  void driftSetGain(int ch, float g) override { tuner::tuners[ch].setGain(g); }
   void driftResetCorr(int ch) override { tuner::tuners[ch].resetCorrection(); }
   void setBipolar(bool bi) override { tuner::setBipolar(bi); }
   void tunerOpen(int input) override { tuner::tuners[input].pause(); }
@@ -139,6 +141,7 @@ static UiLive collect() {
     d.targetHz = s.targetHz;
     d.errCents = s.errCents;
     d.corrV = s.corrV;
+    d.gain = s.gain;
     d.outV = s.outV;
     freq::Reading r = freq::latestFast(ch);
     l.in[ch].valid = r.valid;

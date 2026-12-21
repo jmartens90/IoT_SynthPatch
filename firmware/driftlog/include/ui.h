@@ -38,7 +38,7 @@ struct UiLive {
 
   struct Drift {  // one drift-hold loop (0 = J26 -> J23, 1 = J28 -> J22)
     bool hold = true, signal = false, external = false, paused = false, clamped = false;
-    float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0;
+    float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f;
   } drift[2];
   bool bipolar = false;  // SW3
 
@@ -67,6 +67,8 @@ class UiHost {
   virtual void settingsChanged(const patch::Settings &s) = 0;  // engine + save to flash
   virtual void driftSetHold(int ch, bool hold) = 0;
   virtual void driftLock(int ch) = 0;        // target = current frequency
+  virtual void driftSnap(int ch) = 0;        // target = nearest note to the current frequency
+  virtual void driftSetGain(int ch, float g) = 0;  // how fast the loop corrects
   virtual void driftResetCorr(int ch) = 0;
   virtual void setBipolar(bool bi) = 0;       // SW3 position
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input

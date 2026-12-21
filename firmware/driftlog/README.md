@@ -75,12 +75,14 @@ Global: `status, bipolar 0|1, fegain <1|0.27>, flush, days, reboot`.
 
 ## How it works
 
-- `freq.cpp`: I2S at 48 kHz, both channels, DC blocker, rising zero crossings with hysteresis and
-  sub-sample interpolation, counted over 1 s gates with no gaps between gates.
+- `freq.cpp`: I2S at 48 kHz, both channels, DC blocker, 6 kHz low-pass, rising zero crossings with
+  hysteresis (35 % of the peak) and sub-sample interpolation. v3: the periods are checked against their
+  median, so clicks are left out and sine / triangle / saw work as well as square; waves that cross
+  zero 2 or 3 times per cycle are recognised too.
   The time reference is the ESP's crystal (+-10..20 ppm = about 0.03 cent).
 - `tuner.cpp`: class `Tuner`, one object per oscillator, integral controller, `correction -= gain * error / 1200` once a second
-  (1 V = 1200 cents). Gain 0.3 settles in ~10 s and is stable even if the oscillator's
-  V/oct scaling is far off.
+  (1 V = 1200 cents). v3: gain 0.05 (5 %/s, settles in about a minute, "speed" in the Drift hold menu),
+  at most 1 cent of change per second, 0.3 cent dead band, median of the last 3 readings.
 - `datalog.cpp`: 32-byte records, RAM buffer of 4, per-day files.
 - `web.cpp`: page + REST API (`/api/status`, `/api/live`, `/api/hist`, `/log.csv`, `/api/set`).
 - `main.cpp`: a control task (measure, correct, log) separate from the web/OTA loop, so a long
@@ -133,7 +135,9 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
   the box turns green **IN TUNE** and the middle two mute LEDs light (left LEDs = flat, right = sharp).
   While the tuner is open the drift loop of that input is paused (output = base voltage). If you leave the
   tuner while it shows IN TUNE, the drift loop then holds exactly that note.
-- **Drift hold**: Hold/Free, lock to now, reset correction, SW3 range (same as the web page).
+- **Drift hold**: Hold/Free, hold nearest note (snaps the target to the closest C, C#, ...), hold this exact Hz,
+  speed (default 5 %/s), reset correction, SW3 range.
+  Workflow: tune the oscillator with the Tuner (or by ear) close to a note, then "hold nearest note" and leave it in Hold.
 - **Screen**: brightness, turn off after 1/5/15/60 min (never while the tuner is open), rotate 180, turn off now.
 - **WiFi**: On, Power save (radio sleeps between beacons: less current, slower, OTA may stall), Off (no web, no OTA).
   **The log keeps recording in every mode.** At boot WiFi always connects first to get the time (NTP), then goes off.

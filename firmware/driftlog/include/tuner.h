@@ -7,8 +7,9 @@
 //
 // That is an integral controller: it keeps nudging until the error is zero, so the
 // correction voltage in the log IS the oscillator's drift, in volts (x1200 = cents).
-// gain 0.3 removes ~30 % of the remaining error per second: smooth, and stable even when
-// the oscillator's real scaling is off by tens of percent.
+// v3: gain 0.05 removes ~5 % of the remaining error per second (settles in about a minute),
+// with at most 1 cent of change per second, a 0.3 cent dead band and the median of the last
+// 3 readings, so a bad reading can't make the pitch jump.
 //
 // Modes:
 //   Hold - correct as above.
@@ -65,6 +66,7 @@ class Tuner {
   // Tuner screen: output only the base voltage while you turn the oscillator's knob, so the
   // loop doesn't fight you. resume(targetHz): continue, and if targetHz > 0 the new target
   // is that note with a fresh correction (you just tuned the oscillator to it at base).
+  bool snapToNote();         // target = the nearest note (C, C#, ...) to what is measured now
   void pause();
   void resume(float targetHz);
 
@@ -77,6 +79,8 @@ class Tuner {
   bool changed_ = false;
   bool external_ = false;
   bool paused_ = false;
+  float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
+  uint32_t nHist_ = 0;
   uint32_t lastSaveMs_ = 0;
 };
 

@@ -16,6 +16,8 @@ class FakeHost : public UiHost {
   void settingsChanged(const patch::Settings &) override {}
   void driftSetHold(int, bool) override {}
   void driftLock(int) override {}
+  void driftSnap(int) override {}
+  void driftSetGain(int, float) override {}
   void driftResetCorr(int) override {}
   void setBipolar(bool) override {}
   void tunerOpen(int) override {}
