@@ -126,6 +126,7 @@ static uint32_t pendingVersion = 0;
 static Live liveData{};
 static uint8_t mutes = 0;
 static int ledOverride = -1;
+static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
 
 
@@ -282,7 +283,7 @@ static void task(void *) {
       }
       float v = outputs[i].tick(0.001f, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seq.note(),
                                 cfg.midi.zeroNote);
-      if (muted & (1 << i)) v = 0;  // the modulator keeps running, the jack stays at 0 V
+      if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
       l.cv[i] = v;
       if (trig) l.trig |= 1 << i;
@@ -389,10 +390,17 @@ Live live() {
   return liveData;
 }
 
+void setMutes(uint8_t mask) {
+  Lock lk;
+  mutes = mask;
+}
+
 void toggleMute(int out) {
   Lock lk;
   mutes ^= 1 << (out & 7);
 }
+
+void setCalMute(bool on) { calMute = on; }
 
 void setLedOverride(int mask) {
   Lock lk;

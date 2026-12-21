@@ -113,7 +113,7 @@ The log, the drift settings and the WiFi stay as they were.
 | encoder push | select: open the output / item, or start / stop editing a value (the value turns blue while editing) |
 | SW12 (top) | menu (press again = close it); **hold 1 s = screen off / on** |
 | SW13 (bottom) | back (stops editing first) |
-| mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V) |
+| mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V); remembered after a reboot |
 
 With the screen off, the first turn or push only wakes it, so nothing changes blind.
 
@@ -135,9 +135,20 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
   the Gate of an output can be *Clock* (at its note length) or *Sequencer*; LFOs have *Sync to clock*.
 - **Sequencer**: 1..16 steps, step length, gate length, a note or rest per step. V/oct A or B plays it when set
   to *Sequencer* (MIDI page); envelopes on CV outs fire on every step with Gate = *Sequencer*.
-- **Octave trim**: steps the V/oct output through 2..5 octaves, measures each, and shows the octave error in
-  cents per octave (trim to 0 with the scale trimmer) and an HF warning when the top octave bends away.
-  Tell it once what a clockwise turn does ("CW turn makes": wider / narrower) and it says which way to turn.
+- **VCO calibration**: for the oscillator's own trimmers, before any digital correction. While open: that
+  input's pitch loop is off (correction 0 V), and all CV outputs are held at 0 V ("Mute CV outs", so an LFO on
+  FM can't spoil it).
+  - *Scale*: the V/oct steps 0..5 octaves up (always upwards, settling after each step, median of 4-10 readings).
+    A point with too few readings is *no signal*, one that spreads more than *Max jitter* is *unstable*; neither
+    is ever used. Per octave: its error (width - 1200 ct) with ok / wide / narrow, and the cumulative error.
+    *MAIN SCALE* = slope of a straight line through the lower octaves - 1200 (ct/oct); *HF* = how far the top
+    point is off that line. Advice: SCALE TOO WIDE/NARROW (with CW/CCW once "SCALE CW makes" is set),
+    TOP SHARP/FLAT -> HF trim (R50 on the Erica VCO3), NONLINEAR, UNSTABLE (results flip between sweeps),
+    INVALID (which octave and why), TRACKING OK (+ TUNE offset vs "Low note"). A new verdict needs two sweeps in a
+    row (hysteresis). Run continuously, or one sweep + "Measure again".
+  - *Octave switch*: holds the V/oct still; flip the VCO's octave switch and it shows each jump's error from a
+    whole number of octaves -> OCTAVE trimmer.
+  - Maths: include/vcocal.h, tested by tools/test_vcocal.cpp.
 - **Pitch hold / quantize**: per oscillator *Free*, *Hold* (slow drift hold) or *Quantize*: 20 times a second
   the pitch is pulled to the nearest semitone; *speed* = how much of the way per 50 ms, *amount* = how close
   (100 % = on the note). Also works while MIDI or the sequencer plays the V/oct.

@@ -17,6 +17,7 @@ class FakeHost : public UiHost {
   void driftSetMode(int, int) override {}
   void trimVolts(int, float v) override { trimV = v; }
   float trimV = 0;
+  void calMute(bool) override {}
   void driftSetQuant(int, float, float) override {}
   void driftLock(int) override {}
   void driftSnap(int) override {}
@@ -156,15 +157,15 @@ int main(int argc, char **argv) {
   save(c, dir + "13_tuner_in.ppm");
   ui.back();
   ui.turn(1);
-  ui.press();  // octave trim
-  // A made-up oscillator: octaves 4.2 cents too wide, the top one 8 cents flat (HF droop)
+  ui.press();  // VCO calibration
+  // A made-up VCO: main scale 1 cent narrow, the top octaves going wide (HF)
   for (int k = 10; k < 400; k++) {
     float v = host.trimV;
-    double cents = v * (1200 + 4.2) - (v >= 2.5f ? 8 : 0);
-    l.in[0] = {true, (float)(55.0 * std::pow(2.0, cents / 1200)), 2.0f, (uint32_t)k};
+    double cents = v * (1200 - 1.0) + 16.0 * (v / 5) * (v / 5) * (v / 5) + 0.2 * std::sin(k * 1.7);
+    l.in[0] = {true, (float)(65.6 * std::pow(2.0, cents / 1200)), 2.0f, (uint32_t)k};
     ui.draw(c, l);
   }
-  save(c, dir + "14_octave_trim.ppm");
+  save(c, dir + "14_vco_cal.ppm");
   ui.back();
   ui.turn(1);
   ui.press();  // pitch hold / quantize

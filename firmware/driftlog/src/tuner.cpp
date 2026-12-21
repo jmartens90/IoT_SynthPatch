@@ -103,7 +103,11 @@ void Tuner::update(const freq::Reading &r) {
     float a = hist_[0], b = hist_[1], c = hist_[2];
     e = std::max(std::min(a, b), std::min(std::max(a, b), c));
   }
-  bool active = s_.mode == Mode::Hold && !s_.outOfRange && !external_ && !paused_;
+  // Modulation (an LFO on FM, vibrato) makes the readings jump around. The loop must not
+  // chase that: if the last 3 readings spread more than 10 cents, it waits.
+  bool modulated = nHist_ >= 3 && std::max(hist_[0], std::max(hist_[1], hist_[2])) -
+                                          std::min(hist_[0], std::min(hist_[1], hist_[2])) > 10.0f;
+  bool active = s_.mode == Mode::Hold && !s_.outOfRange && !modulated && !external_ && !paused_;
   if (active && fabsf(e) > DEADBAND_CENTS) {
     if (chkN_ == 0) { chkCorr0_ = s_.corrV; chkErr0_ = e; }
     float step = constrain(s_.gain * e / 1200.0f, -MAX_STEP_V, MAX_STEP_V);

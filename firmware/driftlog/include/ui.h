@@ -83,7 +83,8 @@ class UiHost {
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
-  virtual void trimVolts(int input, float volts) = 0;  // octave trim: exact V/oct voltage (NAN = base)
+  virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
+  virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual void toggleMute(int out) = 0;
   virtual void screenOff() = 0;
 };

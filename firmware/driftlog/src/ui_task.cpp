@@ -88,6 +88,7 @@ class FirmwareHost : public UiHost {
   void tunerOpen(int input) override { tuner::tuners[input].pause(); }
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
+  void calMute(bool on) override { modengine::setCalMute(on); }
   void tunerLeds(int mask) override {
     if (mask == leds_) return;
     leds_ = mask;
@@ -289,6 +290,30 @@ static void task(void *) {
 
     // --- save settings 3 s after the last change
     if (dirty && now - dirtyMs > 3000) save();
+
+    // --- the mute buttons are remembered too (an LFO you muted stays muted after a
+    //     power cycle or a firmware update), also saved 3 s after the last press
+    {
+      static uint8_t savedMutes = 0xFF;
+      static uint32_t mutesChangedMs = 0;
+      static bool mutesInit = false;
+      uint8_t m = modengine::live().mutes;
+      if (!mutesInit) {
+        savedMutes = m;
+        mutesInit = true;
+      } else if (m != savedMutes) {
+        if (!mutesChangedMs) mutesChangedMs = now;
+        if (now - mutesChangedMs > 3000) {
+          Preferences p;
+          if (p.begin("app", false)) {
+            p.putUChar("mutes", m);
+            p.end();
+          }
+          savedMutes = m;
+          mutesChangedMs = 0;
+        }
+      }
+    }
   }
 }
 
@@ -302,6 +327,13 @@ const patch::Settings &begin() {
 
 void start() {
   lastInputMs = millis();
+  {
+    Preferences p;  // the mutes from before the reboot
+    if (p.begin("app", true)) {
+      modengine::setMutes(p.getUChar("mutes", 0));
+      p.end();
+    }
+  }
   // Core 0 (next to WiFi), low priority: drawing may take its time, the 1 kHz engine on core 1
   // never waits for it.
   xTaskCreatePinnedToCore(task, "ui", 8192, nullptr, 2, nullptr, 0);

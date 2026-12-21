@@ -23,7 +23,7 @@ constexpr uint8_t SIGNAL = 2;     // at least one valid frequency reading in the
 constexpr uint8_t CHANGED = 4;    // a setting (target, mode, base...) changed in the interval
 constexpr uint8_t CLAMPED = 8;    // correction hit its limit
 constexpr uint8_t BOOT = 16;      // first record after a (re)boot
-constexpr uint8_t OUTRANGE = 32;  // error > 300 cents, loop paused
+constexpr uint8_t OUTRANGE = 32;  // error > 100 cents (300 before v3), loop paused
 }  // namespace flag
 
 #pragma pack(push, 1)

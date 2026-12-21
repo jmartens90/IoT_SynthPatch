@@ -1,6 +1,6 @@
 #include "ui.h"
 
-#include "octavetrim.h"
+#include "vcocal.h"
 
 #include <algorithm>
 #include <cmath>
@@ -458,136 +458,243 @@ class SeqPage : public MenuPage {
   const SeqCfg *seq_;
 };
 
-// ---------------------------------------------------------------- octave trim guide
-// Steps the V/oct output through the octaves, measures every one and says how far the
-// oscillator's octaves are off, so you can set its scale trimmer (and HF trimmer) quickly.
-// The maths is in octavetrim.h. Patch: osc audio -> IN L, V/oct from the jack paired with L
-// (Pitch hold -> Pairing), push "Input" for R.
-class TrimPage : public MenuPage {
+// ---------------------------------------------------------------- VCO calibration
+// Measures how one oscillator tracks 1 V/oct and says which trimmer to turn (maths and
+// diagnosis in vcocal.h). While this page is open:
+//   - the pitch loop of that input is paused and the V/oct jack is driven by this page only
+//     (no hold correction, no quantizer: correction = 0)
+//   - all CV outputs are held at 0 V (if "Mute CV outs" = Yes), so an LFO patched to FM
+//     can't spoil the measurement
+// Patch: oscillator audio -> IN L (or R), its V/oct from the jack paired with that input.
+// Two measurements:
+//   Scale          - steps the V/oct 0, 1, 2 ... octaves up and grades every octave
+//   Octave switch  - holds the V/oct still; flip the VCO's octave switch and it measures
+//                    each jump (should be a whole number of octaves): that's the OCTAVE trimmer
+class CalPage : public MenuPage {
  public:
-  explicit TrimPage(Ui &ui) : MenuPage("Octave trim"), ui_(ui) {
+  explicit CalPage(Ui &ui) : MenuPage("VCO calibration"), ui_(ui) {
+    using S = Number::Scale;
     add(std::make_unique<Choice>("Input", std::vector<std::string>{"L", "R"}, [this] { return input_; },
                                  [this](int v) { switchInput(v); }));
+    add(std::make_unique<Choice>("Measure", std::vector<std::string>{"Scale", "Octave switch"},
+                                 [this] { return mode_; },
+                                 [this](int v) {
+                                   mode_ = v;
+                                   restart();
+                                 }));
+    add(std::make_unique<Choice>("Run", std::vector<std::string>{"continuous", "one sweep"}, [this] { return single_; },
+                                 [this](int v) {
+                                   single_ = v;
+                                   restart();
+                                 }))
+        ->showIf([this] { return mode_ == 0; });
+    add(std::make_unique<Action>("Measure again", [this](Ui &) { restart(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && single_; });
     add(std::make_unique<Number>("Octaves", [this] { return (float)span_; },
                                  [this](float v) {
                                    span_ = (int)v;
                                    restart();
                                  },
-                                 2, 5, 1, Number::Scale::Linear, "", 0));
-    // Slower = more settling time and more readings per octave: steadier numbers.
-    add(std::make_unique<Choice>("Speed", std::vector<std::string>{"fast", "normal", "slow"},
-                                 [this] { return speed_; },
+                                 2, 5, 1, S::Linear, "", 0))
+        ->showIf([this] { return mode_ == 0; });
+    // Settling after each step / readings (0.25 s each) per octave
+    add(std::make_unique<Choice>("Speed", std::vector<std::string>{"fast", "normal", "slow"}, [this] { return speed_; },
                                  [this](int v) {
                                    speed_ = v;
                                    restart();
-                                 }));
-    add(std::make_unique<Choice>("CW turn makes", std::vector<std::string>{"?", "wider", "narrower"},
+                                 }))
+        ->showIf([this] { return mode_ == 0; });
+    add(std::make_unique<Number>("Tolerance", [this] { return cal_.config().tol; },
+                                 [this](float v) { cal_.config().tol = v; }, 0.5f, 10, 0.5f, S::Linear, "ct", 1));
+    add(std::make_unique<Number>("Max jitter", [this] { return cal_.config().jitterMax; },
+                                 [this](float v) { cal_.config().jitterMax = v; }, 0.5f, 20, 0.5f, S::Linear, "ct", 1));
+    // The note the lowest point should be (for labels and the TUNE offset only:
+    // the tracking results don't depend on it).
+    std::vector<std::string> notes;
+    for (int n = 24; n <= 60; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("Low note", notes, [this] { return ref_ - 24; }, [this](int v) { ref_ = 24 + v; }));
+    add(std::make_unique<Choice>("SCALE CW makes", std::vector<std::string>{"?", "wider", "narrower"},
                                  [this] { return (int)ui_.settings().trimDir[input_]; },
                                  [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Mute CV outs", std::vector<std::string>{"No", "Yes"}, [this] { return (int)mute_; },
+                                 [this](int v) {
+                                   mute_ = v;
+                                   ui_.host().calMute(mute_);
+                                 }));
   }
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
-    ui.host().tunerOpen(input_);  // pause that pitch loop: this page owns the V/oct jack now
+    ui.host().tunerOpen(input_);  // pitch loop paused, correction off: this page owns the jack
+    ui.host().calMute(mute_);
     restart();
   }
   void leave(Ui &ui) override {
+    ui.host().calMute(false);
     ui.host().trimVolts(input_, NAN);
     ui.host().tunerClose(input_, 0);
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    step(l);
+    bipolar_ = l.bipolar;
     if (l.drift[input_].external) {
-      c.text(10, y + 20, "MIDI / sequencer plays this V/oct.", col::WARN);
-      c.text(10, y + 40, "Set it to Drift hold in MIDI first.", col::DIM);
-      return 110;
+      c.text(8, y + 10, "MIDI / sequencer plays this V/oct:", col::WARN);
+      c.text(8, y + 28, "set it to Drift hold (MIDI page).", col::DIM);
+      return 60;
     }
-    // Bottom note: tune this to an A (or any note) with the coarse knob first.
-    if (t_.have(0)) {
-      double midi = 69 + 12 * std::log2(t_.hz(0) / 440.0);
-      int n = (int)std::lround(midi);
-      c.text(10, y + 4, "low " + noteName(n) + fmt(" %+.0f ct", (midi - n) * 100), col::DIM);
-    } else {
-      c.text(10, y + 4, l.in[input_].valid ? "measuring..." : "no signal", col::DIM);
-    }
-    // One small bar per octave: how far it is off (up = sharp). The one measured now is orange.
-    for (int k = 1; k <= t_.span(); k++) {
-      int x = 150 + (k - 1) * 34, mid = y + 12;
-      double d = t_.dev(k);
-      int h = (int)std::max(-10.0, std::min(10.0, d * 2));  // 1 px = 0.5 cent
-      uint16_t cc = k == pt_ ? col::ACCENT : std::fabs(d) < 2 ? col::GOOD : col::WARN;
-      if (t_.have(k)) c.fillRect(x, h > 0 ? mid - h : mid, 24, std::max(1, std::abs(h)), cc);
-      else c.hline(x, mid, 24, col::LINE);
-    }
-    if (!t_.ready()) return 110;
-
-    // The big number: cents per octave. Trim this to 0.
-    double s = t_.scale();
-    uint16_t sc = std::fabs(s) < 1 ? col::GOOD : std::fabs(s) < 5 ? col::WARN : col::BAD;
-    c.text(10, y + 28, fmt("%+.1f", s), sc, Font::Big);
-    c.text(130, y + 32, fmt("ct/oct  noise %.1f", t_.noise()), col::DIM);
-    std::string what = std::fabs(s) < 1 ? "octaves OK" : s > 0 ? "octaves too WIDE" : "octaves too NARROW";
-    c.text(130, y + 50, what, sc);
-    // Which way to turn: known once you told the page what a clockwise turn does.
-    uint8_t dir = ui_.settings().trimDir[input_];
-    std::string turn;
-    if (std::fabs(s) >= 1) {
-      if (dir == 0) turn = "turn scale trim to 0";
-      else {
-        bool cw = (dir == 1) != (s > 0);  // CW widens and we're narrow, or CW narrows and we're wide
-        turn = std::string("scale trim: ") + (cw ? "CLOCKWISE" : "COUNTER-CW");
-      }
-    }
-    c.text(10, y + 70, turn, col::TEXT);
-    double hf = t_.hf();
-    if (t_.span() >= 3 && std::fabs(hf) > 3)
-      c.text(10, y + 88, fmt("top octave %+.0f ct: HF trim", hf), col::WARN);
-    return 110;
+    return mode_ == 0 ? scaleView(c, l, y) : switchView(c, l, y);
   }
 
  private:
-  // The measuring loop, run at every frame. Per octave:
-  //   1. put its voltage on the jack (one octave up or down from the last one: small steps
-  //      settle faster than a jump over the whole range)
-  //   2. wait `settle` readings: the oscillator core needs time after a pitch change (the
-  //      exponential converter's transistors warm up or cool down a little)
-  //   3. take the median of `avg` readings (0.25 s each) as this octave's pitch
-  // and then the next octave: 0, 1, 2, 3, 2, 1, 0, 1 ...
+  // ---- scale measurement
+  int scaleView(Canvas &c, const UiLive &l, int y) {
+    step(l);
+    const int rowH = 17;
+    // One row per octave interval: "C2-C3   -2.1 ct  narrow"
+    for (int k = 1; k <= cal_.span(); k++) {
+      int ry = y + 2 + (k - 1) * rowH;
+      std::string lbl = noteName(ref_ + 12 * (k - 1)) + "-" + noteName(ref_ + 12 * k);
+      c.text(8, ry, lbl, k == pt_ && running_ ? col::ACCENT : col::DIM);
+      if (cal_.sweeps() == 0 || cal_.state(k) != VcoCal::PointState::Ok || cal_.state(k - 1) != VcoCal::PointState::Ok) {
+        c.text(120, ry, cal_.sweeps() ? cal_.pointProblem(cal_.state(k) != VcoCal::PointState::Ok ? k : k - 1) : "-",
+               col::LINE);
+        continue;
+      }
+      double e = cal_.octErr(k);
+      uint16_t cc = std::fabs(e) <= 1 ? col::GOOD : std::fabs(e) <= cal_.config().tol ? col::TEXT : col::WARN;
+      c.text(170, ry, fmt("%+.1f ct", e), cc, Font::Small, Align::Right);
+      const char *w = std::fabs(e) <= cal_.config().tol ? "ok" : e > 0 ? "wide" : "narrow";
+      c.text(184, ry, w, cc);
+      c.text(Canvas::W - 6, ry, fmt("%+.0f", cal_.cumulative(k)), col::LINE, Font::Small, Align::Right);  // cumulative
+    }
+    int yy = y + 4 + cal_.span() * rowH;
+    if (cal_.sweeps() == 0) {
+      c.text(8, yy, l.in[input_].valid ? "measuring octave " + std::to_string(pt_) + " ..." : "no signal on the input",
+             col::DIM);
+      c.hline(0, yy + 38, Canvas::W, col::LINE);
+      return yy + 41 - y;
+    }
+    // Main scale + verdict + what to do
+    bool valid = cal_.badPoint() < 0;
+    if (valid) {
+      c.text(8, yy, fmt("MAIN SCALE %+.1f ct/oct", cal_.scale()), col::TEXT);
+      if (cal_.span() > cal_.lowerTop()) c.text(Canvas::W - 6, yy, fmt("HF %+.1f", cal_.hf()), col::DIM, Font::Small, Align::Right);
+    }
+    VcoCal::Verdict v = cal_.verdict();
+    uint16_t vc = v == VcoCal::Verdict::Ok ? col::GOOD : (v == VcoCal::Verdict::Invalid || v == VcoCal::Verdict::Unstable) ? col::BAD : col::WARN;
+    c.text(8, yy + 18, advice(v), vc);
+    c.hline(0, yy + 38, Canvas::W, col::LINE);
+    return yy + 41 - y;
+  }
+
+  std::string advice(VcoCal::Verdict v) const {
+    using V = VcoCal::Verdict;
+    uint8_t dir = ui_.settings().trimDir[input_];
+    auto turn = [dir](bool needWider) -> std::string {
+      if (!dir) return "";
+      bool cw = (dir == 1) == needWider;  // CW widens and we need wider, or CW narrows and we need narrower
+      return cw ? " CW" : " CCW";
+    };
+    switch (v) {
+      case V::Invalid: return "INVALID: octave " + std::to_string(cal_.badPoint()) + " " + cal_.pointProblem(cal_.badPoint());
+      case V::Unstable: return "UNSTABLE: results flip, check FM/warm-up";
+      case V::ScaleWide: return "SCALE TOO WIDE: turn SCALE" + turn(false);
+      case V::ScaleNarrow: return "SCALE TOO NARROW: turn SCALE" + turn(true);
+      case V::HfSharp: return "TOP SHARP: HF trim (R50)";
+      case V::HfFlat: return "TOP FLAT: HF trim (R50)";
+      case V::Nonlinear: return "NONLINEAR: narrow + wide octaves";
+      case V::Ok: {
+        // Tracking is fine: how far is the low point from its note? (TUNE)
+        double off = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (ref_ - 69) / 12.0)));
+        off -= 1200.0 * std::round(off / 1200.0);
+        if (std::fabs(off) > cal_.config().tol) return fmt("TRACKING OK, TUNE %+.0f ct", off);
+        return "TRACKING OK";
+      }
+      default: return "";
+    }
+  }
+
+  // The measuring loop, once per frame: set the voltage, wait `settle` readings, collect `avg`
+  // readings, next octave. Always upwards; back at the bottom it waits 3x longer (big step).
   void step(const UiLive &l) {
+    static const int SETTLE[3] = {2, 4, 8}, AVG[3] = {4, 6, 10};  // in 0.25 s readings
     const UiLive::Input &in = l.in[input_];
-    bipolar_ = l.bipolar;
-    static const int SETTLE[3] = {1, 3, 6}, AVG[3] = {2, 4, 8};  // fast / normal / slow
-    if (waitSeq_ == 0) {  // just (re)started: put octave 0 on the jack
-      setPoint(0, in.seq);
+    if (!running_) return;
+    if (waitSeq_ == 0) {
+      setPoint(0, in.seq, SETTLE[speed_] * 3);
       return;
     }
-    if (in.seq == lastSeq_) return;  // no new reading yet
+    if (in.seq == lastSeq_) return;
     lastSeq_ = in.seq;
-    if (in.seq < waitSeq_ + SETTLE[speed_]) return;  // still settling
-    if (in.valid && nGot_ < 8) got_[nGot_++] = in.hz;
-    if (in.seq < waitSeq_ + SETTLE[speed_] + AVG[speed_]) return;
-    if (nGot_) {
-      std::sort(got_, got_ + nGot_);
-      t_.set(pt_, got_[nGot_ / 2]);
+    if (in.seq < waitSeq_) return;  // settling
+    cal_.addReading(in.valid, in.hz);
+    if (++got_ < AVG[speed_]) return;
+    cal_.endPoint(pt_);
+    if (pt_ < cal_.span()) {
+      setPoint(pt_ + 1, in.seq, SETTLE[speed_]);
+      return;
     }
-    // ping-pong through the octaves
-    int next = pt_ + (up_ ? 1 : -1);
-    if (next > t_.span()) { up_ = false; next = t_.span() - 1; }
-    if (next < 0) { up_ = true; next = 1; }
-    setPoint(next, in.seq);
+    cal_.analyse();
+    if (single_) {
+      running_ = false;
+      setPoint(0, in.seq, 0);  // park at the low note
+      return;
+    }
+    setPoint(0, in.seq, SETTLE[speed_] * 3);
   }
-  void setPoint(int k, uint32_t seqNow) {
+  void setPoint(int k, uint32_t seqNow, int settle) {
     pt_ = k;
-    nGot_ = 0;
-    ui_.host().trimVolts(input_, l0() + k);
-    waitSeq_ = seqNow + 1;  // the reading running now is mixed: settling starts after it
+    got_ = 0;
+    cal_.beginPoint();
+    ui_.host().trimVolts(input_, low() + k);
+    waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
   }
-  float l0() const { return bipolar_ ? -2.0f : 0.0f; }  // lowest octave's voltage (SW3)
+  float low() const { return bipolar_ ? -2.0f : 0.0f; }  // lowest point's voltage (SW3)
+
+  // ---- octave switch check
+  int switchView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Input &in = l.in[input_];
+    if (waitSeq_ == 0) {  // hold the V/oct still in the middle of the range
+      ui_.host().trimVolts(input_, low() + 1);
+      waitSeq_ = 1;
+    }
+    if (in.seq != lastSeq_ && in.valid) {
+      lastSeq_ = in.seq;
+      hist_[nHist_++ % 4] = 1200.0 * std::log2(in.hz / 440.0);  // cents from A4
+      if (nHist_ >= 4) {
+        double lo = *std::min_element(hist_, hist_ + 4), hi = *std::max_element(hist_, hist_ + 4);
+        if (hi - lo < cal_.config().jitterMax) {  // 1 s steady: a stable pitch
+          double now = (lo + hi) / 2;
+          if (haveStable_ && std::fabs(now - stable_) > 600) {  // the switch was flipped
+            jump_ = now - stable_;
+            haveJump_ = true;
+          }
+          stable_ = now;
+          haveStable_ = true;
+        }
+      }
+    }
+    c.text(8, y + 4, in.valid ? noteName((int)std::lround(69 + 12 * std::log2(in.hz / 440.0))) + fmt("  %.2f Hz", in.hz)
+                              : std::string("no signal"),
+           col::TEXT);
+    c.text(8, y + 24, "Flip the VCO's octave switch, wait 1 s.", col::DIM);
+    if (haveJump_) {
+      int oct = (int)std::lround(jump_ / 1200.0);
+      double dev = jump_ - oct * 1200.0;
+      uint16_t cc = std::fabs(dev) <= cal_.config().tol ? col::GOOD : col::WARN;
+      c.text(8, y + 48, fmt("last step %+.0f oct", oct) + fmt("  %+.1f ct", dev), cc);
+      c.text(8, y + 66, std::fabs(dev) <= cal_.config().tol ? "OCTAVE switch OK" : "adjust the OCTAVE trimmer", cc);
+    }
+    c.hline(0, y + 88, Canvas::W, col::LINE);
+    return 91;
+  }
+
   void restart() {
-    t_.reset(span_);
+    cal_.reset(span_);
     waitSeq_ = 0;
-    up_ = true;
+    running_ = true;
+    nHist_ = 0;
+    haveStable_ = haveJump_ = false;
   }
   void switchInput(int v) {
     if (v == input_) return;
@@ -597,13 +704,16 @@ class TrimPage : public MenuPage {
     ui_.host().tunerOpen(input_);
     restart();
   }
+
   Ui &ui_;
-  OctaveTrim t_;
-  int input_ = 0, span_ = 3, pt_ = 0;
+  VcoCal cal_;
+  int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 1, ref_ = 36, pt_ = 0, got_ = 0;
+  bool mute_ = true, running_ = true, bipolar_ = false;
   uint32_t waitSeq_ = 0, lastSeq_ = 0;
-  bool bipolar_ = false, up_ = true;
-  int speed_ = 1, nGot_ = 0;  // 0 fast, 1 normal, 2 slow
-  float got_[8] = {};
+  // octave switch
+  double hist_[4] = {}, stable_ = 0, jump_ = 0;
+  uint32_t nHist_ = 0;
+  bool haveStable_ = false, haveJump_ = false;
 };
 
 // ---------------------------------------------------------------- drift hold
@@ -908,7 +1018,7 @@ void Ui::build() {
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Sequencer", seq_));
   main->add(std::make_unique<Link>("Tuner", tuner_));
-  main->add(std::make_unique<Link>("Octave trim", make(std::make_unique<TrimPage>(*this))));
+  main->add(std::make_unique<Link>("VCO calibration", make(std::make_unique<CalPage>(*this))));
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));
   main->add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));

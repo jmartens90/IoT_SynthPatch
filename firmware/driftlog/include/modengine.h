@@ -45,7 +45,10 @@ void begin(const patch::Settings &s);  // starts the 1 kHz task
 void apply(const patch::Settings &s);  // new settings (thread-safe)
 Live live();
 void toggleMute(int out);
+void setMutes(uint8_t mask);  // at boot: the saved mutes
 // The tuner screen uses the 8 mute LEDs as a meter: -1 = normal (mute LEDs), else a bit mask.
 void setLedOverride(int mask);
+// VCO calibration: hold all CV outputs at 0 V (the modulators keep running silently).
+void setCalMute(bool on);
 
 }  // namespace modengine
