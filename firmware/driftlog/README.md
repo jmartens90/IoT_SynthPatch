@@ -138,7 +138,7 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 - **VCO calibration**: for the oscillator's own trimmers, before any digital correction. While open: that
   input's pitch loop is off (correction 0 V), and all CV outputs are held at 0 V ("Mute CV outs", so an LFO on
   FM can't spoil it).
-  - *Scale*: the V/oct steps 0..5 octaves up (always upwards, settling after each step, median of 4-10 readings).
+  - *Scale*: step 1, tune the VCO to "Low note" with the jack at exactly 0 V; step 2, "Start measuring": the V/oct steps 0..5 V up (always upwards, settling after each step, median of 4-10 readings).
     A point with too few readings is *no signal*, one that spreads more than *Max jitter* is *unstable*; neither
     is ever used. Per octave: its error (width - 1200 ct) with ok / wide / narrow, and the cumulative error.
     *MAIN SCALE* = slope of a straight line through the lower octaves - 1200 (ct/oct); *HF* = how far the top

@@ -482,18 +482,20 @@ class CalPage : public MenuPage {
                                    mode_ = v;
                                    restart();
                                  }));
+    // Step 1: tune the oscillator to "Low note" at 0 V with its own knob. Step 2: measure.
+    add(std::make_unique<Action>("Start measuring", [this](Ui &) { startMeasuring(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && tuning_; });
+    add(std::make_unique<Action>("Tune again", [this](Ui &) { restart(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && !tuning_; });
     add(std::make_unique<Choice>("Run", std::vector<std::string>{"continuous", "one sweep"}, [this] { return single_; },
-                                 [this](int v) {
-                                   single_ = v;
-                                   restart();
-                                 }))
+                                 [this](int v) { single_ = v; }))
         ->showIf([this] { return mode_ == 0; });
-    add(std::make_unique<Action>("Measure again", [this](Ui &) { restart(); }, nullptr))
-        ->showIf([this] { return mode_ == 0 && single_; });
+    add(std::make_unique<Action>("Measure again", [this](Ui &) { startMeasuring(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && single_ && !tuning_; });
     add(std::make_unique<Number>("Octaves", [this] { return (float)span_; },
                                  [this](float v) {
                                    span_ = (int)v;
-                                   restart();
+                                   if (!tuning_) startMeasuring();
                                  },
                                  2, 5, 1, S::Linear, "", 0))
         ->showIf([this] { return mode_ == 0; });
@@ -501,7 +503,7 @@ class CalPage : public MenuPage {
     add(std::make_unique<Choice>("Speed", std::vector<std::string>{"fast", "normal", "slow"}, [this] { return speed_; },
                                  [this](int v) {
                                    speed_ = v;
-                                   restart();
+                                   if (!tuning_) startMeasuring();
                                  }))
         ->showIf([this] { return mode_ == 0; });
     add(std::make_unique<Number>("Tolerance", [this] { return cal_.config().tol; },
@@ -542,10 +544,39 @@ class CalPage : public MenuPage {
       c.text(8, y + 28, "set it to Drift hold (MIDI page).", col::DIM);
       return 60;
     }
+    if (mode_ == 0 && tuning_) return tuneView(c, l, y);
     return mode_ == 0 ? scaleView(c, l, y) : switchView(c, l, y);
   }
 
  private:
+  // ---- step 1: tune to the low note at 0 V, so every octave after it is a sensible voltage
+  int tuneView(Canvas &c, const UiLive &l, int y) {
+    if (waitSeq_ == 0) {
+      ui_.host().trimVolts(input_, 0.0f);
+      waitSeq_ = 1;
+    }
+    const UiLive::Input &in = l.in[input_];
+    c.text(8, y + 2, "1. Tune the VCO to " + noteName(ref_) + " with its knob", col::TEXT);
+    c.text(8, y + 20, std::string("   V/oct out 0.00 V, SW3 menu: ") + (l.bipolar ? "-5..+5" : "0..10"), col::DIM);
+    if (!in.valid) {
+      c.text(8, y + 44, "no signal on the input", col::DIM);
+    } else {
+      double midi = 69 + 12 * std::log2(in.hz / 440.0);
+      double off = (midi - ref_) * 100;  // cents from the low note
+      int n = (int)std::lround(midi);
+      uint16_t cc = std::fabs(off) < 5 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
+      c.text(8, y + 40, noteName(n), col::TEXT, Font::Big);
+      c.text(110, y + 48, fmt("%+.1f ct from ", off) + noteName(ref_), cc);
+      // Far below anything musical: the jack is probably at -5 V (SW3 and the menu disagree)
+      if (in.hz < 20) c.text(8, y + 80, "very low: check SW3 vs Pitch hold > SW3 range", col::BAD);
+      else if (std::fabs(off) >= 600) c.text(8, y + 80, std::fabs(off) > 3000 ? "octaves off: check SW3 setting"
+                                                                             : "turn the VCO's tune / octave", col::WARN);
+    }
+    c.text(8, y + 98, "2. then: Start measuring", col::DIM);
+    c.hline(0, y + 118, Canvas::W, col::LINE);
+    return 121;
+  }
+
   // ---- scale measurement
   int scaleView(Canvas &c, const UiLive &l, int y) {
     step(l);
@@ -649,7 +680,8 @@ class CalPage : public MenuPage {
     ui_.host().trimVolts(input_, low() + k);
     waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
   }
-  float low() const { return bipolar_ ? -2.0f : 0.0f; }  // lowest point's voltage (SW3)
+  // The lowest point is always 0 V, where you tuned the low note. 0..5 V fits both SW3 ranges.
+  float low() const { return 0.0f; }
 
   // ---- octave switch check
   int switchView(Canvas &c, const UiLive &l, int y) {
@@ -689,12 +721,19 @@ class CalPage : public MenuPage {
     return 91;
   }
 
-  void restart() {
+  void restart() {  // back to step 1 (tuning)
     cal_.reset(span_);
     waitSeq_ = 0;
-    running_ = true;
+    tuning_ = true;
+    running_ = false;
     nHist_ = 0;
     haveStable_ = haveJump_ = false;
+  }
+  void startMeasuring() {
+    cal_.reset(span_);
+    waitSeq_ = 0;
+    tuning_ = false;
+    running_ = true;
   }
   void switchInput(int v) {
     if (v == input_) return;
@@ -708,7 +747,7 @@ class CalPage : public MenuPage {
   Ui &ui_;
   VcoCal cal_;
   int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 1, ref_ = 36, pt_ = 0, got_ = 0;
-  bool mute_ = true, running_ = true, bipolar_ = false;
+  bool mute_ = true, running_ = false, bipolar_ = false, tuning_ = true;
   uint32_t waitSeq_ = 0, lastSeq_ = 0;
   // octave switch
   double hist_[4] = {}, stable_ = 0, jump_ = 0;

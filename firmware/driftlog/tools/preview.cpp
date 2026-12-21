@@ -157,7 +157,13 @@ int main(int argc, char **argv) {
   save(c, dir + "13_tuner_in.ppm");
   ui.back();
   ui.turn(1);
-  ui.press();  // VCO calibration
+  ui.press();  // VCO calibration: step 1, tuning
+  l.in[0] = {true, 64.9f, 2.0f, 3};
+  ui.draw(c, l);
+  save(c, dir + "14a_vco_cal_tune.ppm");
+  ui.turn(2);
+  ui.press();  // "Start measuring"
+  ui.turn(-2);
   // A made-up VCO: main scale 1 cent narrow, the top octaves going wide (HF)
   for (int k = 10; k < 400; k++) {
     float v = host.trimV;
