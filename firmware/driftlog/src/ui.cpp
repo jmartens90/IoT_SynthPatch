@@ -453,6 +453,13 @@ static std::vector<std::string> seqNoteNames() {
 class SeqPage : public MenuPage {
  public:
   explicit SeqPage(Ui &ui) : MenuPage("Sequencer") {
+    // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
+    // (or to the sequencer) is through the MIDI page.
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
     SeqCfg *q = &ui.settings().seq;
     seq_ = q;
     add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
@@ -556,6 +563,7 @@ class CalPage : public MenuPage {
   }
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
+    takeJack();
     ui.host().tunerOpen(input_);  // pitch loop paused, correction off: this page owns the jack
     ui.host().calMute(mute_);
     restart();
@@ -564,6 +572,7 @@ class CalPage : public MenuPage {
     ui.host().calMute(false);
     ui.host().trimVolts(input_, NAN);
     ui.host().tunerClose(input_, 0);
+    giveJackBack();
   }
 
  protected:
@@ -798,10 +807,29 @@ class CalPage : public MenuPage {
     if (v == input_) return;
     ui_.host().trimVolts(input_, NAN);
     ui_.host().tunerClose(input_, 0);
+    giveJackBack();
     input_ = v;
+    takeJack();
     ui_.host().tunerOpen(input_);
     restart();
   }
+  // The calibration needs the V/oct jack of this input. If MIDI or the sequencer plays it,
+  // switch it to Drift hold while this page is open, and back to what it was when you leave.
+  void takeJack() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    tookFrom_ = f;
+    if (f == VoctFunc::Drift) return;
+    f = VoctFunc::Drift;
+    ui_.changed();
+  }
+  void giveJackBack() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    if (tookFrom_ == VoctFunc::Drift || f != VoctFunc::Drift) return;
+    f = tookFrom_;
+    tookFrom_ = VoctFunc::Drift;
+    ui_.changed();
+  }
+  VoctFunc tookFrom_ = VoctFunc::Drift;
 
   Ui &ui_;
   VcoCal cal_;
@@ -820,6 +848,13 @@ class CalPage : public MenuPage {
 class DriftPage : public MenuPage {
  public:
   explicit DriftPage(Ui &ui) : MenuPage("Pitch hold / quantize") {
+    // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
+    // (or to the sequencer) is through the MIDI page.
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
     for (int ch = 0; ch < 2; ch++) {
       std::string n = ch == 0 ? "Osc 1 " : "Osc 2 ";
       // The Hold/Free state lives in the drift loop, not in Settings: read it from the live
