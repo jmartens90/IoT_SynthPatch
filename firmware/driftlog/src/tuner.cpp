@@ -56,6 +56,7 @@ void Tuner::save() {
   p.putFloat("corr", s_.corrV);
   p.putFloat("qspeed", s_.qSpeed);
   p.putFloat("qamount", s_.qAmount);
+  p.putFloat("offset", s_.offsetV);
   p.end();
   lastSaveMs_ = millis();
 }
@@ -64,7 +65,7 @@ void Tuner::apply() {
   s_.external = external_;
   s_.paused = paused_;
   if (external_) return;  // MIDI owns the DAC now
-  float v = s_.baseV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
+  float v = s_.baseV + s_.offsetV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
             (s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f);
   if (paused_ && !isnan(override_)) v = override_;  // the octave trim guide steps the voltage
   voct::setVolts(ch_, v);
@@ -83,6 +84,7 @@ void Tuner::begin() {
   s_.mode = (Mode)p.getUChar("mode", (uint8_t)Mode::Hold);
   s_.qSpeed = p.getFloat("qspeed", 0.5f);
   s_.qAmount = p.getFloat("qamount", 1.0f);
+  s_.offsetV = p.getFloat("offset", 0.0f);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
   s_.gain = p.getFloat("gain", DEFAULT_GAIN);
@@ -272,6 +274,35 @@ void Tuner::resetCorrection() {
   s_.corrV = 0;
   s_.clamped = false;
   settingChanged();
+}
+
+bool Tuner::recenter(const freq::Reading &r) {
+  Guard lk;
+  if (!r.valid || r.hz <= 0) return false;
+  // How far the note that sounds now is from the nearest semitone (+ = sharp) ...
+  float cents = 1200.0f * log2f(r.hz / 440.0f);
+  float err = cents - 100.0f * roundf(cents / 100.0f);
+  // ... and move the jack the other way by that much (1 V = 1200 cents). It adds up, so
+  // pressing again later fixes the drift that came since.
+  s_.offsetV = constrain(s_.offsetV - err / 1200.0f, -0.5f, 0.5f);
+  if (s_.mode == Mode::Hold && s_.targetHz > 0) {
+    // Hold: its target follows, so the loop doesn't pull the pitch back where it was.
+    s_.targetHz *= powf(2.0f, -err / 1200.0f);
+    nHist_ = 0;
+  }
+  settingChanged();
+  return true;
+}
+
+void Tuner::resetOffset() {
+  Guard lk;
+  s_.offsetV = 0;
+  settingChanged();
+}
+
+float Tuner::offsetVolts() {
+  Guard lk;
+  return s_.offsetV;
 }
 
 void Tuner::reapply() {

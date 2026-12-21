@@ -41,9 +41,12 @@ static portMUX_TYPE webPatchMux = portMUX_INITIALIZER_UNLOCKED;
 static void load() {
   Preferences p;
   if (p.begin("app", true)) {
-    patch::Settings s;
-    if (p.getBytesLength("cfg") == sizeof(s)) {
-      p.getBytes("cfg", &s, sizeof(s));
+    patch::Settings s;  // starts with the defaults
+    // An older firmware saved a shorter struct (new settings are added at the END): read what
+    // there is, the new settings keep their defaults.
+    size_t len = p.getBytesLength("cfg");
+    if (len >= offsetof(patch::Settings, play) && len <= sizeof(s)) {
+      p.getBytes("cfg", &s, len);
       if (s.version == patch::Settings::VERSION) cfg = s;  // else: an old layout, keep defaults
       for (auto &d : cfg.trimDir)
         if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
@@ -68,6 +71,10 @@ void setScreen(bool on);  // below; declared here because FirmwareHost uses it
 class FirmwareHost : public UiHost {
  public:
   void settingsChanged(const patch::Settings &s) override {
+    // cfg is the only Settings object, so s IS cfg: an envelope added here shows in the menu too.
+    if (&s == &cfg) patch::autoSeqEnvelopes(cfg, prevVoct_);
+    prevVoct_[0] = s.voct[0];
+    prevVoct_[1] = s.voct[1];
     modengine::apply(s);  // the engine picks it up at its next 1 ms tick
     tft.backlight(screenOn ? s.screen.brightness * 255 / 100 : 0);
     if (s.screen.flip != flip_) {
@@ -84,6 +91,8 @@ class FirmwareHost : public UiHost {
   void driftSnap(int ch) override { tuner::tuners[ch].snapToNote(); }
   void driftSetGain(int ch, float g) override { tuner::tuners[ch].setGain(g); }
   void driftResetCorr(int ch) override { tuner::tuners[ch].resetCorrection(); }
+  bool voctRecenter(int ch) override { return tuner::tuners[ch].recenter(freq::latestFast(ch)); }
+  void voctResetOffset(int ch) override { tuner::tuners[ch].resetOffset(); }
   void setBipolar(bool bi) override { tuner::setBipolar(bi); }
   void setVoctSwap(bool s) override {
     voct::setSwapped(s);
@@ -105,6 +114,7 @@ class FirmwareHost : public UiHost {
 
   uint8_t flip_ = 0;
   int leds_ = -1;
+  patch::VoctFunc prevVoct_[2] = {patch::VoctFunc::Drift, patch::VoctFunc::Drift};
 };
 static FirmwareHost host;
 
@@ -169,6 +179,7 @@ static UiLive collect() {
     d.targetHz = s.targetHz;
     d.errCents = s.errCents;
     d.corrV = s.corrV;
+    d.offsetV = s.offsetV;
     d.gain = s.gain;
     d.outV = s.outV;
     freq::Reading r = freq::latestFast(ch);
@@ -248,6 +259,7 @@ static void task(void *) {
       cfg.midi = w.midi;
       cfg.clock = w.clock;
       cfg.seq = w.seq;
+      cfg.play = w.play;
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
     }
     panel::State ps = modengine::live().panel;
@@ -344,6 +356,8 @@ const patch::Settings &begin() {
   load();
   wifiReq = (uint8_t)cfg.wifi;
   host.flip_ = cfg.screen.flip;
+  host.prevVoct_[0] = cfg.voct[0];  // only a CHANGE to Sequencer adds the envelopes
+  host.prevVoct_[1] = cfg.voct[1];
   tft.begin(cfg.screen.flip);
   return cfg;
 }

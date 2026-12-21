@@ -76,6 +76,16 @@ constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI v
 enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
 constexpr const char *CLOCK_SRC_NAMES[] = {"Internal", "MIDI, else int."};
 constexpr const char *SEQ_SOURCE_NAMES[] = {"16 steps", "Song"};
+constexpr const char *SEQ_DIR_NAMES[] = {"Forward", "Backward", "Ping-pong", "Random"};
+
+// Playing the sequence live (v3.7): change these while it runs and the next step follows.
+// Added at the end of Settings, so settings saved by an older firmware still load.
+struct PlayCfg {
+  int8_t transpose = 0;   // semitones, -24..+24, on both voices
+  uint8_t direction = 0;  // SEQ_DIR_NAMES
+  uint8_t keyTranspose = 0;  // 1 = a MIDI key transposes the sequence (C4 = no change)
+  uint8_t pad = 0;
+};
 struct ClockCfg {
   ClockSrc source;
   uint8_t pad[3];
@@ -123,6 +133,7 @@ struct Settings {
   SeqCfg seq;
   uint8_t trimDir[2];  // VCO calibration, per oscillator: what a clockwise turn of the
                        // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
+  PlayCfg play;        // v3.7, keep it LAST (see PlayCfg)
 
   Settings() { defaults(); }
   void defaults() {
@@ -148,6 +159,26 @@ inline float outMin(int i) { return OUT_BIPOLAR[i] ? -5.0f : 0.0f; }
 inline float outMax(int i) { return OUT_BIPOLAR[i] ? 5.0f : 10.0f; }
 inline float outCentre(int i) { return OUT_BIPOLAR[i] ? 0.0f : 5.0f; }  // where an LFO swings around
 constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J11", "J12", "J13", "J14", "J15", "J16", "J17"};
+
+// A V/oct jack was just switched to the sequencer: give that voice an envelope for the VCA
+// (or filter), on CV1 for voice 1 / V/oct A and CV2 for voice 2 / V/oct B. Only when that CV
+// is still Off, so an output you set up yourself is never overwritten. true = changed.
+inline bool autoSeqEnvelopes(Settings &s, const VoctFunc before[2]) {
+  bool changed = false;
+  for (int o = 0; o < 2; o++) {
+    if (s.voct[o] != VoctFunc::Seq || before[o] == VoctFunc::Seq || s.out[o].mode != OutMode::Off) continue;
+    OutCfg &e = s.out[o];
+    e.mode = OutMode::Envelope;
+    e.trigger = o == 0 ? TRIG_SEQ : TRIG_SEQ2;
+    e.attack = 0.005f;  // 5 ms: a click-free but snappy start
+    e.decay = 0.25f;
+    e.sustain = 0.6f;
+    e.release = 0.15f;
+    e.peak = 8.0f;      // 0..8 V: fully open for most VCAs, not clipping
+    changed = true;
+  }
+  return changed;
+}
 
 // Does this mode listen to a trigger?
 inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter for this output?

@@ -198,6 +198,7 @@ static void task(void *) {
   uint32_t midiBytes = 0, midiLastMs = 0;  // input check: any byte at all, and when
   uint8_t midiLastCh = 0;
   float lastVoct[2] = {NAN, NAN};
+  int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
   TickType_t wake = xTaskGetTickCount();
   uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
@@ -249,7 +250,10 @@ static void task(void *) {
       midiLastCh = ch;  // remembered before the channel filter: shows a wrong channel setting
       if (cfg.midi.channel && ch != cfg.midi.channel) continue;  // not our channel
       midiCount++;
-      if (type == 0x90 && d2 > 0) voices.noteOn(d1, d2);
+      if (type == 0x90 && d2 > 0) {
+        voices.noteOn(d1, d2);
+        keyT = d1 - 60;  // for "MIDI key transposes": C4 = no change
+      }
       else if (type == 0x80 || type == 0x90) voices.noteOff(d1);  // note on with velocity 0 = off
       else if (type == 0xE0) bend = (((d2 << 7) | d1) - 8192) / 8192.0f;
       else if (type == 0xB0 && d1 == 1) modWheel = d2;
@@ -258,7 +262,7 @@ static void task(void *) {
 
     // 3b. clock and sequencer
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi);
-    seq.tick(clk, cfg.seq, songBank.current());
+    seq.tick(clk, cfg.seq, songBank.current(), cfg.play, cfg.play.keyTranspose ? keyT : 0);
 
     // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
     const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
@@ -327,6 +331,7 @@ static void task(void *) {
       }
       // + the learned drift correction, + the quantizer's correction when it is on
       volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
+      volts += tuner::tuners[o].offsetVolts();  // the recenter offset (encoder push on its home page)
       if (volts != lastVoct[o]) {
         voct::setVolts(o, volts);
         lastVoct[o] = volts;

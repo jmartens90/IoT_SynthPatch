@@ -204,11 +204,16 @@ class HomePage : public Page {
     sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
   }
   void press(Ui &ui) override {
-    if (sel_ < NUM_OUT) ui.push(ui.outputPage(sel_));
-    else {
-      VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
-      ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage() : ui.midiPage());
+    if (sel_ < NUM_OUT) {
+      ui.push(ui.outputPage(sel_));
+      return;
     }
+    // V/oct: push = recenter. Measure the note that sounds now once and shift this jack so it
+    // sits exactly on the nearest semitone (also under MIDI / the sequencer). Its settings
+    // are in the menu (top button): Sequencer, MIDI or Pitch hold.
+    int o = sel_ - NUM_OUT;
+    msg_ = ui.host().voctRecenter(o) ? "recentered" : "no signal: can't measure";
+    msgFrames_ = 50;  // ~2 s
   }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
@@ -222,7 +227,18 @@ class HomePage : public Page {
     if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
     if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_]);
-    else drawVoct(c, l, ui.settings(), sel_ - NUM_OUT);
+    else {
+      int o = sel_ - NUM_OUT;
+      drawVoct(c, l, ui.settings(), o);
+      // The recenter offset, and how to set it
+      float off = l.drift[o].offsetV * 1200.0f;
+      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("push = recenter"),
+             col::DIM, Font::Small);
+    }
+    if (msgFrames_ > 0) {
+      msgFrames_--;
+      c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
+    }
   }
 
  private:
@@ -301,6 +317,8 @@ class HomePage : public Page {
 
   static constexpr int N = 150;  // scope length in frames
   int sel_ = 0;
+  std::string msg_;     // short message after a push (recentered / no signal)
+  int msgFrames_ = 0;
   float hist_[NUM_OUT][N] = {};
   int head_ = 0;
 };
@@ -464,6 +482,14 @@ class SeqPage : public MenuPage {
     seq_ = q;
     add(std::make_unique<Choice>("Plays", names(SEQ_SOURCE_NAMES), [q] { return (int)q->source; },
                                  [q](int v) { q->source = (uint8_t)v; }));  // Song = imported on the web page
+    // Live: these change the sequence while it runs
+    PlayCfg *pl = &ui.settings().play;
+    add(std::make_unique<Number>("Transpose", [pl] { return (float)pl->transpose; },
+                                 [pl](float v) { pl->transpose = (int8_t)v; }, -24, 24, 1, Number::Scale::Linear, "st", 0));
+    add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [pl] { return (int)pl->direction; },
+                                 [pl](int v) { pl->direction = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
+                                 [pl] { return (int)pl->keyTranspose; }, [pl](int v) { pl->keyTranspose = (uint8_t)v; }));
     add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
                                  SEQ_MAX, 1, Number::Scale::Linear, "", 0));
     add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
@@ -899,7 +925,8 @@ class DriftPage : public MenuPage {
                                    },
                                    1, 100, 0.25f, Number::Scale::Log, "%/s", 1))->showIf(hold);
       add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr))
-          ->showIf(hold);
+          ->showIf(hold);      add(std::make_unique<Action>(n + "recenter now", [ch](Ui &u) { u.host().voctRecenter(ch); }, nullptr));
+      add(std::make_unique<Action>(n + "offset to 0", [ch](Ui &u) { u.host().voctResetOffset(ch); }, nullptr));
     }
     // Which V/oct jack belongs to which audio input. Patch an oscillator's audio into IN L
     // and its V/oct from the jack shown here, or the loop steers the wrong oscillator.

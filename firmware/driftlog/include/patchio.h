@@ -29,7 +29,7 @@ namespace patchio {
 
 // Where one setting lives and what it may hold.
 struct Field {
-  enum Type : uint8_t { U8, F32, Ms, Notes } type;  // Ms: stored in seconds, written in ms
+  enum Type : uint8_t { U8, I8, F32, Ms, Notes } type;  // Ms: stored in seconds, written in ms
   void *ptr;        // points INTO the Settings struct
   float min, max;   // allowed range (U8: index range, F32: value range)
   const char *const *names = nullptr;  // for choices: the text for each index (for the web page)
@@ -73,6 +73,9 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.div", Field{Field::U8, &s.seq.div, 0, DIV_COUNT - 1, DIV_NAMES});
   f("seq.gate", Field{Field::U8, &s.seq.gateLen, 5, 100});
   f("seq.source", Field{Field::U8, &s.seq.source, 0, 1, SEQ_SOURCE_NAMES});
+  f("seq.direction", Field{Field::U8, &s.play.direction, 0, 3, SEQ_DIR_NAMES});
+  f("seq.keytranspose", Field{Field::U8, &s.play.keyTranspose, 0, 1});
+  f("seq.transpose", Field{Field::I8, &s.play.transpose, -24, 24});
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
 }
 
@@ -81,6 +84,7 @@ inline std::string valueText(const Field &fd) {
   char b[16];
   switch (fd.type) {
     case Field::U8: return std::to_string(*(uint8_t *)fd.ptr);
+    case Field::I8: return std::to_string(*(int8_t *)fd.ptr);
     case Field::F32: snprintf(b, sizeof(b), "%g", *(float *)fd.ptr); return b;
     case Field::Ms: snprintf(b, sizeof(b), "%g", roundf(*(float *)fd.ptr * 10000.0f) / 10.0f); return b;
     case Field::Notes: {
@@ -115,6 +119,7 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
     float v = strtof(value.c_str(), &end);
     if (end == value.c_str()) return;  // not a number
     if (fd.type == Field::U8) *(uint8_t *)fd.ptr = (uint8_t)(clampf(v) + 0.5f);
+    else if (fd.type == Field::I8) *(int8_t *)fd.ptr = (int8_t)lroundf(clampf(v));
     else if (fd.type == Field::Ms) *(float *)fd.ptr = clampf(v) / 1000.0f;
     else *(float *)fd.ptr = clampf(v);
     ok = true;

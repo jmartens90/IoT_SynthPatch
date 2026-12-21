@@ -36,3 +36,19 @@ int main() {
   printf("%s\n", patchio::choicesJson().substr(0, 120).c_str());
   printf("all patchio tests passed\n");
 }
+
+// Every line of every built-in preset must be a known setting (catches typos in presets.h).
+#include "presets.h"
+static struct PresetCheck {
+  PresetCheck() {
+    for (const auto &p : presets::LIST) {
+      patch::Settings s;
+      std::string t = p.text;
+      int lines = 0;
+      for (char c : t) lines += c == '\n';
+      int ok = patchio::fromText(s, t);
+      printf("preset %-15s %d/%d settings\n", p.name, ok, lines);
+      assert(ok == lines);
+    }
+  }
+} presetCheck;

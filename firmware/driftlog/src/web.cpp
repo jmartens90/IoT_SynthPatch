@@ -250,6 +250,7 @@ static String chStatus(int ch, const Env &e) {
   j += ",\"clamped\":" + String(s.clamped ? "true" : "false");
   j += ",\"outofrange\":" + String(s.outOfRange ? "true" : "false");
   j += ",\"settled\":" + String(s.settled ? "true" : "false");
+  j += ",\"offset_cents\":" + num(s.offsetV * 1200.0f, 2);
   j += ",\"stillfor\":" + String(s.stillFor);
   j += ",\"noresponse\":" + String(s.noResponse ? "true" : "false");
   j += ",\"response\":" + String(s.response, 2);

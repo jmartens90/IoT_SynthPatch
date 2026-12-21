@@ -47,6 +47,7 @@ struct UiLive {
     bool hold = true, signal = false, external = false, paused = false, clamped = false, noResponse = false;
     uint8_t mode = 1;  // 0 = free, 1 = hold, 2 = quantize
     float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f, qSpeed = 0.5f, qAmount = 1.0f;
+    float offsetV = 0;    // recenter offset
     bool settled = true;  // pitch still for 5 s (hold corrects); false = being played, hold waits
   } drift[2];
   bool bipolar = false;  // SW3
@@ -81,6 +82,8 @@ class UiHost {
   virtual void driftSnap(int ch) = 0;        // target = nearest note to the current frequency
   virtual void driftSetGain(int ch, float g) = 0;  // how fast the loop corrects
   virtual void driftResetCorr(int ch) = 0;
+  virtual bool voctRecenter(int ch) = 0;    // measure once, offset to the nearest note (false = no signal)
+  virtual void voctResetOffset(int ch) = 0;
   virtual void setBipolar(bool bi) = 0;       // SW3 position
   virtual void setVoctSwap(bool s) = 0;       // which V/oct jack goes with which audio input
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input

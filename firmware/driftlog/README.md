@@ -230,3 +230,17 @@ Patches are on the SD card too since v3.6 (older ones on the flash are copied ov
 Engine timing: `/api/status` → `engine` shows the longest gap between two 1 ms engine ticks
 (`gap_us`) and how many came >3 ms late. Since 3.6 the clock, sequencer and LFOs use the real time,
 so a pause (the ESP32 halts both cores for a moment while writing the flash) no longer makes them late.
+
+## Playing it live (v3.7)
+
+- **Recenter (one-shot tuning)**: on the home screen, scroll to V/OCT A or B and push the encoder. It
+  measures the note that sounds now (0.25 s) and shifts that jack so it sits exactly on the nearest
+  semitone, then keeps that offset; it is added to Drift hold, MIDI and the sequencer alike. Unlike
+  Quantize it doesn't keep correcting, so you don't hear adjustments. Push again later to catch new
+  drift. Pitch hold menu: "recenter now" / "offset to 0". Settings of a V/oct are in the menu now.
+- **Sequencer envelopes**: switching V/oct A (B) to Sequencer puts a VCA envelope on CV1 (CV2),
+  gate Sequencer (Seq voice 2), but only if that CV was Off.
+- **Live sequence controls** (Sequencer page / web tab): transpose -24..+24, direction (forward,
+  backward, ping-pong, random), MIDI key transposes (C4 = as written). The stored notes don't change.
+- **Presets** (web → Patches): Acid Run, Two-Voice Song, Ping-Pong Arp, Slow Drone, MIDI Duo,
+  Clock Hub, each with a suggested wiring (include/presets.h).

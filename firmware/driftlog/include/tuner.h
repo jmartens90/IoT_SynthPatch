@@ -58,6 +58,7 @@ struct State {
   bool paused;       // tuner screen open on this input: output = base, no correcting
   bool settled;      // the pitch has stayed put for SETTLE_READINGS (5 s): only then is it drift
   uint8_t stillFor;  // how many readings in a row the pitch has stayed put (0..255)
+  float offsetV;     // one-shot "recenter" offset, added to the jack in every mode (also MIDI/sequencer)
 };
 
 // One correction loop. A class, because there are two identical ones with their own data:
@@ -79,6 +80,13 @@ class Tuner {
   void setGain(float g);
   void setMaxCorr(float volts);
   void resetCorrection();
+  // Recenter (encoder push on a V/oct page): measure once, shift the jack so the note that
+  // sounds now is exactly on the nearest semitone, and keep that offset. Unlike Quantize it
+  // does not keep adjusting, so you don't hear corrections while you play.
+  // false = no signal. offsetVolts() is read by the engine (MIDI / sequencer on this jack).
+  bool recenter(const freq::Reading &r);
+  void resetOffset();
+  float offsetVolts();
   void reapply();            // after SW3 changed: clamp base and rewrite the DAC
   bool consumeChanged();     // true once after any setting changed (for the log flags)
 

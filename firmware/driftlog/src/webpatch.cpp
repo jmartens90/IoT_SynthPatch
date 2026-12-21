@@ -7,6 +7,8 @@
 //   GET  /api/patches                  {"active":..,"modified":..,"list":[{"name":..,"bytes":..}]}
 //   POST /api/patches/save?name=       store the live patch as /patches/<name>.txt
 //   POST /api/patches/load?name=       load a stored patch (missing settings = defaults)
+//   GET  /api/presets  POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
+//   GET  /api/presets, POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
 //   POST /api/patches/new              defaults (everything off), not stored until you save
 //   POST /api/patches/delete?name=
 //   GET  /api/patches/file?name=       the patch file (text, "name=value" per line) - download
@@ -27,6 +29,7 @@
 
 #include "modengine.h"
 #include "patchio.h"
+#include "presets.h"
 #include "storage.h"
 #include "ui_task.h"
 
@@ -127,14 +130,8 @@ static void handleSave() {
   handleList();
 }
 
-static void handleLoad() {
-  String name;
-  if (!nameArg(name)) return;
-  String text;
-  if (!storage::read(pathOf(name), text)) {
-    srv->send(404, "text/plain", "no patch called " + name);
-    return;
-  }
+// A patch text -> the live settings (patch part from defaults first), + its song if it names one.
+static void applyPatchText(const String &text) {
   patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
   patch::Settings d;                               // the patch part starts from defaults
   memcpy(s.out, d.out, sizeof(s.out));
@@ -143,6 +140,7 @@ static void handleLoad() {
   s.midi = d.midi;
   s.clock = d.clock;
   s.seq = d.seq;
+  s.play = d.play;
   patchio::fromText(s, text.c_str());
   ui_task::requestPatch(s);
   int at = text.indexOf("seq.song=");  // the patch's song, if it has one
@@ -152,6 +150,45 @@ static void handleLoad() {
     sn.trim();
     if (sn.length() && !loadSong(sn)) Serial.printf("patch: song %s not found\n", sn.c_str());
   }
+}
+
+static void presetList() {
+  String j = "[";
+  for (int i = 0; i < presets::COUNT; i++) {
+    auto esc = [](const char *t) {
+      String o;
+      for (; *t; t++) o += *t == '"' ? String("\\\"") : String(*t);
+      return o;
+    };
+    const auto &p = presets::LIST[i];
+    j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"about\":\"" + esc(p.about) +
+         "\",\"wiring\":\"" + esc(p.wiring) + "\"}";
+  }
+  srv->send(200, "application/json", j + "]");
+}
+
+static void presetLoad() {
+  int i = srv->arg("i").toInt();
+  if (i < 0 || i >= presets::COUNT) {
+    srv->send(400, "text/plain", "no such preset");
+    return;
+  }
+  applyPatchText(presets::LIST[i].text);
+  active = presets::LIST[i].name;
+  modified = true;  // a preset is not one of your saved patches until you save it
+  remember();
+  handleList();
+}
+
+static void handleLoad() {
+  String name;
+  if (!nameArg(name)) return;
+  String text;
+  if (!storage::read(pathOf(name), text)) {
+    srv->send(404, "text/plain", "no patch called " + name);
+    return;
+  }
+  applyPatchText(text);
   active = name;
   modified = false;
   remember();
@@ -166,6 +203,7 @@ static void handleNew() {
   s.midi = d.midi;
   s.clock = d.clock;
   s.seq = d.seq;
+  s.play = d.play;
   ui_task::requestPatch(s);
   active = "";
   modified = true;
@@ -293,6 +331,8 @@ void begin(WebServer &server) {
   server.on("/api/patches/delete", HTTP_POST, handleDelete);
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);
+  server.on("/api/presets", presetList);
+  server.on("/api/presets/load", HTTP_POST, presetLoad);
   server.on("/api/songs", songList);
   server.on("/api/songs/upload", HTTP_POST, songUpload);
   server.on("/api/songs/load", HTTP_POST, songLoad);
@@ -348,6 +388,11 @@ canvas{width:100%;background:#0b0b0b;border:1px solid #2a2a2a;border-radius:4px}
  <div class="row">Steps <select id="sSteps"></select> Step length <select id="sDiv"></select>
   Gate <input id="sGate" type="number" min="5" max="100">%
   &nbsp; Clock <select id="cSrc"></select> <input id="cBpm" type="number" min="20" max="300" step="0.5"> BPM</div>
+ <div class="row">Play: <button onclick="tp(-12)">-oct</button><button onclick="tp(-1)">-1</button>
+  <b id="tpNow" style="min-width:52px;text-align:center"></b><button onclick="tp(1)">+1</button><button onclick="tp(12)">+oct</button>
+  <button onclick="setv('seq.transpose',0).then(drawSeq)">0</button>
+  Direction <select id="sDir"></select> MIDI key transposes <select id="sKey"><option value="0">Off</option><option value="1">On (C4 = 0)</option></select>
+  <span class="hint">live: changes the running sequence, the stored notes stay as they are</span></div>
  <div class="row">V/oct A <select id="vA"></select> V/oct B <select id="vB"></select>
   <span class="hint">Set one to "Sequencer" to hear it. An envelope with Gate = "Sequencer" fires on every step.</span></div>
  <div class="steps" id="steps"></div>
@@ -396,6 +441,9 @@ canvas{width:100%;background:#0b0b0b;border:1px solid #2a2a2a;border-radius:4px}
  <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px">
   <button onclick="save($('newName').value)">Save current as</button>
   <button onclick="newPatch()">New (all off)</button></div>
+ <h2>Presets</h2>
+ <p class="hint">Ready-made patches, with a suggestion how to patch them. Load one, try it, then "Save current as" to keep your version.</p>
+ <div id="presets"></div>
  <h2>Sync with this computer</h2>
  <div class="row"><button onclick="dlAll()">Download all patches</button>
   <label>Upload patch files <input type="file" id="up" multiple accept=".txt" style="width:auto"></label></div>
@@ -416,6 +464,8 @@ function bind(id,key){const e=$(id);e.value=V[key];e.onchange=()=>setv(key,e.val
 function drawSeq(){
  $('sSteps').innerHTML=opts(Array.from({length:16},(_,i)=>i+1),1);bind('sSteps','seq.steps');
  $('sDiv').innerHTML=opts(C['seq.div']);bind('sDiv','seq.div');bind('sGate','seq.gate');
+ $('sDir').innerHTML=opts(C['seq.direction']);bind('sDir','seq.direction');bind('sKey','seq.keytranspose');
+ const t=+V['seq.transpose'];$('tpNow').textContent=(t>0?'+':'')+t+' st';
  $('cSrc').innerHTML=opts(C['clock.source']);bind('cSrc','clock.source');bind('cBpm','clock.bpm');
  $('vA').innerHTML=$('vB').innerHTML=opts(C['voct.a']);bind('vA','voct.a');bind('vB','voct.b');
  $('steps').innerHTML=V['seq.notes'].map((n,i)=>`<div class="step${i>=V['seq.steps']?' off':''}" id="st${i}"><span>${i+1}</span>
@@ -424,6 +474,7 @@ function drawSeq(){
 }
 const sendNotes=ns=>setv('seq.notes',ns.join(',')).then(drawSeq);
 function setNote(i,n){const ns=[...V['seq.notes']];ns[i]=+n;sendNotes(ns);}
+const tp=d=>setv('seq.transpose',Math.max(-24,Math.min(24,+V['seq.transpose']+d))).then(drawSeq);
 function shift(d){const k=V['seq.steps'],ns=[...V['seq.notes']],a=ns.slice(0,k);for(let i=0;i<k;i++)ns[i]=a[(i-d+k)%k];sendNotes(ns);}
 function transpose(d){sendNotes(V['seq.notes'].map(n=>n?Math.min(119,Math.max(24,n+d)):0));}
 function randomize(){const sc=[0,2,3,5,7,8,10];sendNotes(V['seq.notes'].map(()=>Math.random()<.15?0:36+sc[Math.floor(Math.random()*7)]+12*Math.floor(Math.random()*2)));}
@@ -458,6 +509,9 @@ async function list(){const l=await (await fetch('/api/patches')).json();
   <td><a href="/api/patches/file?name=${encodeURIComponent(p.name)}"><button>Download</button></a></td>
   <td><button onclick="del('${p.name}')" class="bad">Delete</button></td></tr>`).join(''):'<tr><td class="hint">No patches yet: set things up, then "Save current as".</td></tr>';return l;}
 const post=async u=>{const r=await fetch(u,{method:'POST'});if(!r.ok)alert(await r.text());}
+async function presets(){const l=await (await fetch('/api/presets')).json();
+ $('presets').innerHTML=l.map((p,i)=>`<div class="out" style="margin:8px 0"><h3>${p.name} <button onclick="preset(${i})">Load</button></h3><div>${p.about}</div><div class="hint" style="margin-top:4px"><b>Patch it:</b> ${p.wiring}</div></div>`).join('');}
+async function preset(i){await post('/api/presets/load?i='+i);await reload();}
 async function load(n){await post('/api/patches/load?name='+encodeURIComponent(n));await reload();}
 async function save(n){if(!n.trim())return alert('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n));await reload();}
 async function del(n){if(confirm('Delete patch '+n+'?')){await post('/api/patches/delete?name='+encodeURIComponent(n));await reload();}}
@@ -532,7 +586,7 @@ function drawSongCtl(){$('sSrc').innerHTML=opts(C['seq.source']);bind('sSrc','se
  $('vA2').innerHTML=$('vB2').innerHTML=opts(C['voct.a']);bind('vA2','voct.a');bind('vB2','voct.b');}
 // ---- tabs
 function tab(){const t=(location.hash||'#seq').slice(1);['seq','song','outs','patches'].forEach(s=>{$(s).style.display=s==t?'':'none';$('t'+s).classList.toggle('on',s==t);});}
-async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();drawSeq();drawSongCtl();drawOuts();list();songs();}
+async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();drawSeq();drawSongCtl();drawOuts();list();songs();presets();}
 window.onhashchange=tab;
 (async()=>{C=await (await fetch('/api/patch/choices')).json();tab();await reload();tick();setInterval(tick,500);})();
 </script></body></html>)HTML";

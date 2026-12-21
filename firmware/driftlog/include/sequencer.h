@@ -26,7 +26,10 @@
 class Sequencer {
  public:
   // song = the loaded song, or nullptr (then "Song" plays nothing)
-  void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song) {
+  // play = transpose / direction, keyT = semitones from a MIDI key (0 = none)
+  void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play = {},
+            int keyT = 0) {
+    t_ = play.transpose + keyT;
     bool useSong = c.source == 1;
     if (useSong && !song) {  // Song chosen, but none loaded: silence
       for (auto &v : v_) v.gate = v.retrig = false;
@@ -35,7 +38,7 @@ class Sequencer {
     uint8_t divIdx = useSong ? song->div : c.div;
     uint16_t div = patch::DIV_TICKS[divIdx < patch::DIV_COUNT ? divIdx : patch::DIV_DEFAULT];
     int steps = useSong ? song->steps : (c.steps < 1 ? 1 : (c.steps > patch::SEQ_MAX ? patch::SEQ_MAX : c.steps));
-    int st = (int)(clk.count(div) % steps);
+    int st = position(clk.count(div), steps, play.direction);
     bool newStep = st != step_;
     step_ = st;
     float ph = clk.phase(div);
@@ -45,7 +48,7 @@ class Sequencer {
       if (useSong) {
         int kk = song->voices > 1 ? k : 0;
         x = song->v[kk][step_];
-        next = song->v[kk][(step_ + 1) % steps];
+        next = play.direction == 0 ? song->v[kk][(step_ + 1) % steps] : 0;  // ties only make sense forward
       } else {
         x = c.note[step_];  // 16 steps: every note is a new note
         next = 0;
@@ -59,7 +62,27 @@ class Sequencer {
     }
   }
   int step() const { return step_; }
-  uint8_t note(int k = 0) const { return v_[k].note; }  // MIDI note
+  uint8_t note(int k = 0) const {  // MIDI note, transposed
+    int n = v_[k].note + t_;
+    return (uint8_t)(n < 0 ? 0 : n > 127 ? 127 : n);
+  }
+  // Which step plays at clock count `pos`: forward, backward, ping-pong (1 2 3 4 3 2 1 2 ...)
+  // or random. Random comes from a hash of the count, so it stays on one step for the whole step.
+  static int position(uint32_t pos, int n, uint8_t dir) {
+    switch (dir) {
+      case 1: return n - 1 - (int)(pos % n);
+      case 2: {
+        if (n < 2) return 0;
+        int k = (int)(pos % (2 * n - 2));
+        return k < n ? k : 2 * n - 2 - k;
+      }
+      case 3: {
+        uint32_t h = pos * 2654435761u;  // Knuth's multiplicative hash
+        return (int)((h >> 16) % n);
+      }
+      default: return (int)(pos % n);
+    }
+  }
   bool gate(int k = 0) const { return v_[k].gate; }
   bool retrig(int k = 0) const { return v_[k].retrig; }
 
@@ -69,5 +92,6 @@ class Sequencer {
     bool gate = false, retrig = false;
   };
   int step_ = -1;
+  int t_ = 0;  // transpose now
   Voice v_[2];
 };
