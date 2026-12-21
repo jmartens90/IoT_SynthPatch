@@ -24,6 +24,8 @@ constexpr uint8_t CHANGED = 4;    // a setting (target, mode, base...) changed i
 constexpr uint8_t CLAMPED = 8;    // correction hit its limit
 constexpr uint8_t BOOT = 16;      // first record after a (re)boot
 constexpr uint8_t OUTRANGE = 32;  // error > 100 cents (300 before v3), loop paused
+constexpr uint8_t MOVING = 64;    // v3.4: the pitch changed in this interval (played, retuned,
+                                  // modulated), so this record is not drift
 }  // namespace flag
 
 #pragma pack(push, 1)

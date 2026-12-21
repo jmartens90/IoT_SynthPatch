@@ -209,9 +209,10 @@ async function histLoad(){
  chart($('cErr'),[0,1].map(c=>({x:h.t,v:h.ch[c].err,c:COL[c],l:SHORT[c]+' remaining error'})),'cents',{...o,minSpan:1});
  chart($('cTemp'),[{x:h.t,v:h.temp,c:'#f86',l:'temperature'}],'°C',{...o,minSpan:0.5});
  chart($('cRh'),[{x:h.t,v:h.rh,c:'#8d8',l:'humidity'}],'%RH',{...o,minSpan:2});
- // In Hold the drift is minus the correction; in Free it is the error itself.
- scatter($('cScatter'),[0,1].map(c=>({c:COL[c],l:SHORT[c],p:h.t.map((_,i)=>{const t=h.temp[i],k=h.ch[c].corr[i],e=h.ch[c].err[i];
-  if(t==null||e==null)return null;return [t,e-k*1200];}).filter(Boolean)})));
+ // Drift = error minus correction, only from records where the oscillator sat still
+ // (the ESP leaves out MOVING / out-of-range records, so playing doesn't count as drift).
+ scatter($('cScatter'),[0,1].map(c=>({c:COL[c],l:SHORT[c],p:h.t.map((_,i)=>{const t=h.temp[i],d=h.ch[c].drift[i];
+  if(t==null||d==null)return null;return [t,d];}).filter(Boolean)})));
  $('histInfo').textContent=`${h.records} records in range, ${h.t.length} points shown. Drift = error minus correction (in cents), so a positive value means the oscillator went sharp.`;
 }
 function dlRange(){const now=st.time||Math.floor(Date.now()/1000);location.href=`/log.csv?from=${range?now-range:0}&to=${now}`;}
@@ -245,6 +246,8 @@ static String chStatus(int ch, const Env &e) {
   j += ",\"mode\":\"" + String(s.mode == tuner::Mode::Hold ? "hold" : s.mode == tuner::Mode::Quantize ? "quant" : "free") + "\"";
   j += ",\"clamped\":" + String(s.clamped ? "true" : "false");
   j += ",\"outofrange\":" + String(s.outOfRange ? "true" : "false");
+  j += ",\"settled\":" + String(s.settled ? "true" : "false");
+  j += ",\"stillfor\":" + String(s.stillFor);
   j += ",\"noresponse\":" + String(s.noResponse ? "true" : "false");
   j += ",\"response\":" + String(s.response, 2);
   j += ",\"vpp\":" + num(e.vpp[ch], 3);
@@ -321,6 +324,10 @@ static void handleHist() {
     double hz[2];  // ~260 Hz x 2000 records: float would lose the last digits
     float err[2], corr[2];
     float temp, rh;
+    // Drift for the drift-vs-temperature chart: only records where the oscillator sat
+    // still (not MOVING, not OUTRANGE), so playing or retuning doesn't count as drift.
+    uint32_t cntDrift[2];
+    float drift[2];
   };
   Bin *bins = (Bin *)calloc(n, sizeof(Bin));
   if (!bins) {
@@ -340,6 +347,10 @@ static void handleHist() {
         b.cntHz[c]++;
         b.hz[c] += r.ch[c].hz;
         b.err[c] += r.ch[c].errC100 / 100.0f;
+        if (!(r.ch[c].flags & (datalog::flag::MOVING | datalog::flag::OUTRANGE))) {
+          b.cntDrift[c]++;
+          b.drift[c] += r.ch[c].errC100 / 100.0f - r.ch[c].corr10k / 10000.0f * 1200.0f;
+        }
       }
     }
     if (r.tempC100 != INT16_MIN) {
@@ -351,7 +362,7 @@ static void handleHist() {
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
   server.sendContent("{\"from\":" + String(from) + ",\"to\":" + String(to) + ",\"records\":" + String(records));
-  // Field f: 0 t, 1 temp, 2 rh, then per channel c: 3+3c hz, 4+3c err, 5+3c corr
+  // Field f: 0 t, 1 temp, 2 rh, then per channel c: 3+4c hz, 4+4c err, 5+4c corr, 6+4c drift
   auto field = [&](int f, const char *name) {
     String out = String(name) + "[";
     bool first = true;
@@ -360,14 +371,15 @@ static void handleHist() {
       if (!b.cnt) continue;
       if (!first) out += ",";
       first = false;
-      int c = f >= 3 ? (f - 3) / 3 : 0;
-      switch (f >= 3 ? 3 + (f - 3) % 3 : f) {
+      int c = f >= 3 ? (f - 3) / 4 : 0;
+      switch (f >= 3 ? 3 + (f - 3) % 4 : f) {
         case 0: out += String((uint32_t)(from + (i + 0.5) * span / n)); break;
         case 1: out += b.cntT ? String(b.temp / b.cntT, 2) : "null"; break;
         case 2: out += b.cntT ? String(b.rh / b.cntT, 2) : "null"; break;
         case 3: out += b.cntHz[c] ? String(b.hz[c] / b.cntHz[c], 4) : "null"; break;
         case 4: out += b.cntHz[c] ? String(b.err[c] / b.cntHz[c], 3) : "null"; break;
         case 5: out += String(b.corr[c] / b.cnt, 5); break;
+        case 6: out += b.cntDrift[c] ? String(b.drift[c] / b.cntDrift[c], 3) : "null"; break;
       }
       if (out.length() > 1400) {
         server.sendContent(out);
@@ -381,9 +393,10 @@ static void handleHist() {
   field(2, ",\"rh\":");
   for (int c = 0; c < 2; c++) {
     server.sendContent(c ? "},{" : ",\"ch\":[{");
-    field(3 + 3 * c, "\"hz\":");
-    field(4 + 3 * c, ",\"err\":");
-    field(5 + 3 * c, ",\"corr\":");
+    field(3 + 4 * c, "\"hz\":");
+    field(4 + 4 * c, ",\"err\":");
+    field(5 + 4 * c, ",\"corr\":");
+    field(6 + 4 * c, ",\"drift\":");
   }
   server.sendContent("}]}");
   server.sendContent("");

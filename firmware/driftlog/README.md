@@ -46,7 +46,8 @@ Doing a few days of each gives you the "before/after" for the report.
 
 `unix_time, utc, temp_c, rh_pct`, then for osc1 and osc2: `freq_hz, error_cents, jitter_cents,
 correction_v, correction_cents, vpp, flags`. Flags are bits: 1 hold, 2 signal, 4 setting changed,
-8 correction clamped, 16 first row after boot, 32 out of range.
+8 correction clamped, 16 first row after boot, 32 out of range, 64 moving (the pitch was played or
+retuned in this row: not drift; the drift-vs-temperature chart leaves these rows out).
 
 - `correction_cents` with the opposite sign is the oscillator's drift (in Hold).
 - `error_cents` is what is left after correction (in Free: the drift itself).
@@ -85,6 +86,11 @@ Global: `status, bipolar 0|1, fegain <1|0.27>, flush, days, reboot`.
 - `tuner.cpp`: class `Tuner`, one object per oscillator, integral controller, `correction -= gain * error / 1200` once a second
   (1 V = 1200 cents). v3: gain 0.05 (5 %/s, settles in about a minute, "speed" in the Drift hold menu),
   at most 1 cent of change per second, 0.3 cent dead band, median of the last 3 readings.
+  v3.4 settle gate: a reading more than 6 cents from the one before = the pitch is being played or
+  retuned, so the loop stops correcting (the learned correction stays on the jack; the screen shows
+  HOLD WAIT). After 5 s of a still pitch it corrects again. Settled on another note (>50 cents from
+  the target)? The target moves by whole semitones, so it holds the new note and only removes drift.
+  Quantize is not affected.
 - `datalog.cpp`: 32-byte records, RAM buffer of 4, per-day files.
 - `web.cpp`: page + REST API (`/api/status`, `/api/live`, `/api/hist`, `/log.csv`, `/api/set`).
 - `main.cpp`: a control task (measure, correct, log) separate from the web/OTA loop, so a long

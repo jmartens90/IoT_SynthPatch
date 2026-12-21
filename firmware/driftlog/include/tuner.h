@@ -11,6 +11,13 @@
 // with at most 1 cent of change per second, a 0.3 cent dead band and the median of the last
 // 3 readings, so a bad reading can't make the pitch jump.
 //
+// v3.4: drift is slow, playing is fast. Every 1 s reading is compared with the one before.
+// If the pitch moved more than 6 cents, the oscillator is being played, retuned or
+// modulated: the loop stops correcting (the correction it learned stays on the jack).
+// Only after the pitch has stayed put for 5 readings (5 s) does it correct again. If it
+// settled on another note, the target moves along by whole semitones, so the loop holds
+// the NEW note and only removes the drift that is left over.
+//
 // Modes:
 //   Hold     - correct as above.
 //   Free     - output = base only, the correction is not applied. The error is still logged,
@@ -49,6 +56,8 @@ struct State {
   float lastHz;
   bool external;     // the V/oct output is played by MIDI, this loop only measures
   bool paused;       // tuner screen open on this input: output = base, no correcting
+  bool settled;      // the pitch has stayed put for SETTLE_READINGS (5 s): only then is it drift
+  uint8_t stillFor;  // how many readings in a row the pitch has stayed put (0..255)
 };
 
 // One correction loop. A class, because there are two identical ones with their own data:
@@ -96,6 +105,8 @@ class Tuner {
   bool paused_ = false;
   float override_ = NAN;
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
+  float prevCents_ = NAN;      // last reading, in cents from A4 (for the "moving" check)
+  void notSettled();           // start the 5 s settle wait over
   uint32_t nHist_ = 0;
   uint32_t lastSaveMs_ = 0;
   int qNote_ = INT32_MIN;  // the semitone the quantizer pulls to (0 = A4), with hysteresis

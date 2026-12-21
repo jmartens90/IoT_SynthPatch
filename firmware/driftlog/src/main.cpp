@@ -37,7 +37,7 @@
 #include "web.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.3.2";
+const char *FW_VERSION = "driftlog-3.4";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -49,7 +49,7 @@ struct ChannelStats {
   double refHz = 0;  // first valid reading, cents are taken relative to it
   double sumHz = 0, sumErr = 0, sumC = 0, sumC2 = 0;
   float maxVpp = 0;
-  bool outOfRange = false, clamped = false;
+  bool outOfRange = false, clamped = false, moving = false;
 
   void add(const freq::Reading &r, const tuner::State &s) {
     if (r.valid) {
@@ -63,6 +63,7 @@ struct ChannelStats {
       if (r.vpp > maxVpp) maxVpp = r.vpp;
     }
     outOfRange |= s.outOfRange;
+    moving |= !s.settled;
     clamped |= s.clamped;
   }
 
@@ -79,6 +80,7 @@ struct ChannelStats {
     if (nValid) c.flags |= datalog::flag::SIGNAL;
     if (clamped) c.flags |= datalog::flag::CLAMPED;
     if (outOfRange) c.flags |= datalog::flag::OUTRANGE;
+    if (moving) c.flags |= datalog::flag::MOVING;
     return c;
   }
 };

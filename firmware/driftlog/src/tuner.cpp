@@ -27,6 +27,15 @@ static constexpr float DEADBAND_CENTS = 0.3f;
 static constexpr uint32_t CHECK_READINGS = 40;   // about 40 s
 static constexpr float CHECK_MIN_CENTS = 8.0f;
 static constexpr float CHECK_MIN_RATIO = 0.3f;
+// Settle gate (v3.4): a reading more than MOVE_CENTS away from the one before means the
+// pitch is being changed on purpose. Correct again only after SETTLE_READINGS still ones.
+// Drift is a few cents per MINUTE, so it never trips this; the loop itself moves at most
+// 1 cent per reading, also well below it.
+static constexpr float MOVE_CENTS = 6.0f;
+static constexpr uint8_t SETTLE_READINGS = 5;  // 5 s
+// Settled more than this far from the target = a different note is being played:
+// the target moves by whole semitones instead of the loop dragging the pitch back.
+static constexpr float RETARGET_CENTS = 50.0f;
 // update() runs in the control task, the setters in the web/serial task: one lock for all.
 static SemaphoreHandle_t mtx;
 struct Guard {
@@ -89,12 +98,33 @@ void Tuner::update(const freq::Reading &r) {
   if (s_.mode == Mode::Quantize) return;  // the quantizer (quickUpdate) owns target and error
   s_.signal = r.valid;
   s_.lastHz = r.valid ? r.hz : 0;
+  if (!r.valid) notSettled();  // no signal: start the settle wait again when it comes back
   if (!r.valid || s_.targetHz <= 0) {
     s_.errCents = 0;
     s_.outOfRange = false;
     return;
   }
+  // --- Is the pitch standing still? ---
+  float cents = 1200.0f * log2f(r.hz / 440.0f);
+  if (!isnan(prevCents_) && fabsf(cents - prevCents_) > MOVE_CENTS) {
+    notSettled();
+  } else if (s_.stillFor < 255) {
+    s_.stillFor++;
+  }
+  prevCents_ = cents;
+  bool wasSettled = s_.settled;
+  s_.settled = s_.stillFor >= SETTLE_READINGS;
+
   s_.errCents = 1200.0f * log2f(r.hz / s_.targetHz);
+  // Just settled on another note? Move the target by whole semitones (an offset you tuned
+  // in on purpose, e.g. +20 cents, stays). The correction is kept: it is the drift.
+  if (s_.settled && !wasSettled && fabsf(s_.errCents) > RETARGET_CENTS) {
+    float semis = roundf(s_.errCents / 100.0f);
+    s_.targetHz *= powf(2.0f, semis / 12.0f);
+    s_.errCents -= semis * 100.0f;
+    nHist_ = 0;
+    changed_ = true;  // shows in the log flags; not saved to flash (it changes while playing)
+  }
   s_.outOfRange = fabsf(s_.errCents) > OUT_OF_RANGE_CENTS;
   // Median of the last 3 errors: one odd reading can't push the pitch around.
   hist_[nHist_++ % 3] = s_.errCents;
@@ -107,7 +137,7 @@ void Tuner::update(const freq::Reading &r) {
   // chase that: if the last 3 readings spread more than 10 cents, it waits.
   bool modulated = nHist_ >= 3 && std::max(hist_[0], std::max(hist_[1], hist_[2])) -
                                           std::min(hist_[0], std::min(hist_[1], hist_[2])) > 10.0f;
-  bool active = s_.mode == Mode::Hold && !s_.outOfRange && !modulated && !external_ && !paused_;
+  bool active = s_.mode == Mode::Hold && s_.settled && !s_.outOfRange && !modulated && !external_ && !paused_;
   if (active && fabsf(e) > DEADBAND_CENTS) {
     if (chkN_ == 0) { chkCorr0_ = s_.corrV; chkErr0_ = e; }
     float step = constrain(s_.gain * e / 1200.0f, -MAX_STEP_V, MAX_STEP_V);
@@ -144,6 +174,13 @@ State Tuner::state() {
 }
 
 void Tuner::restartCheck() { chkN_ = 0; }
+
+void Tuner::notSettled() {
+  s_.stillFor = 0;
+  s_.settled = false;
+  nHist_ = 0;      // the median must not mix readings from before and after the change
+  restartCheck();  // nor the response check
+}
 
 void Tuner::quickUpdate(const freq::Reading &r) {
   Guard lk;

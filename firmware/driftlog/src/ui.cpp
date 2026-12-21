@@ -270,8 +270,16 @@ class HomePage : public Page {
     const UiLive::Drift &d = l.drift[o];
     bool holding = d.hold && !d.paused;
     bool quant = d.mode == 2 && !d.paused;
-    const char *st = d.noResponse ? "NO RESPONSE" : d.paused ? "TUNING" : quant ? "QUANTIZE" : (holding ? "HOLD" : "FREE");
-    c.text(Canvas::W - 10, 40, st, d.noResponse ? col::BAD : (holding || quant) ? col::GOOD : col::WARN, Font::Small,
+    // HOLD WAIT = the pitch is moving (played, retuned): hold waits until it sits still for 5 s.
+    bool waiting = holding && d.signal && !d.settled;
+    const char *st = d.noResponse ? "NO RESPONSE"
+                     : d.paused   ? "TUNING"
+                     : quant      ? "QUANTIZE"
+                     : waiting    ? "HOLD WAIT"
+                     : holding    ? "HOLD"
+                                  : "FREE";
+    c.text(Canvas::W - 10, 40, st,
+           d.noResponse ? col::BAD : waiting ? col::WARN : (holding || quant) ? col::GOOD : col::WARN, Font::Small,
            Align::Right);
     if (!d.signal) {
       c.text(Canvas::W / 2, 110, "no signal", col::DIM, Font::Big, Align::Center);

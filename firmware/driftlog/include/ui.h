@@ -45,6 +45,7 @@ struct UiLive {
     bool hold = true, signal = false, external = false, paused = false, clamped = false, noResponse = false;
     uint8_t mode = 1;  // 0 = free, 1 = hold, 2 = quantize
     float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f, qSpeed = 0.5f, qAmount = 1.0f;
+    bool settled = true;  // pitch still for 5 s (hold corrects); false = being played, hold waits
   } drift[2];
   bool bipolar = false;  // SW3
   bool voctSwap = true;  // V/oct pairing: true = in L -> J22, in R -> J23
