@@ -1,13 +1,14 @@
-// Long-term log: one 20-byte record every 10 s, one file per UTC day (/log/YYYYMMDD.bin).
+// Long-term log: one 32-byte record every 15 s (both oscillators + climate),
+// one file per UTC day (/log/YYYYMMDD.bin).
 //
 // Where it lives:
 //  - LittleFS on the ESP's own flash, the 3.4 MB "spiffs" data partition of default_16MB.csv.
-//    173 KB per day, so ~18 days fit. When it gets full the OLDEST day is deleted.
+//    184 KB per day, so ~16 days fit. When it gets full the OLDEST day is deleted.
 //    Uploading new firmware (USB or OTA) only rewrites the app partition, so the log stays.
 //    Only "Upload Filesystem Image", "Erase Flash" or a different partition table wipe it.
 //  - A copy on the micro-SD card of the display module, if a card is found at boot.
 //    The SD copy is never trimmed.
-// Records are kept in RAM and written every minute (6 records), so a power cut loses <= 1 min.
+// Records are kept in RAM and written every minute (4 records), so a power cut loses <= 1 min.
 #pragma once
 #include <Arduino.h>
 
@@ -16,6 +17,7 @@
 namespace datalog {
 
 namespace flag {
+// per channel
 constexpr uint8_t HOLD = 1;       // correction loop was on
 constexpr uint8_t SIGNAL = 2;     // at least one valid frequency reading in the interval
 constexpr uint8_t CHANGED = 4;    // a setting (target, mode, base...) changed in the interval
@@ -25,19 +27,22 @@ constexpr uint8_t OUTRANGE = 32;  // error > 300 cents, loop paused
 }  // namespace flag
 
 #pragma pack(push, 1)
-struct Record {
-  uint32_t t;         // UTC unix time, end of the interval
+struct Channel {      // one oscillator, 12 bytes
   float hz;           // mean frequency (0 = no signal)
   int16_t errC100;    // mean error vs target, 1/100 cent
   uint16_t jitC100;   // std dev of the 1 s readings within the interval, 1/100 cent
-  int16_t corr10k;    // correction voltage, 1/10000 V (0.1 mV), +-3.2 V
-  int16_t tempC100;   // SHT45 deg C x100, INT16_MIN = no reading
-  uint16_t rhC100;    // SHT45 %RH x100, 0xFFFF = no reading
+  int16_t corr10k;    // applied correction voltage, 1/10000 V (0.1 mV), +-3.2 V
   uint8_t vpp20;      // signal Vpp at the jack x20
   uint8_t flags;      // see flag::
 };
+struct Record {
+  uint32_t t;         // UTC unix time, end of the interval
+  int16_t tempC100;   // SHT45 deg C x100, INT16_MIN = no reading
+  uint16_t rhC100;    // SHT45 %RH x100, 0xFFFF = no reading
+  Channel ch[2];      // [0] = J26 -> J23, [1] = J28 -> J22
+};
 #pragma pack(pop)
-static_assert(sizeof(Record) == 20, "record layout changed: old logs would not read back");
+static_assert(sizeof(Record) == 32, "record layout changed: old logs would not read back");
 
 bool begin();                       // mount LittleFS (formats it on first use) + try SD
 void add(const Record &r);

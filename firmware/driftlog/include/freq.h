@@ -1,4 +1,4 @@
-// Frequency counter on the PCM1808 audio input (J26 = left, J28 = right).
+// Frequency counter on both PCM1808 audio inputs at once (channel 0 = J26 left, 1 = J28 right).
 //
 // How it measures: the ESP makes the I2S clocks (48 kHz), every sample of the chosen channel
 // goes through a DC blocker, and each rising zero crossing (with hysteresis, so noise does
@@ -22,10 +22,10 @@ struct Reading {
   uint32_t seq;    // increments every gate, so callers can see a new reading
 };
 
-bool begin(int channel);       // 0 = J26 (left), 1 = J28 (right)
-void setChannel(int channel);
-int channel();
-Reading latest();
+constexpr int CHANNELS = 2;
+
+bool begin();
+Reading latest(int ch);        // 0 = J26 (left), 1 = J28 (right)
 void setFrontEndGain(float g); // analog front-end gain: 1.0 or 0.27 (jumper J25/J27)
 float frontEndGain();
 

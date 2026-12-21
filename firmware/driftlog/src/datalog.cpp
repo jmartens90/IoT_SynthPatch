@@ -13,8 +13,8 @@
 
 namespace datalog {
 
-static constexpr int BUF = 6;                    // 6 x 10 s = write once a minute
-static constexpr size_t KEEP_FREE = 400 * 1024;  // trim old days below this
+static constexpr int BUF = 4;                    // 4 x 15 s = write once a minute
+static constexpr size_t KEEP_FREE = 300 * 1024;  // trim old days below this
 static Record buf[BUF];
 static int nBuf = 0;
 static uint32_t nTotal = 0;

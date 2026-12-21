@@ -9,10 +9,10 @@ namespace voct {
 
 static SPIClass bus(HSPI);
 static bool bi = false;
-static float lastV = 0;
+static float lastV[2] = {0, 0};
 // code = a * V + b on the 0..10 V scale. Nominal: DAC 0..5 V (16 bit), x2 on the analog board.
-// If the bring-up firmware's `cal` was run, its V/oct A line is used instead.
-static float calA = 65536.0f / 10.0f, calB = 0.0f;
+// If the bring-up firmware's `cal` was run, its V/oct A/B lines are used instead.
+static float calA[2] = {65536.0f / 10.0f, 65536.0f / 10.0f}, calB[2] = {0, 0};
 
 static void dac8562(uint8_t cmd, uint16_t data) {
   bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE1));
@@ -47,8 +47,10 @@ void begin() {
     struct Cal { float a, b; } cal[10];
     if (p.getBytesLength("cal") == sizeof(cal)) {
       p.getBytes("cal", cal, sizeof(cal));
-      calA = cal[8].a;
-      calB = cal[8].b;
+      for (int i = 0; i < 2; i++) {
+        calA[i] = cal[8 + i].a;
+        calB[i] = cal[8 + i].b;
+      }
     }
     p.end();
   }
@@ -67,19 +69,20 @@ void begin() {
   dac8562(0x38, 0x0001);  // internal 2.5 V reference on
   dac8562(0x02, 0x0000);  // gain 2 on both -> 0..5 V
   dac8562(0x30, 0x0003);  // LDAC inactive
-  dac8562(0x19, bi ? 32768 : 0);  // J22 (B) unused: 0 V
-  setVolts(0);
+  setVolts(0, 0);
+  setVolts(1, 0);
 }
 
-void setVolts(float v) {
+void setVolts(int ch, float v) {
+  ch &= 1;
   v = constrain(v, minVolts(), maxVolts());
-  lastV = v;
+  lastV[ch] = v;
   float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
-  long code = lroundf(calA * scale + calB);
-  dac8562(0x18, (uint16_t)constrain(code, 0L, 65535L));  // write + update DAC A (J23)
+  long code = lroundf(calA[ch] * scale + calB[ch]);
+  dac8562(0x18 | ch, (uint16_t)constrain(code, 0L, 65535L));  // write + update DAC A or B
 }
 
-float volts() { return lastV; }
+float volts(int ch) { return lastV[ch & 1]; }
 float minVolts() { return bi ? -5.0f : 0.0f; }
 float maxVolts() { return bi ? 5.0f : 10.0f; }
 
@@ -90,7 +93,8 @@ void setBipolar(bool b) {
     p.putBool("bipolar", b);
     p.end();
   }
-  setVolts(lastV);
+  setVolts(0, lastV[0]);
+  setVolts(1, lastV[1]);
 }
 bool bipolar() { return bi; }
 

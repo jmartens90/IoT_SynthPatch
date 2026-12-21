@@ -5,7 +5,7 @@ ESP32-S3-WROOM-1-N16R2 firmware for IoT_SYNTHPATCH, built with [PlatformIO](http
 | Folder | What |
 |---|---|
 | [`bringup/`](bringup) | Hardware test shell used with [docs/bringup-test-plan.md](../docs/bringup-test-plan.md). One image, one command per subsystem. Breadboard dev kit wiring: [bringup/BREADBOARD.md](bringup/BREADBOARD.md) |
-| [`driftlog/`](driftlog) | Two-week oscillator test: frequency count on J26, pitch hold via J23, log of frequency, correction, temperature and humidity, web graphs + CSV download. |
+| [`driftlog/`](driftlog) | Two-week test for two oscillators: frequency count on J26/J28, pitch hold via J23/J22, log of frequency, correction, temperature and humidity, web graphs + CSV download. |
 | [`synthpatch/`](synthpatch) | The application. Stage A1 (LFO/envelope engine, plain C++17, runs and tests on a PC) is in; ESP32 integration, TFT, sensors and MQTT follow. |
 
 ## Install

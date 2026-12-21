@@ -13,10 +13,9 @@ static constexpr int CHUNK = 256;             // frames per i2s_read
 static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate
 static constexpr float MIN_PEAK = 0.002f;     // ~ -54 dBFS: below this = no signal
 
-static volatile int chan = 0;
 static float feGain = 1.0f;
 static SemaphoreHandle_t mtx;
-static Reading last{};
+static Reading last[CHANNELS]{};
 
 // Everything below is only touched by the capture task.
 struct Counter {
@@ -30,9 +29,9 @@ struct Counter {
   uint32_t inGate = 0;
   float mn = 0, mx = 0;
 };
-static Counter c;
+static Counter counters[CHANNELS];
 
-static void publish(bool valid, float hz) {
+static void publish(int ch, const Counter &c, bool valid, float hz) {
   Reading r;
   r.valid = valid;
   r.hz = valid ? hz : 0;
@@ -40,12 +39,12 @@ static void publish(bool valid, float hz) {
   r.vpp = pp * ADC_FS_PEAK_V / feGain;
   r.dbfs = pp > 1e-7f ? 20.0f * log10f(pp / 2.0f) : -150.0f;
   xSemaphoreTake(mtx, portMAX_DELAY);
-  r.seq = last.seq + 1;
-  last = r;
+  r.seq = last[ch].seq + 1;
+  last[ch] = r;
   xSemaphoreGive(mtx);
 }
 
-static inline void sample(float x) {
+static inline void sample(int ch, Counter &c, float x) {
   // DC blocker: y[n] = x[n] - x[n-1] + R*y[n-1], corner ~8 Hz at 48 kHz
   float y = x - c.xPrev + 0.999f * c.yPrev;
   c.xPrev = x;
@@ -70,7 +69,7 @@ static inline void sample(float x) {
   if (++c.inGate >= GATE) {
     bool ok = c.crossings >= 3 && (c.mx - c.mn) > 2 * MIN_PEAK && c.lastCross > c.first;
     float hz = ok ? (float)((c.crossings - 1) * (double)SAMPLE_RATE / (c.lastCross - c.first)) : 0;
-    publish(ok, hz);
+    publish(ch, c, ok, hz);
     // Next gate starts at the last crossing of this one.
     c.first = c.lastCross;
     c.crossings = c.lastCross >= 0 ? 1 : 0;
@@ -81,21 +80,16 @@ static inline void sample(float x) {
 
 static void captureTask(void *) {
   static int32_t buf[CHUNK * 2];
-  int usedChan = chan;
   for (;;) {
     size_t got = 0;
     i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
-    if (chan != usedChan) {  // input switched: start counting from scratch
-      usedChan = chan;
-      c = Counter();
-    }
     int frames = got / (2 * sizeof(int32_t));
-    for (int i = 0; i < frames; i++) sample((float)buf[2 * i + usedChan] / 2147483648.0f);
+    for (int i = 0; i < frames; i++)  // interleaved: [L, R, L, R, ...]
+      for (int ch = 0; ch < CHANNELS; ch++) sample(ch, counters[ch], (float)buf[2 * i + ch] / 2147483648.0f);
   }
 }
 
-bool begin(int channel) {
-  chan = channel & 1;
+bool begin() {
   mtx = xSemaphoreCreateMutex();
   Preferences p;
   if (p.begin("adc", true)) {  // same key as the bring-up firmware
@@ -124,12 +118,9 @@ bool begin(int channel) {
   return true;
 }
 
-void setChannel(int channel) { chan = channel & 1; }
-int channel() { return chan; }
-
-Reading latest() {
+Reading latest(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);
-  Reading r = last;
+  Reading r = last[ch & 1];
   xSemaphoreGive(mtx);
   return r;
 }
