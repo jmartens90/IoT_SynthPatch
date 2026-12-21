@@ -144,7 +144,7 @@ async function status(){
    card('Error',c.target>0&&c.signal?f(c.err,2)+' ct':'-',Math.abs(c.err)<1?'ok':'')+
    card('Correction',f(c.corr*1000,1)+' mV / '+f(c.corr*1200,1)+' ct',c.clamped?'bad':'')+
    card('V/oct out',f(c.out,4)+' V')+
-   card('Mode',c.mode+(c.outofrange?' (paused: >300 ct)':''),c.mode=='hold'?'ok':'')+
+   card('Mode',c.mode+(c.outofrange?' (paused: >100 ct)':''),c.mode=='hold'?'ok':'')+
    card('Signal',f(c.vpp,2)+' Vpp');
   $('mHold'+i).className=c.mode=='hold'?'on':'';$('mFree'+i).className=c.mode=='free'?'on':'';
   for(const[k,v]of[['iTarget',c.target],['iBase',c.base],['iGain',c.gain],['iMax',c.maxcorr]])

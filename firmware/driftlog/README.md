@@ -49,7 +49,7 @@ correction_v, correction_cents, vpp, flags`. Flags are bits: 1 hold, 2 signal, 4
 - `correction_cents` with the opposite sign is the oscillator's drift (in Hold).
 - `error_cents` is what is left after correction (in Free: the drift itself).
 - `jitter_cents` is the spread of the 1 s readings in that row.
-- `out_of_range` = error over 300 cents, the loop pauses (you retuned or repatched).
+- `out_of_range` = error over 100 cents (a semitone), the loop pauses (you retuned or repatched). Closing the tuner page always resets the correction to 0, so the jack is back at the base voltage you tuned at.
 
 The last graph plots drift against temperature with a straight-line fit, so it gives you
 each oscillator's temperature coefficient in cents per degree.

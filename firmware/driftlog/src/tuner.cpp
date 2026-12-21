@@ -10,7 +10,10 @@ namespace tuner {
 
 Tuner tuners[CHANNELS] = {Tuner(0), Tuner(1)};
 
-static constexpr float OUT_OF_RANGE_CENTS = 300.0f;
+// Errors bigger than a semitone are not drift: the knob was turned, the V/oct
+// cable was pulled, or another sound is on the input. The loop then waits
+// instead of building up a correction that lands on the jack later.
+static constexpr float OUT_OF_RANGE_CENTS = 100.0f;
 // v3: slower and steadier. 0.05 = 5 % of the remaining error per second (settles in ~1 min),
 // at most 1 cent of change per second, and errors under 0.3 cent are left alone.
 // Oscillators drift over minutes (warm-up, room temperature), so this is still fast enough.
@@ -174,14 +177,13 @@ void Tuner::resume(float targetHz) {
   Guard lk;
   paused_ = false;
   nHist_ = 0;
-  if (targetHz > 0) {
-    s_.targetHz = targetHz;
-    s_.corrV = 0;
-    s_.clamped = false;
-    settingChanged();  // saves + applies
-  } else {
-    apply();
-  }
+  // The oscillator was just tuned while the jack sat at the base voltage, so
+  // that is the voltage it is now in tune at. Any old correction would shift
+  // the pitch the moment the tuner closes, so it always starts again from 0.
+  s_.corrV = 0;
+  s_.clamped = false;
+  if (targetHz > 0) s_.targetHz = targetHz;  // left IN TUNE: hold that note
+  settingChanged();                          // saves + applies
 }
 
 bool Tuner::snapToNote() {
