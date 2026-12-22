@@ -72,7 +72,7 @@ static void load() {
 // Is this a good moment to save a change that is `age` ms old? Not within 3 s (you may still be
 // turning the knob), and v3.24: not while a sample sounds, as writing the flash interrupts it.
 // After 5 minutes of non-stop sound it is saved anyway.
-static bool flashOk(uint32_t age) { return age > (voct::audioPlaying() ? 300000u : 3000u); }
+static bool flashOk(uint32_t age) { return age > (voct::flashQuiet() ? 3000u : 300000u); }
 
 static void save() {
   Preferences p;

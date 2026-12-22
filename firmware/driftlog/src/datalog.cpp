@@ -10,20 +10,25 @@
 #include <vector>
 
 #include "pins.h"
+#include "psram_alloc.h"
 #include "tftbus.h"
 #include "voct.h"
 
 namespace datalog {
 
-static constexpr int BUF = 24;                   // room for 6 minutes
-static constexpr int WRITE_AT = 4;               // 4 x 15 s = write once a minute, or a bit later ...
+static constexpr int BUF = 240;                  // room for an hour, in PSRAM
+static constexpr int WRITE_AT = 4;               // 4 x 15 s = write once a minute (see poll())
+static constexpr int CHUNK = 16;                 // records per write
 static constexpr size_t KEEP_FREE = 300 * 1024;  // trim old days below this
-static Record buf[BUF];
-static int nBuf = 0;
+static Record *buf = nullptr;
+static int nBuf = 0;      // records in buf ...
+static int nOnSd = 0;     // ... of which the first nOnSd are on the SD card already
+static size_t usedCache = 0;  // LittleFS counts every block when you ask: remember the answer
 static uint32_t nTotal = 0;
 static bool sdOk = false;
 // The control task adds records while the web server may be reading: guard the RAM buffer.
 static SemaphoreHandle_t mtx;
+static SemaphoreHandle_t writeMtx;  // one write at a time (control task, web page, serial)
 static void lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
 static void unlock() { xSemaphoreGive(mtx); }
 
@@ -195,6 +200,8 @@ static void readDay(uint32_t day, const std::function<void(const Record &)> &fn)
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  writeMtx = xSemaphoreCreateMutex();
+  buf = PsramAllocator<Record>().allocate(BUF);
   if (!LittleFS.begin(true)) {  // true = format if it can't mount (first boot)
     Serial.println("log: LittleFS mount failed");
     return false;
@@ -213,38 +220,76 @@ bool begin() {
 }
 
 void add(const Record &r) {
+  if (nBuf >= BUF) flush();
   lock();
   if (nBuf < BUF) buf[nBuf++] = r;
   nTotal++;
   unlock();
 }
 
-void poll() {
-  // ... because writing the flash stops both processor cores for up to ~45 ms, longer than the
-  // sound that is ready in advance. So wait for a silent moment; only a full buffer can't wait.
-  if (nBuf >= BUF || (nBuf >= WRITE_AT && !voct::audioPlaying())) flush();
+// Copies up to CHUNK records, from place `from` in the buffer
+static int peek(int from, Record *out) {
+  lock();
+  int n = nBuf - from;
+  n = n < 0 ? 0 : n > CHUNK ? CHUNK : n;
+  if (n) memcpy(out, buf + from, sizeof(Record) * n);
+  unlock();
+  return n;
+}
+
+static void toSd() {  // the SD card has its own chip: writing it doesn't stop the processor
+  Record copy[CHUNK];
+  while (int n = peek(nOnSd, copy)) {
+    if (sdOk) {
+      tftbus::Lock lk;  // the screen may be drawing on the same bus
+      appendTo(SD, copy, n);
+    }
+    lock();
+    nOnSd = nOnSd + n > nBuf ? nBuf : nOnSd + n;
+    unlock();
+  }
 }
 
 void flush() {
-  Record copy[BUF];
-  lock();
-  int n = nBuf;
-  memcpy(copy, buf, sizeof(Record) * n);
-  nBuf = 0;
-  unlock();
-  if (!n) return;
-  appendTo(LittleFS, copy, n);
-  if (sdOk) {
-    tftbus::Lock lk;  // the screen may be drawing on the same bus
-    appendTo(SD, copy, n);
+  xSemaphoreTake(writeMtx, portMAX_DELAY);
+  toSd();
+  Record copy[CHUNK];
+  while (int n = peek(0, copy)) {
+    appendTo(LittleFS, copy, n);
+    lock();
+    if (nBuf >= n) {  // (eraseAll may have emptied it meanwhile)
+      nBuf -= n;
+      nOnSd = nOnSd > n ? nOnSd - n : 0;
+      memmove(buf, buf + n, sizeof(Record) * nBuf);
+    }
+    unlock();
   }
   trim();
+  usedCache = 0;
+  xSemaphoreGive(writeMtx);
+}
+
+void poll() {
+  // Once a minute the new records go to the SD card and the flash. While the drums play only to
+  // the card: the flash gets them at the first 2 s of silence, or after an hour.
+  if (nBuf - nOnSd < WRITE_AT && !(nOnSd && voct::flashQuiet())) return;
+  if (voct::flashQuiet()) return flush();
+  xSemaphoreTake(writeMtx, portMAX_DELAY);
+  toSd();
+  xSemaphoreGive(writeMtx);
 }
 
 bool sdPresent() { return sdOk; }
 uint32_t recordCount() { return nTotal; }
 size_t fsTotal() { return LittleFS.totalBytes(); }
-size_t fsUsed() { return LittleFS.usedBytes(); }
+size_t fsUsed() {
+  static uint32_t at = 0;
+  if (!usedCache || millis() - at > 60000) {
+    usedCache = LittleFS.usedBytes();
+    at = millis();
+  }
+  return usedCache;
+}
 
 static uint32_t oldestUncached() {
   auto d = days();
@@ -275,20 +320,23 @@ uint32_t oldestTime() {
 }
 
 void forEach(uint32_t from, uint32_t to, const std::function<void(const Record &)> &fn) {
-  uint32_t d0 = dayOf(from), d1 = dayOf(to);
+  uint32_t d0 = dayOf(from), d1 = dayOf(to), last = 0;
   for (uint32_t day : days()) {
     if (day < d0 || day > d1) continue;
     readDay(day, [&](const Record &r) {
-      if (r.t >= from && r.t <= to) fn(r);
+      if (r.t < from || r.t > to) return;
+      last = r.t;
+      fn(r);
     });
   }
-  Record copy[BUF];
-  lock();
-  int n = nBuf;
-  memcpy(copy, buf, sizeof(Record) * n);
-  unlock();
-  for (int i = 0; i < n; i++)
-    if (copy[i].t >= from && copy[i].t <= to) fn(copy[i]);
+  // then what is not in the flash yet. By time and not by place, as a flush may move them
+  Record copy[CHUNK];
+  for (int at = 0, n; (n = peek(at, copy)) > 0; at += n)
+    for (int i = 0; i < n; i++)
+      if (copy[i].t > last && copy[i].t >= from && copy[i].t <= to) {
+        last = copy[i].t;
+        fn(copy[i]);
+      }
 }
 
 void listDays(std::function<void(uint32_t, size_t)> fn) {
@@ -300,7 +348,7 @@ void listDays(std::function<void(uint32_t, size_t)> fn) {
 
 bool eraseAll() {
   lock();
-  nBuf = 0;
+  nBuf = nOnSd = 0;
   unlock();
   for (uint32_t day : days()) {
     LittleFS.remove(pathOf(day));

@@ -486,7 +486,7 @@ static void loadEntry(bool preset, int index, const String &name) {
 
 void loop() {
   if (!qMtx) return;
-  if (rememberMs && millis() - rememberMs > (voct::audioPlaying() ? 300000u : 5000u)) rememberNow();  // not during a sample
+  if (rememberMs && millis() - rememberMs > (voct::flashQuiet() ? 5000u : 300000u)) rememberNow();  // not during a sample
   int kind, index;
   String name;
   {

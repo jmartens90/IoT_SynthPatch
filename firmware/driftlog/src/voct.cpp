@@ -166,7 +166,8 @@ int cvTurn = 0;
 uint32_t startEof = 0;                   // the DMA's "last block sent" from before the start
 volatile bool halted = false;            // a firmware update is coming: silence until the restart
 volatile bool failed = false;            // the hardware did not start: no samples, CVs over SPI
-volatile uint32_t underruns = 0, slotRate = 0;
+volatile uint32_t underruns = 0, idleLate = 0, slotRate = 0;
+volatile uint32_t worstGapUs = 0;         // the longest time between two refills
 volatile uint32_t soundMs = 0;           // millis() of the last block with sound
 const int STREAM_PINS[5] = {PIN_BUS_SCLK, PIN_BUS_MOSI, PIN_CS_DAC_VOCT, PIN_CS_DAC_LFO1, PIN_CS_DAC_LFO2};  // bit 0..4
 }  // namespace
@@ -292,6 +293,8 @@ static void streamStop() {
   sendLeds();
 }
 
+uint32_t audioQuietMs() { return streaming && soundMs ? millis() - soundMs : UINT32_MAX; }
+
 static void synthLoop(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // until audioOn() starts the stream
@@ -308,7 +311,11 @@ static void synthLoop(void *) {
         }
       } else {
         moved = true;
-        if (now - lastUs > RING_US - 1000) underruns++;  // too late: old sound went out again
+        if (now - lastUs > worstGapUs) worstGapUs = now - lastUs;
+        if (now - lastUs > RING_US - 1000) {  // too late: the old blocks went out again
+          if (audioQuietMs() < 100 + (now - lastUs) / 1000) underruns++;  // ... with sound in them
+          else idleLate++;                                                // ... silence: not heard
+        }
         for (int n = blocksToFill(nextBlock, p, BLOCKS); n > 0; n--, blocks++) {
           fillBlock(nextBlock);
           nextBlock = (nextBlock + 1) % BLOCKS;
@@ -360,8 +367,9 @@ void audioOn(int ch, bool on) {
   }
 }
 bool audioIsOn(int ch) { return jacks[ch & 1].on; }
-bool audioPlaying() { return streaming && soundMs && millis() - soundMs < 20; }
 uint32_t audioUnderruns() { return underruns; }
+uint32_t audioIdleLate() { return idleLate; }
+uint32_t audioWorstGapMs() { return worstGapUs / 1000; }
 uint32_t audioRate() { return slotRate; }
 bool audioFailed() { return failed; }
 

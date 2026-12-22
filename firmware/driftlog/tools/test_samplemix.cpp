@@ -72,12 +72,38 @@ int main() {
   while (mx.render(a, b, 32)) {}
   // no jump bigger than a normal step when a pad is hit again, or when its memory goes away
   mx.trigger(0, s.data(), 1000, 1.0f, 0, 0);
-  mx.render(a, b, 32);
+  for (int k = 0; k < 8; k++) mx.render(a, b, 32);
   float before = a[31];
   std::vector<int16_t> zero(1000, 0);
   mx.trigger(0, zero.data(), 1000, 1.0f, 0, 0);
   mx.render(a, b, 32);
   assert(fabsf(a[0] - before) < 0.05f);
+  // v3.24.1: the old hit fades out over 10 ms, in small steps
+  float pk = 0;
+  before = a[0];
+  for (int k = 0; k < 10; k++) {
+    for (int i = k ? 0 : 1; i < 32; i++) { pk = fmaxf(pk, fabsf(a[i] - before)); before = a[i]; }
+    mx.render(a, b, 32);
+  }
+  assert(pk < 0.006f && a[0] == 0);
+  // a bouncing gate (again within 5 ms) does not restart the pad, a real new hit does
+  {
+    std::vector<int16_t> ramp(20000);
+    for (int i = 0; i < 20000; i++) ramp[i] = i;
+    Mixer m2;
+    m2.trigger(0, ramp.data(), 20000, 1.0f, 0, 0);
+    m2.render(a, b, 32);
+    m2.trigger(0, ramp.data(), 20000, 1.0f, 0, 0);
+    m2.render(a, b, 32);
+    assert(fabsf(a[0] * 32768 - 32) < 0.01f);
+    for (int k = 0; k < 30; k++) {  // hits 6.4 ms apart, much faster than anyone plays: still smooth
+      for (int q = 0; q < 4; q++) m2.render(a, b, 32);
+      before = a[31];
+      m2.trigger(0, ramp.data(), 20000, 1.0f, 0, 0);
+      m2.render(a, b, 32);
+      assert(fabsf(a[0] - before) < 0.01f);
+    }
+  }
   mx.trigger(0, s.data(), 1000, 1.0f, 0, 0);
   mx.render(a, b, 32);
   before = a[31];

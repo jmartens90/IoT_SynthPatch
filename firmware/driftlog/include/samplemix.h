@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <initializer_list>
+
 namespace sampler {
 
 constexpr uint32_t RATE = 20000;            // samples per second, the same as voct::AUDIO_RATE
@@ -112,51 +114,46 @@ inline float softClip(float x) {
 class Mixer {
  public:
   static constexpr int VOICES = 8;
+  static constexpr int FADE = RATE / 100;     // 10 ms: a hit that is replaced fades out under the new one
+  static constexpr uint32_t HOLDOFF = RATE / 200;  // 5 ms: a second trigger this soon is a bouncing contact
 
-  // Starts pad v from the beginning. out: 0 = A, 1 = B, 2 = both. A pad that is still playing is
-  // cut; its last value fades away in a few ms (tail), so the cut makes no click.
+  // Starts pad v from the beginning. out: 0 = A, 1 = B, 2 = both.
+  // v3.24.1: a pad that is still playing plays on while it fades out, so the change makes no click.
   void trigger(int v, const int16_t *data, uint32_t len, float gain, float semis, int out) {
     Voice &o = v_[v];
-    o.tail += o.last;
-    o.last = 0;
-    o.data = data;
-    o.len = len;
-    o.pos = 0;
-    o.step = (uint32_t)(65536.0f * exp2f(semis / 12.0f));  // 65536 = one sample per sample
-    o.gain = gain;
+    if (o.now.data == data && o.age < HOLDOFF) return;
+    retire(o);
+    o.now.data = data;
+    o.now.len = len;
+    o.now.pos = 0;
+    o.now.step = (uint32_t)(65536.0f * exp2f(semis / 12.0f));  // 65536 = one sample per sample
+    o.now.gain = gain;
+    o.age = 0;
     o.out = (uint8_t)out;
   }
-  // The memory behind this sample is about to go away
+  // The memory behind this sample is about to go away: stop reading it at once
   void forget(const int16_t *data) {
     for (Voice &o : v_)
-      if (o.data == data) {
-        o.data = nullptr;
-        o.tail += o.last;
-        o.last = 0;
-      }
+      for (Play *p : {&o.now, &o.old})
+        if (p->data == data) stop(o, *p, p == &o.old ? (float)o.fade / FADE : 1.0f);
   }
   // Fills n samples for both jacks, -1..+1. false = it was all silence.
   bool render(float *a, float *b, int n) {
     for (int i = 0; i < n; i++) a[i] = b[i] = 0;
     bool any = false;
     for (Voice &o : v_) {
-      if (!o.data && o.tail == 0) continue;
+      if (!o.now.data && !o.old.data && o.tail == 0) continue;
       any = true;
       for (int i = 0; i < n; i++) {
         float x = 0;
-        if (o.data) {
-          uint32_t k = (uint32_t)(o.pos >> 16);
-          if (k + 1 >= o.len) {  // the end
-            o.data = nullptr;
-            o.tail += o.last;
-            o.last = 0;
-          } else {
-            float f = (o.pos & 0xFFFF) / 65536.0f;  // between two samples: a straight line
-            x = (o.data[k] + (o.data[k + 1] - o.data[k]) * f) / 32768.0f * o.gain;
-            o.last = x;
-            o.pos += o.step;
-          }
+        if (o.now.data && !next(o.now, x)) stop(o, o.now, 1);
+        if (o.old.data) {
+          float y = 0;
+          if (o.fade <= 0) o.old.data = nullptr;
+          else if (next(o.old, y)) x += y * o.fade-- / FADE;
+          else stop(o, o.old, (float)o.fade / FADE);
         }
+        o.age++;
         o.tail *= 0.96f;  // gone in ~6 ms
         x += o.tail;
         if (o.out != 1) a[i] += x;
@@ -173,18 +170,45 @@ class Mixer {
   }
   uint8_t playing() const {
     uint8_t m = 0;
-    for (int i = 0; i < VOICES; i++) m |= v_[i].data ? 1 << i : 0;
+    for (int i = 0; i < VOICES; i++) m |= v_[i].now.data ? 1 << i : 0;
     return m;
   }
 
  private:
-  struct Voice {
+  struct Play {  // one sample being played
     const int16_t *data = nullptr;
     uint32_t len = 0, step = 65536;
     uint64_t pos = 0;  // 16 bits after the "decimal point"
-    float gain = 1, last = 0, tail = 0;
+    float gain = 1, last = 0;
+  };
+  struct Voice {
+    Play now, old;     // the hit, and the one before it that is fading out
+    int fade = 0;      // samples left of that fade
+    uint32_t age = 0;  // samples since the last trigger
+    float tail = 0;    // what is left of a sound that had to stop at once: fades to 0
     uint8_t out = 0;
   };
+  // The next sample of p. false = it has ended
+  static bool next(Play &p, float &x) {
+    uint32_t k = (uint32_t)(p.pos >> 16);
+    if (k + 1 >= p.len) return false;
+    float f = (p.pos & 0xFFFF) / 65536.0f;  // between two samples: a straight line
+    x = p.last = (p.data[k] + (p.data[k + 1] - p.data[k]) * f) / 32768.0f * p.gain;
+    p.pos += p.step;
+    return true;
+  }
+  static void stop(Voice &o, Play &p, float level) {
+    o.tail += p.last * level;
+    p.data = nullptr;
+    p.last = 0;
+  }
+  static void retire(Voice &o) {
+    if (!o.now.data) return;
+    if (o.old.data) stop(o, o.old, (float)o.fade / FADE);
+    o.old = o.now;
+    o.fade = FADE;
+    o.now.last = 0;
+  }
   Voice v_[VOICES];
 };
 

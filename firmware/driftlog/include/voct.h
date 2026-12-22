@@ -31,8 +31,13 @@ using AudioRender = bool (*)(float *a, float *b, int n);  // fills n samples (-1
 void audioBegin(AudioRender fn);   // once, at start-up
 void audioOn(int ch, bool on);     // true: the jack is for audio; false: back to setVolts()
 bool audioIsOn(int ch);
-bool audioPlaying();               // something sounds now: a bad moment to write the flash
+uint32_t audioQuietMs();           // how long ago the last sound was (very large = no samples in use)
+// Writing the flash stops both processor cores for up to ~45 ms at a time, longer than the sound
+// that is ready in advance. So only do it when no drum has played for 2 s: then nobody is playing.
+inline bool flashQuiet() { return audioQuietMs() > 2000; }
 uint32_t audioUnderruns();         // times the task was too late, since boot (should stay 0)
+uint32_t audioIdleLate();          // the same, but during silence
+uint32_t audioWorstGapMs();        // the longest time between two refills (over ~8 is too late)
 uint32_t audioRate();              // samples per second that really go out: 20000, or 0 = off
 bool audioFailed();                // the hardware did not start
 void audioHalt();                  // off until the restart: used before a firmware update

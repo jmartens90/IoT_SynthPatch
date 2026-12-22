@@ -169,7 +169,7 @@ void Tuner::update(const freq::Reading &r) {
     restartCheck();  // in the dead band (= on pitch), or not correcting: start over
   }
   // Keep the correction across power cuts without wearing the flash: every 10 min.
-  if (millis() - lastSaveMs_ > 600000UL) save();
+  if (millis() - lastSaveMs_ > 600000UL && voct::flashQuiet()) save();
 }
 
 State Tuner::state() {
