@@ -23,6 +23,7 @@ static constexpr size_t KEEP_FREE = 300 * 1024;  // trim old days below this
 static Record *buf = nullptr;
 static int nBuf = 0;      // records in buf ...
 static int nOnSd = 0;     // ... of which the first nOnSd are on the SD card already
+static uint32_t oldest = 0;   // time of the first record, 0 = look it up
 static size_t usedCache = 0;  // LittleFS counts every block when you ask: remember the answer
 static uint32_t nTotal = 0;
 static bool sdOk = false;
@@ -83,6 +84,7 @@ static void trim() {
     if (d.size() <= 1) return;  // never delete today's file
     LittleFS.remove(pathOf(d.front()));
     LittleFS.remove(legacyPathOf(d.front()));
+    oldest = 0;
     Serial.printf("log: flash full, deleted day %u\n", d.front());
   }
 }
@@ -115,6 +117,7 @@ class Window {
       f_.seek(pos);
       start_ = pos;
       len_ = f_.read(buf_, sizeof(buf_));
+      voct::breathe();
       if (len_ < n) return false;
     }
     memcpy(dst, buf_ + (pos - start_), n);
@@ -177,7 +180,6 @@ static void readDay(uint32_t day, const std::function<void(const Record &)> &fn)
         fn(r);
       }
       p += 32;
-      if ((p & 0x3FFF) == 0) yield();
     }
     f.close();
   }
@@ -192,7 +194,7 @@ static void readDay(uint32_t day, const std::function<void(const Record &)> &fn)
           prev = chunk[i].t;
           fn(chunk[i]);
         }
-      yield();
+      voct::breathe();
     }
     f.close();
   }
@@ -216,6 +218,8 @@ bool begin() {
   }
   Serial.printf("log: flash %u / %u KB used, SD %s\n", (unsigned)(LittleFS.usedBytes() / 1024),
                 (unsigned)(LittleFS.totalBytes() / 1024), sdOk ? "found" : "not found");
+  oldestTime();  // look these two up now, before anything plays
+  fsUsed();
   return true;
 }
 
@@ -238,6 +242,7 @@ static int peek(int from, Record *out) {
 }
 
 static void toSd() {  // the SD card has its own chip: writing it doesn't stop the processor
+  voct::Busy busy("log to SD");
   Record copy[CHUNK];
   while (int n = peek(nOnSd, copy)) {
     if (sdOk) {
@@ -253,6 +258,7 @@ static void toSd() {  // the SD card has its own chip: writing it doesn't stop t
 void flush() {
   xSemaphoreTake(writeMtx, portMAX_DELAY);
   toSd();
+  voct::Busy busy("log to flash");
   Record copy[CHUNK];
   while (int n = peek(0, copy)) {
     appendTo(LittleFS, copy, n);
@@ -283,10 +289,9 @@ bool sdPresent() { return sdOk; }
 uint32_t recordCount() { return nTotal; }
 size_t fsTotal() { return LittleFS.totalBytes(); }
 size_t fsUsed() {
-  static uint32_t at = 0;
-  if (!usedCache || millis() - at > 60000) {
+  if (!usedCache) {  // only after a write
+    voct::Busy busy("flash size");
     usedCache = LittleFS.usedBytes();
-    at = millis();
   }
   return usedCache;
 }
@@ -311,12 +316,13 @@ static uint32_t oldestUncached() {
 }
 
 uint32_t oldestTime() {
-  // The web page asks every 2 s and finding it means reading a day file: keep it a minute.
-  static uint32_t cached = 0, cachedAt = 0;
-  if (cached && millis() - cachedAt < 60000) return cached;
-  cachedAt = millis();
-  cached = oldestUncached();
-  return cached;
+  // v3.24.2: finding it means reading a whole day file (180 KB), and that was done again every
+  // minute: long enough to interrupt a drum sample. It only changes when a day is deleted.
+  if (!oldest) {
+    voct::Busy busy("oldest record");
+    oldest = oldestUncached();
+  }
+  return oldest;
 }
 
 void forEach(uint32_t from, uint32_t to, const std::function<void(const Record &)> &fn) {
@@ -349,11 +355,14 @@ void listDays(std::function<void(uint32_t, size_t)> fn) {
 bool eraseAll() {
   lock();
   nBuf = nOnSd = 0;
+  oldest = 0;
   unlock();
   for (uint32_t day : days()) {
     LittleFS.remove(pathOf(day));
     LittleFS.remove(legacyPathOf(day));
   }
+  usedCache = 0;
+  oldest = 0;
   return true;  // the SD copy is left alone on purpose
 }
 

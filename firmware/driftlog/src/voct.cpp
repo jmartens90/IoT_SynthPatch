@@ -293,6 +293,9 @@ static void streamStop() {
   sendLeds();
 }
 
+const char *volatile busyWith = "";
+static const char *volatile why = "";
+const char *audioWhy() { return why; }
 uint32_t audioQuietMs() { return streaming && soundMs ? millis() - soundMs : UINT32_MAX; }
 
 static void synthLoop(void *) {
@@ -313,8 +316,10 @@ static void synthLoop(void *) {
         moved = true;
         if (now - lastUs > worstGapUs) worstGapUs = now - lastUs;
         if (now - lastUs > RING_US - 1000) {  // too late: the old blocks went out again
-          if (audioQuietMs() < 100 + (now - lastUs) / 1000) underruns++;  // ... with sound in them
-          else idleLate++;                                                // ... silence: not heard
+          if (audioQuietMs() < 100 + (now - lastUs) / 1000) {  // ... with sound in them
+            underruns++;
+            why = busyWith;
+          } else idleLate++;  // ... silence: not heard
         }
         for (int n = blocksToFill(nextBlock, p, BLOCKS); n > 0; n--, blocks++) {
           fillBlock(nextBlock);

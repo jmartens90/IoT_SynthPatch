@@ -48,6 +48,7 @@ struct Guard {
 static const char *ns(int ch) { return ch ? "drift1" : "drift0"; }
 
 void Tuner::save() {
+  voct::Busy busy("save tuner");
   Preferences p;
   if (!p.begin(ns(ch_), false)) return;
   p.putUChar("mode", (uint8_t)s_.mode);

@@ -66,6 +66,7 @@ static bool loadSong(const String &name) {
 static uint32_t rememberMs = 0;  // when the last change was, 0 = nothing to write
 static void remember() { rememberMs = millis() | 1; }  // | 1: never 0
 static void rememberNow() {
+  voct::Busy busy("save patch name");
   rememberMs = 0;
   Preferences p;
   if (p.begin("app", false)) {

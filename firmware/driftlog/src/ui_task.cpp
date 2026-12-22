@@ -75,6 +75,7 @@ static void load() {
 static bool flashOk(uint32_t age) { return age > (voct::flashQuiet() ? 3000u : 300000u); }
 
 static void save() {
+  voct::Busy busy("save settings");
   Preferences p;
   if (p.begin("app", false)) {
     p.putBytes("cfg", &cfg, sizeof(cfg));

@@ -35,6 +35,23 @@ uint32_t audioQuietMs();           // how long ago the last sound was (very larg
 // Writing the flash stops both processor cores for up to ~45 ms at a time, longer than the sound
 // that is ready in advance. So only do it when no drum has played for 2 s: then nobody is playing.
 inline bool flashQuiet() { return audioQuietMs() > 2000; }
+// Reading the flash pauses the cores too, only shorter. A long read (a day of the log) calls this
+// after every KB, so that the sound can be refilled in between.
+inline void breathe() {
+  if (flashQuiet()) yield();
+  else delay(1);
+}
+// To find who is to blame: put a Busy on the stack around slow work. When a refill comes too
+// late, the name of the work that was going on is kept for /api/status ("smp_why").
+extern const char *volatile busyWith;
+struct Busy {
+  explicit Busy(const char *what) : what(what) { busyWith = what; }
+  ~Busy() {
+    if (busyWith == what) busyWith = "";  // another task may have started something since
+  }
+  const char *what;
+};
+const char *audioWhy();
 uint32_t audioUnderruns();         // times the task was too late, since boot (should stay 0)
 uint32_t audioIdleLate();          // the same, but during silence
 uint32_t audioWorstGapMs();        // the longest time between two refills (over ~8 is too late)

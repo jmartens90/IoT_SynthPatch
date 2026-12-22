@@ -342,7 +342,7 @@ static void handleStatus() {
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
   j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
-       ",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
+       ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
        ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
@@ -437,6 +437,7 @@ static void handleLive() {
 }
 
 static void handleHist() {
+  voct::Busy busy("history");
   uint32_t now = time(nullptr);
   uint32_t to = server.hasArg("to") ? server.arg("to").toInt() : now;
   uint32_t from = server.hasArg("from") ? server.arg("from").toInt() : 0;
@@ -577,6 +578,7 @@ static void handleCsv() {
 }
 
 static void handleDays() {
+  voct::Busy busy("day list");
   String j = "[";
   datalog::listDays([&](uint32_t day, size_t bytes) {
     if (j.length() > 1) j += ",";
