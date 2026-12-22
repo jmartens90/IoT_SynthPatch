@@ -158,7 +158,12 @@ static void tryNext() {
   }
   const Net &n = tryList[tryIdx++];
   Serial.printf("wifi: trying %s\n", n.ssid.c_str());
+  // v3.15.2: scan every channel and join the STRONGEST router with this name. The default
+  // ("fast scan") joins the first router it hears, which can be a far, weak one.
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
   WiFi.begin(n.ssid.c_str(), n.pass.c_str());
+  WiFi.setTxPower(WIFI_POWER_19_5dBm);  // full transmit power (the default, but made sure)
   st = State::Connecting;
   since = millis();
 }
