@@ -35,6 +35,9 @@ class FakeHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
   void samplePlay(int) override {}
   void drumRecord() override {}
+  bool running = true;
+  bool seqRunning() override { return running; }
+  void seqRun(bool on) override { running = on; }
   void screenOff() override {}
   // a made-up 29x29 "QR code" (finder squares + noise): only the layout matters here
   bool qr(const std::string &t, std::vector<uint8_t> &m, int &n) override {
@@ -339,5 +342,26 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "28_gates.ppm");
+  // v3.29: the patch bank, its categories, and Utilities with the calibration
+  ui.home();
+  ui.turn(20);
+  ui.draw(c, l);
+  save(c, dir + "29_bank_home.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "30_bank.ppm");
+  ui.turn(20);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "31_utilities.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "32_calibration.ppm");
+  ui.home();
+  ui.menu();
+  ui.turn(-40);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "33_menu_stop.ppm");
   printf("ok\n");
 }

@@ -571,6 +571,16 @@ void begin(WebServer &server) {
   });
   // v3.25 drum recording. POST = the Record button. GET = "state beat takes": state 0 = no, 1 = waits
   // for the downbeat, 2 = records; takes counts up when a new pattern is ready. Tiny on purpose.
+  server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
+    ui_task::requestCalibration();
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/run", HTTP_POST, [] {  // v3.29: on=0 stops the clock, on=1 starts it
+    const uint8_t g = editCopy().gatein.run;
+    if (g) return srv->send(409, "text/plain", "GATE " + String(g) + " is the Run input, so that gate decides");
+    modengine::run(srv->arg("on") == "1");
+    srv->send(200, "text/plain", "ok");
+  });
   server.on("/api/drumrec", HTTP_POST, [] {
     modengine::drumRecord();
     srv->send(200, "text/plain", "ok");

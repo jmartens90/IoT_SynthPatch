@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include "presets.h"
 #include "rhythm.h"
 
 #include "scale.h"
@@ -211,7 +212,8 @@ static std::string recText(const UiLive &l) {
 
 class HomePage : public Page {
  public:
-  static constexpr int ITEMS = NUM_OUT + 2;  // 8 CV outs + 2 V/oct outs
+  static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
+  static constexpr int ITEMS = BANK + 1;
   std::string title() const override { return "SYNTHPATCH"; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
@@ -223,6 +225,7 @@ class HomePage : public Page {
     sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
   }
   void press(Ui &ui) override {
+    if (sel_ == BANK) return ui.push(ui.bankPage());
     if (sel_ < NUM_OUT) {
       // Envelope / LFO: push = edit the picture. Every push moves on to the next part
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
@@ -251,6 +254,7 @@ class HomePage : public Page {
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
+    if (sel_ == BANK) return false;
     if (sel_ < NUM_OUT) {  // CV: long push = all its settings (mode, gate, ...)
       if (edit_) return false;
       const int m = module(ui);
@@ -266,12 +270,19 @@ class HomePage : public Page {
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
 
     c.clear(col::BG);
-    // Position dots along the top: which of the 10 you are looking at.
+    // Position dots along the top: which of the 11 you are looking at.
     for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
     if (l.rec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
     if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
+    else if (sel_ == BANK) {
+      std::string a = ui.host().patchActive();
+      c.text(10, 30, "PATCHES", col::TEXT, Font::Big);
+      c.text(10, 92, "playing now", col::DIM, Font::Small);
+      c.text(10, 112, a.empty() ? std::string("no patch") : a.substr(0, 30), col::ACCENT);
+      c.text(10, 205, "push = open the patch bank", col::DIM, Font::Small);
+    }
     else {
       int o = sel_ - NUM_OUT;
       drawVoct(c, l, ui.settings(), o);
@@ -901,9 +912,25 @@ static void addSeqPorts(MenuPage &m, SeqPortCfg *p) {
   trig("Reset in", &p->reset);
 }
 
+// v3.29: start / stop everything that follows the clock. On top of the menu and of each sequencer.
+class RunItem : public Item {
+ public:
+  explicit RunItem(Ui &ui) : Item(""), ui_(ui) {}
+  std::string label() const override { return ui_.host().seqRunning() ? "Stop sequencers" : "Start sequencers"; }
+  std::string value() const override {  // a Run input on a gate decides by itself
+    const uint8_t g = ui_.settings().gatein.run;
+    return g ? "by GATE " + std::to_string(g) : ui_.host().seqRunning() ? "running" : "stopped";
+  }
+  void press(Ui &ui) override { ui.host().seqRun(!ui.host().seqRunning()); }
+
+ private:
+  Ui &ui_;
+};
+
 class SeqPage : public MenuPage {
  public:
   explicit SeqPage(Ui &ui) : MenuPage("Sequencer 1") {
+    add(std::make_unique<RunItem>(ui));
     // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
     // (or to the sequencer) is through the MIDI page.
     for (int o = 0; o < 2; o++) {
@@ -940,6 +967,7 @@ class SeqPage : public MenuPage {
 class Seq2Page : public MenuPage {
  public:
   explicit Seq2Page(Ui &ui) : MenuPage("Sequencer 2") {
+    add(std::make_unique<RunItem>(ui));
     Seq2Cfg *t = &ui.settings().seq2;
     set_ = &ui.settings();
     add(std::make_unique<Choice>("Sequencer 2", std::vector<std::string>{"Off", "On"}, [t] { return (int)t->on; },
@@ -970,6 +998,7 @@ class DrumPage : public MenuPage {
     set_ = s;
     auto num = [](uint8_t *v) { return [v] { return (float)*v; }; };
     auto setNum = [](uint8_t *v) { return [v](float x) { *v = (uint8_t)x; }; };
+    add(std::make_unique<RunItem>(ui));
     add(std::make_unique<Action>("Record / stop", [](Ui &u) { u.host().drumRecord(); }));
     add(std::make_unique<Choice>("Drum sequencer", std::vector<std::string>{"Off", "On"}, [d] { return (int)d->on; },
                                  [d](int v) { d->on = (uint8_t)v; }));
@@ -1856,7 +1885,12 @@ class SavedPage : public ListPage {
 // the file and applies it a moment later). The one playing now has a dot in front.
 class PatchesPage : public ListPage {
  public:
-  std::string title() const override { return "Patches"; }
+  std::string title() const override { return cat_.empty() ? "Patches" : cat_; }
+  // v3.29: only the patches of one category (the patch bank uses this). "" = all of them.
+  void setCategory(const std::string &c) {
+    cat_ = c;
+    sel_ = 0;
+  }
   void enter(Ui &ui) override {
     load(ui);
     std::string a = ui.host().patchActive();
@@ -1867,6 +1901,7 @@ class PatchesPage : public ListPage {
   }
   void press(Ui &ui) override {
     if (sel_ < 0 || sel_ >= (int)list_.size()) return;
+    if (list_[sel_].index == TOOL_CAL) return ui.push(ui.calPage());
     ui.host().patchLoad(list_[sel_]);
     msg_ = "loading " + list_[sel_].name.substr(0, 22);
   }
@@ -1875,6 +1910,7 @@ class PatchesPage : public ListPage {
   bool longPress(Ui &ui) override {
     if (sel_ < 0 || sel_ >= (int)list_.size()) return true;
     UiHost::PatchEntry e = list_[sel_];
+    if (e.index == TOOL_CAL) return true;  // a tool, not a patch: it can't go in the patch list
     ui.host().patchToggleInList(e);
     load(ui);
     for (int i = 0; i < (int)list_.size(); i++)  // it moved: keep the cursor on it
@@ -1896,9 +1932,12 @@ class PatchesPage : public ListPage {
     std::string nr = list_[i].slot >= 0 ? std::to_string(list_[i].slot + 1) + " " : "";
     return (list_[i].name == a ? "* " : "  ") + nr + list_[i].name.substr(0, 20);
   }
-  std::string value(int i) const override { return list_[i].cat; }
+  std::string value(int i) const override {
+    return list_[i].index == TOOL_CAL ? "tool" : cat_.empty() ? list_[i].cat : std::string();
+  }
   std::string footer() const override {
     if (!msg_.empty()) return msg_;
+    if (sel_ < (int)list_.size() && list_[sel_].index == TOOL_CAL) return "push = open";
     return list_.empty() ? "no patches yet" : "push = load, hold = in / out list";
   }
   void load(Ui &ui) {  // the patch list first (1, 2, 3 ...), then the rest
@@ -1907,9 +1946,46 @@ class PatchesPage : public ListPage {
       int a = x.slot < 0 ? 1000 : x.slot, b = y.slot < 0 ? 1000 : y.slot;
       return a < b;
     });
+    if (cat_.empty()) return;
+    std::vector<UiHost::PatchEntry> some;
+    if (cat_ == "Utilities") some.push_back({"VCO calibration", cat_, true, TOOL_CAL});
+    for (const auto &e : list_)
+      if (e.cat == cat_) some.push_back(e);
+    list_.swap(some);
   }
+  static constexpr int TOOL_CAL = -2;  // the "index" of the line that opens the calibration page
   std::vector<UiHost::PatchEntry> list_;
-  std::string active_, msg_;
+  std::string active_, msg_, cat_;
+};
+
+// v3.29: the patch bank, the last page of the home screen. First the categories (your own saved
+// patches on top), push = what is in there.
+class BankPage : public ListPage {
+ public:
+  explicit BankPage(PatchesPage *patches) : patches_(patches) {
+    rows_.push_back({"Saved", 0});
+    for (const char *c : presets::CATEGORIES) rows_.push_back({c, 0});
+  }
+  std::string title() const override { return "Patch bank"; }
+  void enter(Ui &ui) override {
+    const auto all = ui.host().patchList();
+    for (auto &r : rows_) {
+      r.second = r.first == "Utilities" ? 1 : 0;  // the VCO calibration
+      for (const auto &e : all) r.second += e.cat == r.first;
+    }
+  }
+  void press(Ui &ui) override {
+    patches_->setCategory(rows_[sel_].first);
+    ui.push(patches_);
+  }
+
+ protected:
+  int count() const override { return (int)rows_.size(); }
+  std::string label(int i) const override { return rows_[i].first; }
+  std::string value(int i) const override { return std::to_string(rows_[i].second); }
+  // no footer: the 9 lines leave no doubt about what a push does
+  std::vector<std::pair<std::string, int>> rows_;  // name, how many are in it
+  PatchesPage *patches_;
 };
 
 // v3.20: what the 8 buttons under the CV jacks do; v3.23: the same list for the 8 gate inputs
@@ -2116,6 +2192,7 @@ void Ui::build() {
   Page *info = make(std::make_unique<InfoPage>());
 
   auto main = std::make_unique<MenuPage>("Menu");
+  main->add(std::make_unique<RunItem>(*this));
   main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>()), [this] {
     std::string a = host_.patchActive();
     return a.empty() ? std::string(">") : a.substr(0, 16);
@@ -2149,7 +2226,14 @@ void Ui::build() {
                                        [this, o] { return (float)host_.voctOctave(o); },
                                        [this, o](float v) { host_.setVoctOctave(o, (int)std::lround(v)); }, -4, 4, 1,
                                        Number::Scale::Linear, "", 0));
-  main->add(std::make_unique<Link>("VCO calibration", make(std::make_unique<CalPage>(*this))));
+  cal_ = make(std::make_unique<CalPage>(*this));
+  main->add(std::make_unique<Link>("VCO calibration", cal_));
+  {
+    auto some = std::make_unique<PatchesPage>();
+    PatchesPage *p = some.get();
+    make(std::move(some));
+    bank_ = make(std::make_unique<BankPage>(p));
+  }
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));
   main->add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
@@ -2184,6 +2268,11 @@ void Ui::home() {
 void Ui::showOutput(int cv) {
   home();
   static_cast<HomePage *>(home_)->show(cv);
+}
+void Ui::openCalibration() {
+  if (current() == cal_) return;
+  home();
+  push(cal_);
 }
 void Ui::menu() {
   bool inMenu = current() == main_;

@@ -304,6 +304,7 @@ static uint8_t mutes = 0;
 static int ledOverride = -1;
 static int selectReq = -1;  // v3.23: a "Select its CV" press the screen has not handled yet, 0-7
 static bool selectByButton = false;
+static int8_t runReq = -1;  // v3.29: 0 = Stop, 1 = Start was pressed (web page, menu), -1 = nothing
 static uint8_t recReq = 0;  // v3.25: 1 = Record was pressed (web page, menu), 2 = cancel
 static patch::DrumSeqCfg recorded;  // a finished recording, until takeDrums()
 static bool recordedNew = false;
@@ -622,7 +623,12 @@ static void task(void *) {
       if (gateRose(gi.reset)) clk.resetPos();
       if (gateRose(gi.clock))
         clk.gateTick(millis(), patch::DIV_TICKS[gi.div < patch::DIV_COUNT ? gi.div : 14]);
-      if (gi.run) clk.setRunning(gateOn(gi.run));
+      {
+        Lock lk;
+        if (runReq >= 0) clk.setRunning(runReq);
+        runReq = -1;
+      }
+      if (gi.run) clk.setRunning(gateOn(gi.run));  // a patched Run input has the last word
       prevGates = ps.gates;
     }
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
@@ -1172,6 +1178,11 @@ void apply(const patch::Settings &s) {
       tuner::tuners[o].setExternal(false);   // the loop's voltage goes back on the jack
     }
   }
+}
+
+void run(bool on) {
+  Lock lk;
+  runReq = on;
 }
 
 void drumRecord() {

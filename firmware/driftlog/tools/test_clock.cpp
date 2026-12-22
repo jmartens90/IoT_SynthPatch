@@ -75,7 +75,10 @@ int main() {
     double before = g.pos();
     for (int k = 0; k < 2500; k++) g.tick(0.001f, ++t, true);  // no pulses for 2.5 s
     check(!g.external(), "gate clock: internal clock after 2 s without pulses");
-    (void)before;
+    check(!g.running() && g.pos() < before + 6, "stopped by hand: stays stopped when the pulses end");
+    g.setRunning(true);
+    for (int k = 0; k < 10; k++) g.tick(0.001f, ++t, true);
+    check(g.pos() > before, "start: carries on where it was");
   }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails;

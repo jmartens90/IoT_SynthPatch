@@ -56,20 +56,25 @@ class TempoClock {
     sinceTickMs_ = 0;
     restarted_ = true;
   }
-  void setRunning(bool r) { running_ = r; }
+  // held_ remembers that somebody pressed Stop: losing the MIDI clock must not start it again
+  void setRunning(bool r) {
+    running_ = r;
+    held_ = !r;
+  }
   void midiStart() {
     pos_ = midiTicks_ = 0;
     sinceTickMs_ = 0;
     running_ = restarted_ = firstAfterStart_ = true;
+    held_ = false;
   }
   void midiStop() { running_ = false; }
-  void midiContinue() { running_ = true; }
+  void midiContinue() { setRunning(true); }
 
   // Call every engine tick. useMidi = the menu says "MIDI clock if there is one".
   void tick(float dtS, uint32_t nowMs, bool useMidi) {
     if (followingMidi_ && (!useMidi || nowMs - lastMidiMs_ > timeoutMs_)) {
       followingMidi_ = false;  // MIDI stopped sending: carry on by ourselves
-      running_ = true;
+      running_ = !held_;
       if (tickMs_ > 0) midiBpm_ = 60000.0f / (tickMs_ * 24.0f);
     }
     if (followingMidi_) {
@@ -106,5 +111,6 @@ class TempoClock {
   float bpm_ = 120, midiBpm_ = 0, tickMs_ = 0, sinceTickMs_ = 0;
   uint32_t lastMidiMs_ = 0, timeoutMs_ = 500;
   uint16_t lastStep_ = 1;
+  bool held_ = false;
   bool followingMidi_ = false, running_ = true, restarted_ = false, firstAfterStart_ = false;
 };

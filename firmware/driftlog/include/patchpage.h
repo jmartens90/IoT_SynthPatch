@@ -146,7 +146,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="/">Drift log</a></nav>
-<div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click in the sound of the samples"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
+<button id="runBtn" style="align-self:center" onclick="runSeq()" title="Stops or starts the clock: both sequencers, the drums and everything that follows the clock">Stop</button><div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click in the sound of the samples"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <section id="rack">
  <div class="lbl">BUTTONS</div><div class="pscroll"><div class="r8" id="rBtn"></div></div>
@@ -943,6 +943,8 @@ async function seqTrig(i){const m=val(i,'mode'),t=11+SQ;if(usesTrig(m)&&val(i,'g
 // off the page asks only every 10 s (enough for names, values and the patch); with Live on it
 // asks every 700 ms for moving LEDs, meters and the sequencer step.
 let LIVE=localStorage.getItem('live')=='1';
+async function runSeq(){const on=!(S.seq&&S.seq.running);if(await post('/api/run?on='+(on?1:0))){if(S.seq)S.seq.running=on;drawRun();}}
+function drawRun(){if(S.seq)$('runBtn').innerHTML=S.seq.running?'&#9632; Stop':'&#9654; Start';}
 function setLive(on){LIVE=on;localStorage.setItem('live',on?'1':'0');const b=$('liveBtn');if(b){b.textContent=on?'Live: on':'Live: off';b.classList.toggle('on',on);}}
 async function poll(){if(!document.hidden){try{await tick();}catch(e){}}setTimeout(poll,LIVE?700:10000);}
 async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abort(),3000);S=await (await fetch('/api/status',{signal:ac.signal})).json();clearTimeout(t);}catch(e){return}
@@ -964,6 +966,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
  if(S.midi){const mi=$('midiInfo');if(mi)mi.textContent=S.midi.bytes?`last: ch ${S.midi.last_ch}${S.midi.cc>=0?`, CC ${S.midi.cc} = ${S.midi.cc_val}`:''}, ${Math.round((S.midi.age_ms||0)/1000)} s ago`:'nothing received yet';
   const lm=$('ledMidi');if(lm)lm.classList.toggle('on',S.midi.bytes&&S.midi.age_ms<400);
   if(learnN&&S.midi.cc>=0&&S.midi.cc_val+1000*S.midi.cc!=learnAt){const n=learnN;learnN=0;await setv(`mod${n}.cc`,S.midi.cc);toast(`cable ${n} listens to CC ${S.midi.cc}`);render();}}
+ drawRun();
  if(S.seq){const ci=$('clkInfo');if(ci)ci.textContent=`${S.seq.bpm.toFixed(1)} BPM${S.seq.ext?' from MIDI':''}, ${S.seq.running?'running':'stopped'}`;
   const lc=$('ledClk');if(lc)lc.classList.toggle('on',S.seq.running&&S.seq.step%2==0);
   $('seqInfo').textContent=`${S.seq.running?'running':'stopped'} - ${S.seq.bpm.toFixed(1)} BPM${S.seq.ext?' (MIDI clock)':''} - step ${S.seq.step+1}${S.seq.step2>=0?' / '+(S.seq.step2+1):''}: ${S.seq.note?note(S.seq.note):'rest'}`;
@@ -1023,8 +1026,11 @@ function drawCards(){if(PL){const items=PL.list.map((p,k)=>({name:p.name,cat:par
    <select onchange="recat('${it.name}',this.value)" title="category"><option value="">category&hellip;</option>${CATS.map(c=>`<option${c==it.cat?' selected':''}>${c}</option>`).join('')}</select>
    <a href="/api/patches/file?name=${encodeURIComponent(it.name)}" download="${it.name}.txt"><button>&#8595;</button></a>${listBtn(false,it.name)}<button class="bad" onclick="del('${it.name}')">Delete</button></div></div>`)
   :'<p class="hint">No patches yet: set things up, then "Save current as".</p>';}
- $('presets').innerHTML=grouped(PR,(p,i)=>`<div class="card"><div class="cat">${p.cat}</div><h3 class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${p.name}</h3><div class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
+ $('presets').innerHTML=grouped([{tool:1,cat:'Utilities'},...PR],(p,i)=>p.tool?calCard():`<div class="card"><div class="cat">${p.cat}</div><h3 class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${p.name}</h3><div class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
   <div class="btns"><button class="pri" onclick="preset(${PR.indexOf(p)})">Load</button><button onclick="presetDetail(${PR.indexOf(p)})">Details</button>${listBtn(true,p.name)}</div></div>`);}
+function calCard(){return `<div class="card"><div class="cat">Utilities</div><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
+  <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
+async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
 function presetDetail(i){const p=PR[i];patchDetail(p.name,p.text,p.about,p.wiring);}
 // ---- the patch list: [{p: true = preset, name}], stored on the module as lines "P:name" / "S:name"
 let SL=[];

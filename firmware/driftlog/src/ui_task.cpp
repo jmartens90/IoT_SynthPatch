@@ -158,6 +158,8 @@ class FirmwareHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return sampler::files(); }
   void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
   void drumRecord() override { modengine::drumRecord(); }
+  bool seqRunning() override { return modengine::live().clockRunning; }
+  void seqRun(bool on) override { modengine::run(on); }
   void screenOff() override { setScreen(false); }
 
   // QR code with the encoder built into ESP-IDF (qrcodegen). It hands the result to a callback,
@@ -205,6 +207,9 @@ class FirmwareHost : public UiHost {
 std::vector<uint8_t> *FirmwareHost::qrOut = nullptr;
 int FirmwareHost::qrSize = 0;
 static FirmwareHost host;
+
+static volatile bool calWanted = false;
+void requestCalibration() { calWanted = true; }
 
 // ---------------------------------------------------------------- screen on / off
 void setScreen(bool on) {
@@ -439,6 +444,12 @@ static void task(void *) {
         lastInputMs = now;
       }
       ui.showOutput(selCv);
+    }
+    if (calWanted) {  // "Open on the module" on the web page
+      calWanted = false;
+      setScreen(true);
+      lastInputMs = now;
+      ui.openCalibration();
     }
     if (homeDown) {
       homeDownMs = now;
