@@ -245,6 +245,7 @@ static UiLive collect() {
     snprintf(b, sizeof(b), "gw %s ch%d ..%02X%02X%s", WiFi.gatewayIP().toString().c_str(), (int)WiFi.channel(),
              bs ? bs[4] : 0, bs ? bs[5] : 0, WiFi.getSleep() ? " SLEEP" : "");
     l.netInfo = b;
+    l.netDiag = wifinet::diag();
   }
   time_t now = time(nullptr);
   if (now > 1700000000) {

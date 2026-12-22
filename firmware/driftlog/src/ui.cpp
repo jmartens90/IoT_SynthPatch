@@ -1575,7 +1575,7 @@ class WifiPage : public MenuPage {
       c.text(6, y + 52, "pw synthpatch, 192.168.4.1/wifi", col::DIM);
     } else if (!l.netInfo.empty()) {
       c.text(6, y + 36, l.netInfo, col::DIM);  // gateway, channel, router MAC end: to compare with the router
-      c.text(6, y + 52, "no known network = hotspot SynthPatch-Setup", col::DIM);
+      c.text(6, y + 52, l.netDiag, col::DIM);  // drops, last reason, begins: tells why it falls off
     } else {
       c.text(6, y + 36, "No known network in range: the module", col::DIM);
       c.text(6, y + 52, "opens hotspot SynthPatch-Setup.", col::DIM);

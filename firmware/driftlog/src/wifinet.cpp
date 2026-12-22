@@ -35,6 +35,8 @@ static volatile State st = State::Off;
 static volatile bool apOn = false;
 static std::string curSsid;
 static DNSServer dns;
+static volatile uint32_t nDrops = 0, nBegins = 0;  // diagnostics, see diag()
+static volatile uint8_t lastReason = 0;
 
 // The networks to try, in order, and where we are
 static std::vector<Net> tryList;
@@ -158,49 +160,49 @@ static void tryNext() {
   }
   const Net &n = tryList[tryIdx++];
   Serial.printf("wifi: trying %s\n", n.ssid.c_str());
-  // v3.15.2: scan every channel and join the STRONGEST router with this name. The default
-  // ("fast scan") joins the first router it hears, which can be a far, weak one.
-  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
-  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
-  WiFi.begin(n.ssid.c_str(), n.pass.c_str());
-  WiFi.setTxPower(WIFI_POWER_19_5dBm);  // full transmit power (the default, but made sure)
+  nBegins++;
+  WiFi.begin(n.ssid.c_str(), n.pass.c_str());  // the same call as 3.9 (3.15.2's extras removed)
   st = State::Connecting;
   since = millis();
 }
 
 void begin() {
   mtx = xSemaphoreCreateMutex();
+  // Count every drop of the station, with its reason, for the WiFi page
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    nDrops++;
+    lastReason = info.wifi_sta_disconnected.reason;
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   loadNets();
+  // v3.15.4: start EXACTLY like 3.9 did (that version never lost the network): station mode,
+  // no power save, then join the first saved network straight away - no scan first. Only
+  // when that fails within 20 s does the scan / next network / hotspot logic start.
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);  // power save makes OTA stall
   WiFi.setHostname("synthpatch");
   WiFi.setAutoReconnect(true);
-  int found = WiFi.scanNetworks();  // blocking, ~2 s
-  keepScan(found);
-  buildTryList(found);
-  WiFi.scanDelete();
-  tryNext();
-  // Wait here for the first network (max ~30 s), so NTP and OTA start normally
-  uint32_t t0 = millis();
-  while (st == State::Connecting && millis() - t0 < 30000) {
-    delay(100);
-    if (WiFi.isConnected()) break;
-    if (millis() - since > TRY_MS) tryNext();
+  tryList.clear();
+  {
+    Lock lk;
+    tryList = nets;  // saved order: the network from secrets.h is first
   }
-  loop();
+  tryIdx = 0;
+  tryNext();
+  uint32_t t0 = millis();
+  while (!WiFi.isConnected() && millis() - t0 < TRY_MS) delay(200);
+  loop();  // connected -> Connected; not -> the state machine tries the next one / hotspot
 }
 
 void radioOn() {
   WiFi.mode(WIFI_STA);
   WiFi.setHostname("synthpatch");
+  tryList.clear();
   {
     Lock lk;
-    scanWanted = true;  // look for known networks again; the scan decides what to try
+    tryList = nets;
   }
-  tryList.clear();
   tryIdx = 0;
-  st = State::Connecting;
-  since = millis();
+  tryNext();
 }
 
 void radioOff() {
@@ -336,6 +338,12 @@ State state() { return st; }
 bool hotspot() { return apOn; }
 std::string ssid() { return st == State::Connected ? curSsid : std::string(); }
 std::string apIp() { return WiFi.softAPIP().toString().c_str(); }
+
+std::string diag() {
+  char b[48];
+  snprintf(b, sizeof(b), "drops %u (r%u) begins %u", (unsigned)nDrops, (unsigned)lastReason, (unsigned)nBegins);
+  return b;
+}
 
 std::vector<std::string> saved() {
   Lock lk;

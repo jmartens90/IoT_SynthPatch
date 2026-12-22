@@ -39,6 +39,10 @@ State state();
 bool hotspot();          // the setup hotspot is open (maybe while also connected)
 std::string ssid();      // the network it is on ("" = none)
 std::string apIp();      // "192.168.4.1"
+// Diagnostics for the WiFi page (v3.15.4): how often the station dropped, the last reason code
+// (esp_wifi: 2 auth expired, 8 left, 15 4-way handshake timeout, 200 beacon timeout, 201 no AP
+// found, ...) and how many times WiFi.begin() was called since boot.
+std::string diag();
 
 // Saved networks
 std::vector<std::string> saved();
