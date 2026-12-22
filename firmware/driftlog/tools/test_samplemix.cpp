@@ -110,5 +110,79 @@ int main() {
   mx.forget(s.data());
   mx.render(a, b, 32);
   assert(mx.playing() == 0 && fabsf(a[0] - before) < 0.05f);
+
+  // v3.27: pitch, length, envelope and drive, on a 200 Hz tone of 1 s
+  {
+    std::vector<int16_t> tone(20000);
+    for (int i = 0; i < 20000; i++) tone[i] = (int16_t)(16000 * sinf(6.2831853f * 200 * i / 20000));
+    auto play = [&](const Fx &fx) {
+      Mixer m;
+      m.trigger(0, tone.data(), 20000, 1.0f, fx, 0);
+      std::vector<float> o;
+      while (m.playing()) {
+        m.render(a, b, 16);
+        o.insert(o.end(), a, a + 16);
+        assert(o.size() < 200000);
+      }
+      return o;
+    };
+    auto hz = [&](const std::vector<float> &o) {  // zero crossings between 0.1 s and the end
+      int up = 0;
+      for (size_t i = 2001; i < o.size() - 1000; i++) up += o[i - 1] < 0 && o[i] >= 0;
+      return up / ((o.size() - 3000) / 20000.0f);
+    };
+    auto level = [](const std::vector<float> &o, int from, int n) {  // loudest in a piece
+      float p = 0;
+      for (int i = from; i < from + n; i++) p = fmaxf(p, fabsf(o[i]));
+      return p;
+    };
+    Fx fx;
+    fx.stretch = 2;
+    auto o = play(fx);
+    printf("stretch 2: %zu samples, %.1f Hz\n", o.size(), hz(o));
+    assert(abs((int)o.size() - 40000) < 50 && fabsf(hz(o) - 200) < 3);
+    for (int at = 2000; at < 38000; at += 500) assert(level(o, at, 200) > 0.42f && level(o, at, 200) < 0.52f);  // no dips
+    float jump = 0;
+    for (size_t i = 1; i < 39000; i++) jump = fmaxf(jump, fabsf(o[i] - o[i - 1]));
+    assert(jump < 0.045f);  // a 200 Hz tone itself moves 0.031 per sample: no clicks
+    fx.stretch = 0.5f;
+    o = play(fx);
+    assert(abs((int)o.size() - 10000) < 50 && fabsf(hz(o) - 200) < 5);
+    fx = Fx{};
+    fx.keep = true;
+    fx.semis = 12;
+    o = play(fx);
+    printf("+12 st, same length: %zu samples, %.1f Hz\n", o.size(), hz(o));
+    assert(abs((int)o.size() - 20000) < 50 && fabsf(hz(o) - 400) < 6);
+    fx.semis = -12;
+    o = play(fx);
+    assert(abs((int)o.size() - 20000) < 50 && fabsf(hz(o) - 100) < 3);
+    fx = Fx{};
+    fx.attack = 100;
+    fx.decay = 300;
+    o = play(fx);
+    assert(level(o, 0, 100) < 0.05f && level(o, 1950, 100) > 0.4f);
+    assert(o.size() > 7900 && o.size() < 8100);  // 100 + 300 ms, then the pad is free again
+    fx = Fx{};
+    fx.drive = 1;
+    o = play(fx);
+    float sum = 0;
+    for (int i = 2000; i < 12000; i++) sum += fabsf(o[i]) / 10000;
+    assert(level(o, 2000, 1000) < 1.0f && sum > 0.7f);  // nearly a square wave
+    Mixer m;  // change() while it plays
+    m.trigger(0, tone.data(), 20000, 1.0f, Fx{}, 0);
+    float was = 0, big = 0;
+    for (int k = 0; k < 900; k++) {
+      Fx f2;
+      f2.keep = true;
+      f2.semis = 12 * sinf(k * 0.02f);
+      f2.stretch = 1.5f + sinf(k * 0.013f);
+      m.change(0, f2);
+      m.render(a, b, 16);
+      for (int i = 0; i < 16; i++) { big = fmaxf(big, fabsf(a[i] - was)); was = a[i]; }
+    }
+    printf("moving pitch and length: biggest step %.3f\n", big);
+    assert(big < 0.13f);
+  }
   printf("all samplemix tests passed\n");
 }

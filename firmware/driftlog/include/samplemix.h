@@ -110,26 +110,65 @@ inline float softClip(float x) {
   return x < 0 ? -y : y;
 }
 
+// ---------------------------------------------------------------- what a pad does to its sample (v3.27)
+constexpr float WHOLE = 4000.0f;  // a decay of 4 s or more = play the whole sample
+struct Fx {
+  float semis = 0;       // pitch, in semitones
+  float stretch = 1;     // length: 2 = twice as long. 0.25..4
+  float attack = 0;      // fade in, ms
+  float decay = WHOLE;   // time to fade out, ms
+  float drive = 0;       // distortion, 0..1
+  bool keep = false;     // true: the pitch leaves the length alone. false: like a tape, higher = shorter
+};
+// Distortion: a soft S-curve (close to tanh, but cheap), flat at +-1 from +-3 on
+inline float saturate(float x) {
+  if (x > 3) return 1;
+  if (x < -3) return -1;
+  return x * (27 + x * x) / (27 + 9 * x * x);
+}
+
 // ---------------------------------------------------------------- the mixer: one voice per pad
+//
+// Time stretching: a sample has two speeds. `step` is how fast its wave is read (that is the pitch),
+// `adv` how fast we move through the sound (that is the length). When they are equal it simply plays.
+// When not, the reading head drifts away from where we should be, so every 25 ms a second head starts
+// at the right place and we fade over to it. That head first looks around for the spot where the
+// wave looks the same as where the first head is, so the two don't cancel each other out (the
+// method is called WSOLA). The first 15 ms of a hit are never touched: that is the punch of a drum.
 class Mixer {
  public:
   static constexpr int VOICES = 8;
   static constexpr int FADE = RATE / 100;     // 10 ms: a hit that is replaced fades out under the new one
+  static constexpr int SOLO = RATE * 15 / 1000;  // stretching: 15 ms on one head,
+  static constexpr int XFADE = RATE / 100;       // then 10 ms fading over to the next one
   static constexpr uint32_t HOLDOFF = RATE / 200;  // 5 ms: a second trigger this soon is a bouncing contact
 
   // Starts pad v from the beginning. out: 0 = A, 1 = B, 2 = both.
   // v3.24.1: a pad that is still playing plays on while it fades out, so the change makes no click.
   void trigger(int v, const int16_t *data, uint32_t len, float gain, float semis, int out) {
+    Fx fx;
+    fx.semis = semis;
+    trigger(v, data, len, gain, fx, out);
+  }
+  void trigger(int v, const int16_t *data, uint32_t len, float gain, const Fx &fx, int out) {
     Voice &o = v_[v];
     if (o.now.data == data && o.age < HOLDOFF) return;
     retire(o);
+    o.now = Play{};
     o.now.data = data;
     o.now.len = len;
-    o.now.pos = 0;
-    o.now.step = (uint32_t)(65536.0f * exp2f(semis / 12.0f));  // 65536 = one sample per sample
     o.now.gain = gain;
+    if (fx.attack > 0.05f) {
+      o.now.attInc = 1000.0f / (fx.attack * RATE);
+      o.now.att = 0;
+    }
+    o.now.set(fx);
     o.age = 0;
     o.out = (uint8_t)out;
+  }
+  // Changes the sound of a pad while it plays (a cable moves its pitch, length, decay or drive)
+  void change(int v, const Fx &fx) {
+    if (v_[v].now.data) v_[v].now.set(fx);
   }
   // The memory behind this sample is about to go away: stop reading it at once
   void forget(const int16_t *data) {
@@ -141,6 +180,7 @@ class Mixer {
   bool render(float *a, float *b, int n) {
     for (int i = 0; i < n; i++) a[i] = b[i] = 0;
     bool any = false;
+    looked_ = false;
     for (Voice &o : v_) {
       if (!o.now.data && !o.old.data && o.tail == 0) continue;
       any = true;
@@ -177,9 +217,62 @@ class Mixer {
  private:
   struct Play {  // one sample being played
     const int16_t *data = nullptr;
-    uint32_t len = 0, step = 65536;
-    uint64_t pos = 0;  // 16 bits after the "decimal point"
+    uint32_t len = 0;
+    uint32_t step = 65536, adv = 65536;  // 65536 = one sample per sample
+    uint64_t at = 0;         // where we are in the sound, 16 bits after the "decimal point"
+    uint64_t a = 0, b = 0;   // the two heads
+    int solo = 0, fade = -1; // samples since head a took over; how far the fade to head b is, -1 = none
     float gain = 1, last = 0;
+    float att = 1, attInc = 0, dec = 1, decMul = 1;  // the envelope
+    float drive = 0, norm = 1;                       // gain into the S-curve, and back to full level
+
+    void set(const Fx &fx) {
+      const float p = exp2f(fx.semis / 12.0f);
+      step = (uint32_t)(65536.0f * p);
+      adv = fx.stretch == 1.0f && !fx.keep ? step : (uint32_t)(65536.0f * (fx.keep ? 1.0f : p) / fx.stretch);
+      // Down to 1/1000 (-60 dB) in `decay` ms: every sample a tiny bit softer
+      decMul = fx.decay >= WHOLE ? 1.0f : expf(-6.9078f * 1000.0f / ((fx.decay < 1 ? 1 : fx.decay) * RATE));
+      drive = fx.drive > 0.001f ? 1 + fx.drive * fx.drive * 20 : 0;
+      norm = drive > 0 ? 1 / saturate(drive) : 1;
+    }
+    // The wave at position p: between two samples a straight line, after the end silence
+    float read(uint64_t p) const {
+      const uint32_t k = (uint32_t)(p >> 16);
+      if (k + 1 >= len) return 0;
+      return (data[k] + (data[k + 1] - data[k]) * ((p & 0xFFFF) / 65536.0f)) / 32768.0f;
+    }
+    // Where head b must start: near `at`, where the wave looks most like what head a plays next
+    uint64_t align() const {
+      constexpr int N = 48, EVERY = 8;  // compare 48 points, 8 samples apart
+      const int64_t here = (int64_t)(at >> 16), from = (int64_t)(a >> 16);
+      const int gap = (int)(((uint64_t)step * EVERY) >> 16) < 1 ? 1 : (int)(((uint64_t)step * EVERY) >> 16);
+      auto x = [&](int64_t k) { return k >= 0 && k < (int64_t)len ? data[k] / 32768.0f : 0.0f; };
+      auto score = [&](int64_t c) {
+        float same = 0, power = 1e-6f;
+        for (int i = 0; i < N; i++) {
+          const float y = x(c + i * gap);
+          same += x(from + i * gap) * y;
+          power += y * y;
+        }
+        return same * fabsf(same) / power;
+      };
+      const int64_t lo = here - 100 < 60 ? 60 : here - 100, hi = here + 300;  // never the punch again
+      int64_t best = here;
+      float top = 0;
+      auto tryAt = [&](int64_t c) {
+        const float s = score(c);
+        if (s > top) {
+          top = s;
+          best = c;
+        }
+      };
+      for (int64_t c = lo; c <= hi; c += 8) tryAt(c);
+      const int64_t mid = best;
+      if (top > 0)
+        for (int64_t c = mid - 6; c <= mid + 6; c += 2)
+          if (c != mid && c >= lo) tryAt(c);
+      return (uint64_t)best << 16;
+    }
   };
   struct Voice {
     Play now, old;     // the hit, and the one before it that is fading out
@@ -189,12 +282,40 @@ class Mixer {
     uint8_t out = 0;
   };
   // The next sample of p. false = it has ended
-  static bool next(Play &p, float &x) {
-    uint32_t k = (uint32_t)(p.pos >> 16);
-    if (k + 1 >= p.len) return false;
-    float f = (p.pos & 0xFFFF) / 65536.0f;  // between two samples: a straight line
-    x = p.last = (p.data[k] + (p.data[k + 1] - p.data[k]) * f) / 32768.0f * p.gain;
-    p.pos += p.step;
+  bool next(Play &p, float &x) {
+    if ((uint32_t)(p.at >> 16) + 1 >= p.len || p.dec < 0.001f) return false;
+    float y = p.read(p.a);
+    p.a += p.step;
+    if (p.adv == p.step && p.fade < 0) {
+      p.at = p.a;
+    } else {
+      p.at += p.adv;
+      if (p.fade < 0) {
+        // Looking for the right spot is a lot of work: one pad per block, the others wait 1 ms
+        if (++p.solo >= SOLO && !looked_) {
+          looked_ = true;
+          p.b = p.align();
+          p.fade = 0;
+        }
+      } else {
+        y += (p.read(p.b) - y) * (p.fade + 1) / (XFADE + 1);
+        p.b += p.step;
+        if (++p.fade >= XFADE) {
+          p.a = p.b;
+          p.fade = -1;
+          p.solo = 0;
+        }
+      }
+    }
+    if (p.drive > 0) y = saturate(y * p.drive) * p.norm;
+    if (p.att < 1) {
+      y *= p.att;
+      p.att += p.attInc;
+    } else if (p.decMul < 1) {
+      y *= p.dec;
+      p.dec *= p.decMul;
+    }
+    x = p.last = y * p.gain;
     return true;
   }
   static void stop(Voice &o, Play &p, float level) {
@@ -210,6 +331,7 @@ class Mixer {
     o.now.last = 0;
   }
   Voice v_[VOICES];
+  bool looked_ = false;  // align() ran in this block
 };
 
 }  // namespace sampler

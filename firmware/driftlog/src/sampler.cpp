@@ -32,6 +32,8 @@ struct Loaded {
 static SemaphoreHandle_t mtx = nullptr;  // guards everything below. Only ever held for a moment:
 static Loaded loaded[patch::NUM_PADS];   // reading a file happens outside it
 static patch::SampleCfg pads[patch::NUM_PADS];
+static patch::PadFxCfg padFx[patch::NUM_PADS];
+static std::atomic<float> inputs[patch::NUM_PADS][patch::PAD_INS];
 static Mixer mixer;
 static std::atomic<uint32_t> fired{0};   // bit n = pad n must start
 static std::atomic<float> velocity[patch::NUM_PADS];
@@ -47,9 +49,10 @@ struct Lock {
 static String pathOf(const char *name) { return String(DIR) + "/" + name + ".wav"; }
 
 // ---------------------------------------------------------------- playing
-void configure(const patch::SampleCfg *p) {
+void configure(const patch::SampleCfg *p, const patch::PadFxCfg *fx) {
   if (!mtx) return;
   Lock lk;
+  memcpy(padFx, fx, sizeof(padFx));
   if (!memcmp(pads, p, sizeof(pads))) return;
   memcpy(pads, p, sizeof(pads));
   changed = true;
@@ -62,15 +65,42 @@ void trigger(int pad, float vel) {
   fired |= 1u << pad;
 }
 
+void modulate(int pad, const float *in) {
+  for (int k = 0; k < patch::PAD_INS; k++) inputs[pad][k] = in[k];
+}
+
+// The sliders of a pad + what its inputs add
+static Fx fxOf(int i) {
+  const patch::PadFxCfg &c = padFx[i];
+  auto lim = [](float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; };
+  Fx f;
+  f.semis = lim(pads[i].semis + inputs[i][patch::PAD_IN_PITCH], -48, 48);
+  f.stretch = c.stretch;
+  f.decay = c.decay;
+  if (float m = inputs[i][patch::PAD_IN_STRETCH]) f.stretch *= exp2f(lim(m, -4, 4));  // 1 = twice as long
+  if (float m = inputs[i][patch::PAD_IN_DECAY]) f.decay *= exp2f(lim(m, -10, 10));
+  f.stretch = lim(f.stretch, 0.25f, 4);
+  f.decay = lim(f.decay, 5, WHOLE);
+  f.attack = c.attack;
+  f.drive = lim(c.drive + inputs[i][patch::PAD_IN_DRIVE], 0, 1);
+  f.keep = c.keep;
+  return f;
+}
+
 bool render(float *a, float *b, int n) {
   Lock lk;
   uint32_t f = fired.exchange(0);
   for (int i = 0; f; i++, f >>= 1) {
     if (!(f & 1)) continue;
+    if (pads[i].out == patch::PAD_OUT_NONE) continue;
     for (const Loaded &s : loaded)
       if (s.data && !strcmp(s.name, pads[i].file))
-        mixer.trigger(i, s.data, s.len, pads[i].level * velocity[i], pads[i].semis, pads[i].out);
+        mixer.trigger(i, s.data, s.len, pads[i].level * velocity[i], fxOf(i), pads[i].out);
   }
+  // Pads that sound follow their sliders and inputs, one of them per block: every pad 150 x a second
+  static int turn = 0;
+  turn = (turn + 1) % patch::NUM_PADS;
+  if (mixer.playing() >> turn & 1) mixer.change(turn, fxOf(turn));
   bool any = mixer.render(a, b, n);
   playMask = mixer.playing();
   return any;

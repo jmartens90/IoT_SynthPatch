@@ -173,6 +173,9 @@ enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, M
                               AudioL, AudioR,  // v3.16: envelope follower of an audio input, 0..1 (10 Vpp = 1)
                               Btn1, Btn2, Btn3, Btn4, Btn5, Btn6, Btn7, Btn8,  // v3.20: 1 while held / latched
                               Gate1, Gate2, Gate3, Gate4, Gate5, Gate6, Gate7, Gate8,  // v3.21: 1 while the gate is high
+                              // v3.27, notes: 0 = C3 (note 48), 1 = five octaves up. So with an amount
+                              // of 60 semitones a sample plays them in tune
+                              PitchSeq1, PitchSeq2, PitchMidi1, PitchMidi2,
                               COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
@@ -182,7 +185,10 @@ constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",
                                          "Audio L level", "Audio R level", "Button 1", "Button 2",
                                          "Button 3", "Button 4", "Button 5", "Button 6", "Button 7",
                                          "Button 8", "Gate 1", "Gate 2", "Gate 3", "Gate 4",
-                                         "Gate 5", "Gate 6", "Gate 7", "Gate 8"};
+                                         "Gate 5", "Gate 6", "Gate 7", "Gate 8",
+                                         "Sequencer 1 pitch", "Sequencer 2 pitch", "MIDI 1 pitch",
+                                         "MIDI 2 pitch"};
+constexpr int PITCH_ZERO = 48;  // the note that is 0 on those four
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 static_assert(sizeof(MOD_SRC_NAMES) / sizeof(MOD_SRC_NAMES[0]) == (int)ModSrc::COUNT, "a name per cable source");
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
@@ -305,7 +311,8 @@ struct ButtonCfg {
 // trigger goes high, on a V/oct jack that is set to "Samples". See sampler.h.
 constexpr int NUM_PADS = 8;
 constexpr int SAMPLE_NAME_MAX = 24;  // with the closing 0
-constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both"};
+constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both", "None"};
+constexpr int PAD_OUT_NONE = 3;
 struct SampleCfg {
   char file[SAMPLE_NAME_MAX] = "";  // without ".wav", "" = empty pad
   uint8_t trigger = 0;  // TRIG_... (the clock = every quarter note)
@@ -313,6 +320,24 @@ struct SampleCfg {
   int8_t semis = 0;     // tuning, -24..+24
   uint8_t pad = 0;
   float level = 0.8f;   // 0..1 (1 = 5 V peak)
+};
+
+// v3.27: a pad as a sample player of its own: length, envelope and distortion, and four inputs that
+// move them. Input value = source (ModSrc, 0..1 or -1..+1) x amount. See samplemix.h for the sound.
+enum PadIn : uint8_t { PAD_IN_PITCH, PAD_IN_STRETCH, PAD_IN_DECAY, PAD_IN_DRIVE, PAD_INS };
+constexpr const char *PAD_IN_KEYS[] = {"pitch", "stretch", "decay", "drive"};  // "pad1.pitch_in", "pad1.pitch_amt"
+constexpr float PAD_IN_MAX[] = {60, 2, 5, 1};  // semitones; doublings of the length; doublings of the decay; drive
+constexpr float PAD_DECAY_MAX = 4000;          // ms: the whole sample
+struct PadFxCfg {
+  float stretch = 1;                // length, 0.25..4
+  float attack = 0;                 // ms
+  float decay = PAD_DECAY_MAX;      // ms
+  float drive = 0;                  // 0..1
+  float amt[PAD_INS] = {12, 1, 2, 0.5f};
+  uint8_t src[PAD_INS] = {0, 0, 0, 0};  // ModSrc, 0 = nothing plugged in (MIDI CC is not for these)
+  uint8_t keep = 0;                 // 1 = the pitch leaves the length alone
+  uint8_t solo = 0;                 // 1 = shown as a block of its own on the web page
+  uint8_t unused[2] = {0, 0};
 };
 
 // v3.22: a second, independent 16-step sequencer. While it is on it plays voice 2 (the trigger
@@ -395,7 +420,8 @@ struct Settings {
   DrumSeqCfg drum;            // v3.25, drum sequencer (pattern 1)
   SeqPortCfg seqPort[2];      // v3.26, inputs of sequencer 1 and 2
   DrumBankCfg bank;           // v3.26, inputs and patterns 2..8 of the drum sequencer
-  BarCfg bar;                 // v3.26, the measure. New settings go below, at the END.
+  BarCfg bar;                 // v3.26, the measure
+  PadFxCfg padFx[NUM_PADS];   // v3.27, what a pad does to its sample. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -435,6 +461,7 @@ struct Settings {
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
       pads[i].trigger = (uint8_t)i;
+      padFx[i] = PadFxCfg{};
     }
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
@@ -467,6 +494,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   }
   for (int i = 0; i < NUM_MODS; i++) to.mods[i] = from.mods[i];
   for (int i = 0; i < NUM_PADS; i++) to.pads[i] = from.pads[i];
+  for (int i = 0; i < NUM_PADS; i++) to.padFx[i] = from.padFx[i];
   for (int o = 0; o < 2; o++) to.voct[o] = from.voct[o];
   to.midi = from.midi;
   to.clock = from.clock;

@@ -1929,6 +1929,30 @@ class PadPage : public MenuPage {
                                  2, Number::Scale::Linear, "%", 0));
     add(std::make_unique<Number>("Tune", [p] { return (float)p->semis; }, [p](float v) { p->semis = (int8_t)v; }, -24,
                                  24, 1, Number::Scale::Linear, "st", 0));
+    // v3.27 the sample player
+    PadFxCfg *x = &ui.settings().padFx[i];
+    add(std::make_unique<Choice>("Pitch changes", std::vector<std::string>{"length too", "only pitch"},
+                                 [x] { return (int)x->keep; }, [x](int v) { x->keep = (uint8_t)v; }));
+    add(std::make_unique<Number>("Length", [x] { return x->stretch * 100; }, [x](float v) { x->stretch = v / 100; }, 25,
+                                 400, 0.05f, Number::Scale::Log, "%", 0));
+    add(std::make_unique<Number>("Attack", [x] { return x->attack; }, [x](float v) { x->attack = v; }, 0, 2000, 5,
+                                 Number::Scale::Linear, "ms", 0));
+    add(std::make_unique<Number>("Decay", [x] { return x->decay; }, [x](float v) { x->decay = v; }, 5, PAD_DECAY_MAX,
+                                 0.12f, Number::Scale::Log, "ms", 0));
+    add(std::make_unique<Number>("Drive", [x] { return x->drive * 100; }, [x](float v) { x->drive = v / 100; }, 0, 100,
+                                 2, Number::Scale::Linear, "%", 0));
+    static const char *const IN[] = {"Pitch in", "Length in", "Decay in", "Drive in"};
+    static const char *const UNIT[] = {"st", "x2", "x2", "%"};
+    for (int k = 0; k < PAD_INS; k++) {
+      const float mul = k == PAD_IN_DRIVE ? 100 : 1;
+      add(std::make_unique<Choice>(IN[k], names(MOD_SRC_NAMES), [x, k] { return (int)x->src[k]; },
+                                   [x, k](int v) { x->src[k] = (uint8_t)v; }));
+      add(std::make_unique<Number>("  amount", [x, k, mul] { return x->amt[k] * mul; },
+                                   [x, k, mul](float v) { x->amt[k] = v / mul; }, -PAD_IN_MAX[k] * mul,
+                                   PAD_IN_MAX[k] * mul, k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 1 : 0.1f,
+                                   Number::Scale::Linear, UNIT[k], k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 0 : 1))
+          ->showIf([x, k] { return x->src[k] != 0; });
+    }
   }
 };
 

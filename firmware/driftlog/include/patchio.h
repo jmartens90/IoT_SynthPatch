@@ -199,9 +199,22 @@ void forEachField(patch::Settings &s, F f) {
     };
     f(k("file"), Field{Field::Text, p.file, 0, (float)SAMPLE_NAME_MAX});
     f(k("trig"), Field{Field::U8, &p.trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
-    f(k("out"), Field{Field::U8, &p.out, 0, 2, PAD_OUT_NAMES});
+    f(k("out"), Field{Field::U8, &p.out, 0, 3, PAD_OUT_NAMES});
     f(k("semis"), Field{Field::I8, &p.semis, -24, 24});
     f(k("level"), Field{Field::F32, &p.level, 0.0f, 1.0f});
+    PadFxCfg &x = s.padFx[i];  // v3.27
+    f(k("stretch"), Field{Field::F32, &x.stretch, 0.25f, 4.0f});
+    f(k("attack"), Field{Field::F32, &x.attack, 0.0f, 2000.0f});
+    f(k("decay"), Field{Field::F32, &x.decay, 5.0f, PAD_DECAY_MAX});
+    f(k("drive"), Field{Field::F32, &x.drive, 0.0f, 1.0f});
+    f(k("keep"), Field{Field::U8, &x.keep, 0, 1});
+    f(k("solo"), Field{Field::U8, &x.solo, 0, 1});
+    for (int n = 0; n < PAD_INS; n++) {
+      snprintf(key, sizeof(key), "pad%d.%s_in", i + 1, PAD_IN_KEYS[n]);
+      f(key, Field{Field::U8, &x.src[n], 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
+      snprintf(key, sizeof(key), "pad%d.%s_amt", i + 1, PAD_IN_KEYS[n]);
+      f(key, Field{Field::F32, &x.amt[n], -PAD_IN_MAX[n], PAD_IN_MAX[n]});
+    }
   }
 }
 

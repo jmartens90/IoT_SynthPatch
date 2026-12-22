@@ -455,7 +455,7 @@ static void task(void *) {
     }
 
     if (padsNew) {
-      sampler::configure(cfg.pads);
+      sampler::configure(cfg.pads, cfg.padFx);
       padsNew = false;
     }
 
@@ -807,6 +807,29 @@ static void task(void *) {
       muted = mutes ^ gateMutes;
     }
     secMark(4);
+    // What the source of an internal cable gives now: 0..1 or -1..+1
+    auto srcVal = [&](patch::ModSrc src, uint8_t cc) {
+      float s = 0;
+      const int ms = (int)src;
+      if (src == patch::ModSrc::Cc) s = ccVal[cc & 127] / 127.0f;
+      else if (ms >= (int)patch::ModSrc::Cv1 && ms <= (int)patch::ModSrc::Cv8) s = prevCv[ms - (int)patch::ModSrc::Cv1] / 5.0f;
+      else if (src == patch::ModSrc::ModWheel) s = modWheel / 127.0f;
+      else if (src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
+      else if (src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
+      else if (src == patch::ModSrc::Bend) s = bend;
+      else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
+      else if (src == patch::ModSrc::AudioL) s = audioLvl[0];
+      else if (src == patch::ModSrc::AudioR) s = audioLvl[1];
+      else if (ms >= (int)patch::ModSrc::Btn1 && ms <= (int)patch::ModSrc::Btn8)
+        s = (btnOn >> (ms - (int)patch::ModSrc::Btn1)) & 1;  // a macro: 0, or 1 while on
+      else if (ms >= (int)patch::ModSrc::Gate1 && ms <= (int)patch::ModSrc::Gate8)
+        s = (gateOnMask >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
+      else if (src == patch::ModSrc::PitchSeq1 || src == patch::ModSrc::PitchSeq2)
+        s = (seqIn(seqNote(src == patch::ModSrc::PitchSeq2)) - patch::PITCH_ZERO) / 60.0f;
+      else if (src == patch::ModSrc::PitchMidi1 || src == patch::ModSrc::PitchMidi2)
+        s = (midiNote(voices.voice(src == patch::ModSrc::PitchMidi2).note) - patch::PITCH_ZERO + bend * cfg.midi.bendRange) / 60.0f;
+      return s;
+    };
     // 4b. internal cables: knob + amount x source, per module that has a cable plugged in
     {
       bool any[patch::NUM_OUT] = {};
@@ -815,21 +838,7 @@ static void task(void *) {
       for (int i = 0; i < patch::NUM_OUT; i++) lvl[i] = cfg.port[i].level;
       for (const auto &m : cfg.mods) {
         if (m.src == patch::ModSrc::Off || m.dst >= patch::NUM_OUT) continue;
-        float s = 0;
-        int ms = (int)m.src;
-        if (m.src == patch::ModSrc::Cc) s = ccVal[m.cc & 127] / 127.0f;
-        else if (ms >= (int)patch::ModSrc::Cv1 && ms <= (int)patch::ModSrc::Cv8) s = prevCv[ms - (int)patch::ModSrc::Cv1] / 5.0f;
-        else if (m.src == patch::ModSrc::ModWheel) s = modWheel / 127.0f;
-        else if (m.src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
-        else if (m.src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
-        else if (m.src == patch::ModSrc::Bend) s = bend;
-        else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
-        else if (m.src == patch::ModSrc::AudioL) s = audioLvl[0];
-        else if (m.src == patch::ModSrc::AudioR) s = audioLvl[1];
-        else if (ms >= (int)patch::ModSrc::Btn1 && ms <= (int)patch::ModSrc::Btn8)
-          s = (btnOn >> (ms - (int)patch::ModSrc::Btn1)) & 1;  // a macro: 0, or 1 while on
-        else if (ms >= (int)patch::ModSrc::Gate1 && ms <= (int)patch::ModSrc::Gate8)
-          s = (gateOnMask >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
+        const float s = srcVal(m.src, m.cc);
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];
@@ -978,6 +987,13 @@ static void task(void *) {
     secMark(8);
     // 6b. v3.23 sample pads: a pad starts when its trigger goes up (or fires again while high)
     for (int p = 0; p < patch::NUM_PADS; p++) {
+      if (cfg.pads[p].file[0]) {  // v3.27 the inputs, before the trigger: a note comes with its pitch
+        const patch::PadFxCfg &x = cfg.padFx[p];
+        float in[patch::PAD_INS] = {};
+        for (int k = 0; k < patch::PAD_INS; k++)
+          if (x.src[k]) in[k] = x.amt[k] * srcVal((patch::ModSrc)x.src[k], 0);
+        sampler::modulate(p, in);
+      }
       const uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
       const bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
       const bool own = (high && !padWas[p]) || srcRetrig[t];
