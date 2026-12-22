@@ -11,6 +11,7 @@
 #include <atomic>
 
 #include "canvas.h"
+#include <esp_heap_caps.h>
 #include "datalog.h"
 #include "freq.h"
 #include "modengine.h"
@@ -285,7 +286,14 @@ static UiLive collect() {
 // ---------------------------------------------------------------- the task
 static void task(void *) {
   static Canvas canvas;  // 150 KB, in PSRAM if there is any
+  // The menu is built from thousands of small objects (every list item keeps its own
+  // copy of its names, plus a std::function per setting): about 100 KB in all. Normally
+  // only blocks of 4 KB or more go to PSRAM, so all of this landed in the internal RAM
+  // that WiFi needs, and WiFi starved (3.10..3.15). While the menu is built, send
+  // everything from 32 bytes up to PSRAM, then switch back to the normal 4 KB limit.
+  heap_caps_malloc_extmem_enable(32);
   static Ui ui(host, cfg);
+  heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   taskStarted = true;
   canvasGood = canvas.ok();
   Serial.printf("ui: PSRAM %u KB, screen picture %s\n", (unsigned)(ESP.getPsramSize() / 1024),
