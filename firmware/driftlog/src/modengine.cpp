@@ -269,6 +269,17 @@ class MidiParser {
 };
 
 // ---------------------------------------------------------------- the 1 kHz task
+// v3.15.7 diagnostics: time per part of the tick (max of the last second), to find what makes
+// a tick take milliseconds. secMark(k) = "part k starts now".
+static uint32_t secT0 = 0, secMax[10] = {}, secShow[10] = {};
+static int secPrev = -1;
+static void secMark(int k) {
+  uint32_t t = micros();
+  if (secPrev >= 0 && t - secT0 > secMax[secPrev]) secMax[secPrev] = t - secT0;
+  secPrev = k;
+  secT0 = t;
+}
+
 static void task(void *) {
   // These objects live as long as the task (forever). std::unique_ptr would also work;
   // a plain array of objects is enough because the number of outputs never changes.
@@ -302,7 +313,16 @@ static void task(void *) {
   uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
   for (;;) {
     vTaskDelayUntil(&wake, 1);  // every 1 ms (FreeRTOS tick = 1 kHz on the ESP32)
+    // v3.15.7: if the tick before took too long, vTaskDelayUntil returns at once and this task
+    // (priority 4) would never let the web server / OTA (priority 1, same core) run. So when we
+    // are late, sleep one tick anyway and start counting from now: the engine runs a bit slower
+    // (dt below is the real time, so LFOs and the clock stay right) but WiFi keeps working.
+    if ((int32_t)(xTaskGetTickCount() - wake) > 0) {
+      vTaskDelay(1);
+      wake = xTaskGetTickCount();
+    }
     uint32_t t0 = micros();
+    secPrev = -1;
     // Real time since the last tick. Normally 1 ms, but while the flash is being written
     // (settings saved, log written) the ESP32 pauses code running from flash on BOTH cores
     // for a few ms. With the real time the clock, sequencer and LFOs catch up afterwards
@@ -330,11 +350,13 @@ static void task(void *) {
       lastVoct[0] = lastVoct[1] = NAN;  // rewrite the V/oct DACs
     }
 
+    secMark(0);
     // 2. panel
     panel::State ps = panel::read();
     uint8_t pressed = ps.mutes & ~prevMutesPressed;  // buttons that went down just now
     prevMutesPressed = ps.mutes;
 
+    secMark(1);
     // 3. MIDI
     while (Serial1.available()) {
       uint8_t st, d1, d2, rt;
@@ -365,6 +387,7 @@ static void task(void *) {
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) voices.allOff();  // all notes / sound off
     }
 
+    secMark(2);
     // 3b. clock and sequencer
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi);
     seq.tick(clk, cfg.seq, songBank.current(), cfg.play, cfg.play.keyTranspose ? keyT : 0);
@@ -372,6 +395,7 @@ static void task(void *) {
     // Sequencer notes in key (when that is on): a rest (0) stays a rest
     auto seqIn = [&](uint8_t n) { return cfg.scale.snapSeq ? scale::snap(n, cfg.scale.key, cfg.scale.type) : n; };
 
+    secMark(3);
     // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
     const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
     bool two = voices.voices() > 1;
@@ -428,6 +452,7 @@ static void task(void *) {
       mutes ^= pressed;  // a mute button press toggles that output
       muted = mutes;
     }
+    secMark(4);
     // 4b. internal cables: knob + amount x source, per module that has a cable plugged in
     {
       bool any[patch::NUM_OUT] = {};
@@ -486,6 +511,7 @@ static void task(void *) {
       }
     }
 
+    secMark(5);
     Live l{};
     float modV[patch::NUM_OUT];  // each module's main output this tick
     for (int i = 0; i < patch::NUM_OUT; i++) {
@@ -505,6 +531,7 @@ static void task(void *) {
       l.hz[i] = outputs[i].rateHz();
       if (trig) l.trig |= 1 << i;
     }
+    secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
     for (int n = 0; n < patch::NUM_OUT; n++) {
       int m = cfg.port[n].jackMod < patch::NUM_OUT ? cfg.port[n].jackMod : n;
@@ -529,6 +556,7 @@ static void task(void *) {
       if (prevEoc[k]) l.eoc |= 1 << k;
     }
 
+    secMark(7);
     // 6. V/oct outputs played by a MIDI voice or the sequencer
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
@@ -551,6 +579,7 @@ static void task(void *) {
       l.voctV[o] = voct::volts(o);
     }
 
+    secMark(8);
     // 7. LEDs: mute state, or the tuner meter
     int ov;
     {
@@ -564,12 +593,17 @@ static void task(void *) {
       ledsValid = true;
     }
 
+    secMark(9);
     // 8. publish for the UI
     uint32_t us = micros() - t0;
     if (us > worstUs) worstUs = us;
     if (millis() - worstReset > 1000) {
       worstReset = millis();
       l.tickUs = worstUs;
+      for (int k = 0; k < 10; k++) {
+        secShow[k] = secMax[k];
+        secMax[k] = 0;
+      }
       l.gapUs = gapWorstUs;  // longest time between two ticks in the last second
       worstUs = gapWorstUs = 0;
     } else {
@@ -598,8 +632,11 @@ static void task(void *) {
     l.seqStep = seq.step();
     l.seqNote = seq.note();
     l.seqGate = seq.gate();
-    Lock lk;
-    liveData = l;
+    {
+      Lock lk;
+      liveData = l;
+    }
+    secMark(9);  // closes part 9 (publish)
   }
 }
 
@@ -639,6 +676,10 @@ void apply(const patch::Settings &s) {
 Live live() {
   Lock lk;
   return liveData;
+}
+
+void sectionUs(uint32_t out[10]) {
+  for (int k = 0; k < 10; k++) out[k] = secShow[k];
 }
 
 void setMutes(uint8_t mask) {

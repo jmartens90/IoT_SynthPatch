@@ -1577,8 +1577,9 @@ class WifiPage : public MenuPage {
       c.text(6, y + 36, l.netInfo, col::DIM);  // gateway, channel, router MAC end: to compare with the router
       c.text(6, y + 52, l.netDiag, col::DIM);  // drops, last reason, begins, free RAM
       c.text(6, y + 68, l.netDiag2, col::DIM);  // web loop rate + engine time
-      c.hline(0, y + 88, Canvas::W, col::LINE);
-      return 91;
+      c.text(6, y + 84, l.netDiag3, col::DIM);  // engine time per part: panel midi clock trig cables out jacks voct leds
+      c.hline(0, y + 104, Canvas::W, col::LINE);
+      return 107;
     } else {
       c.text(6, y + 36, "No known network in range: the module", col::DIM);
       c.text(6, y + 52, "opens hotspot SynthPatch-Setup.", col::DIM);

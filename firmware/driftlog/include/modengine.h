@@ -56,6 +56,8 @@ struct Live {
 void begin(const patch::Settings &s);  // starts the 1 kHz task
 void apply(const patch::Settings &s);  // new settings (thread-safe)
 Live live();
+// v3.15.7 diagnostics: the slowest time (us) of each of the 10 parts of a tick, last second
+void sectionUs(uint32_t out[10]);
 SongBank &songs();  // the song the sequencer plays in "Song" mode (double-buffered)
 void toggleMute(int out);
 void setMutes(uint8_t mask);  // at boot: the saved mutes

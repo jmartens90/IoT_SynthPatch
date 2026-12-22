@@ -252,6 +252,14 @@ static UiLive collect() {
     char d[64];
     snprintf(d, sizeof(d), "loop %u/s  eng %u us gap %u", (unsigned)loopsPerSec, (unsigned)ml.tickUs, (unsigned)ml.gapUs);
     l.netDiag2 = d;
+    uint32_t sec[10];
+    modengine::sectionUs(sec);  // which part of the engine tick is slow (us, slowest last second)
+    char e[64];
+    // parts: 0 panel, 1 MIDI, 2 clock+seq, 3 triggers, 4 cables, 5 modules, 6 jacks, 7 V/oct, 8 LEDs, 9 publish
+    snprintf(e, sizeof(e), "%u %u %u %u %u %u %u %u %u %u", (unsigned)sec[0], (unsigned)sec[1], (unsigned)sec[2],
+             (unsigned)sec[3], (unsigned)sec[4], (unsigned)sec[5], (unsigned)sec[6], (unsigned)sec[7], (unsigned)sec[8],
+             (unsigned)sec[9]);
+    l.netDiag3 = e;
   }
   time_t now = time(nullptr);
   if (now > 1700000000) {
