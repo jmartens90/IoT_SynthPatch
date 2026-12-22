@@ -182,6 +182,54 @@ constexpr Preset LIST[] = {
      "out3.mode=13\nout3.op=2\nout3.gate=16\nout3.inb=17\n"
      "out4.mode=13\nout4.op=6\nout4.gate=16\n"
      "out5.mode=13\nout5.op=7\nout5.gate=11\nout5.chance=0.5\n"},
+    {"Finger Drums",
+     "Buttons 1-4 are drum pads: each press fires a short trigger on CV 1-4 (and an envelope on CV 5 "
+     "for button 1, for a kick-drum pitch sweep). Buttons 7 and 8 step to the previous / next patch.",
+     "CV1-CV4 -> drum triggers. CV5 -> pitch or decay CV of the kick (a 0..5 V sweep).",
+     "btn1.func=1\nbtn2.func=1\nbtn3.func=1\nbtn4.func=1\nbtn5.func=0\nbtn6.func=0\nbtn7.func=8\nbtn8.func=7\n"
+     "out1.mode=4\nout1.gate=34\nout2.mode=4\nout2.gate=35\nout3.mode=4\nout3.gate=36\nout4.mode=4\nout4.gate=37\n"
+     "out5.mode=3\nout5.gate=34\nout5.attack_ms=1\nout5.decay_ms=120\nout5.sustain=0\nout5.release_ms=60\nout5.peak=5\n"},
+    {"Live Performer",
+     "The sequencer plays V/oct A with an envelope on CV1, an LFO on CV3. The buttons become transport: "
+     "5 = run / stop, 6 = back to step 1, 7 = octave up while held, 8 = tap tempo (two taps = one beat). "
+     "Buttons 1-4 still mute CV 1-4.",
+     "V/oct A -> VCO 1V/oct, CV1 -> VCA, CV3 -> filter cutoff.",
+     "btn1.func=0\nbtn2.func=0\nbtn3.func=0\nbtn4.func=0\nbtn5.func=4\nbtn6.func=3\nbtn7.func=6\nbtn8.func=5\n"
+     "voct.a=3\nclock.source=1\nclock.bpm=112\nseq.steps=16\nseq.div=14\nseq.gate=55\nseq.source=0\n"
+     "seq.notes=48,0,55,48,60,0,58,55,48,0,63,48,60,55,0,51\n"
+     "out1.mode=3\nout1.gate=12\nout1.attack_ms=3\nout1.decay_ms=180\nout1.sustain=0.4\nout1.release_ms=150\nout1.peak=5\n"
+     "out3.mode=1\nout3.shape=1\nout3.rate=0.3\nout3.depth=2.5\n"},
+    {"Macro Swell",
+     "Button 5 is a macro (latch): press once and the envelope on CV1 gets a long attack and release "
+     "and the LFO on CV3 speeds up, press again to go back. A pad that turns into a pluck with one button.",
+     "CV1 -> VCA, CV3 -> filter cutoff. Play notes from MIDI (voice 1) or a gate on GATE 1.",
+     "btn5.func=2\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=300\nout1.sustain=0.6\nout1.release_ms=200\nout1.peak=5\n"
+     "out3.mode=1\nout3.shape=0\nout3.rate=0.4\nout3.depth=2\n"
+     "mod1.src=24\nmod1.to=0\nmod1.param=3\nmod1.amount=1500\n"
+     "mod2.src=24\nmod2.to=0\nmod2.param=6\nmod2.amount=2500\n"
+     "mod3.src=24\nmod3.to=2\nmod3.param=0\nmod3.amount=3\n"},
+    {"Gate Logic",
+     "Two drum or clock patterns into GATE 1 and GATE 2 make new ones: CV1 = both (and), CV2 = one of "
+     "them (xor), CV3 = every second GATE 1 (flip-flop), CV4 = GATE 1 with 30% chance, CV5 = a random "
+     "voltage on every GATE 2 (sample and hold), CV6 = an envelope on GATE 3.",
+     "GATE 1 / 2 <- two rhythms (another sequencer, a drum module's outputs, a clock divider). CV1-CV4 -> "
+     "drums or envelopes, CV5 -> a VCO or filter, CV6 -> a VCA.",
+     "out1.mode=13\nout1.op=0\nout1.gate=0\nout1.inb=1\n"
+     "out2.mode=13\nout2.op=2\nout2.gate=0\nout2.inb=1\n"
+     "out3.mode=13\nout3.op=6\nout3.gate=0\n"
+     "out4.mode=13\nout4.op=7\nout4.gate=0\nout4.chance=0.3\n"
+     "out5.mode=10\nout5.gate=1\nout5.depth=2\nout5.offset=0\n"
+     "out6.mode=3\nout6.gate=2\nout6.attack_ms=2\nout6.decay_ms=250\nout6.sustain=0\nout6.release_ms=100\nout6.peak=5\n"},
+    {"Clock Divider",
+     "GATE 1 is the clock in (one pulse = a 1/16), GATE 2 resets. CV 1-5 give 1/16, 1/8, 1/4, 1/2 and whole "
+     "notes, CV6 a 5-in-8 Euclid rhythm and CV7 a drum hat pattern, all locked to your external clock.",
+     "Your master clock -> GATE 1, its reset -> GATE 2. CV1-CV7 -> whatever needs a clock.",
+     "gatein.clock=1\ngatein.div=14\ngatein.reset=2\n"
+     "out1.mode=8\nout1.div=14\nout2.mode=8\nout2.div=11\nout3.mode=8\nout3.div=8\nout4.mode=8\nout4.div=5\n"
+     "out5.mode=8\nout5.div=2\n"
+     "out6.mode=11\nout6.div=14\nout6.steps=8\nout6.hits=5\n"
+     "out7.mode=12\nout7.voice=2\nout7.div=14\nout7.fill=0.5\n"},
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
@@ -190,7 +238,8 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
                                     "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
-                                    "Utilities",    "Lead",         "Drums",    "Rhythmic", "Experimental"};
+                                    "Utilities",    "Lead",         "Drums",    "Rhythmic", "Experimental",
+                                    "Drums",        "Lead",         "Pad",      "Experimental", "Utilities"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets

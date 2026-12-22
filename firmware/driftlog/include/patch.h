@@ -57,7 +57,7 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // or an LFO can trigger an envelope once per cycle.
 constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
                   TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_EOR1 = 16, TRIG_EOC1 = 24, TRIG_AUDIO_L = 32,
-                  TRIG_AUDIO_R = 33, TRIG_COUNT = 34;
+                  TRIG_AUDIO_R = 33, TRIG_BTN1 = 34, TRIG_COUNT = 42;  // v3.20: the 8 panel buttons
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -66,7 +66,8 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
-    "CV 8 end of cycle", "Audio in L", "Audio in R"};
+    "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
+    "Button 5", "Button 6", "Button 7", "Button 8"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -74,7 +75,8 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
-    "CV 8 end of cycle", "Audio in L", "Audio in R"};
+    "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
+    "Button 5", "Button 6", "Button 7", "Button 8"};
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -173,13 +175,16 @@ constexpr int NUM_MODS = 8;
 enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend,
                               Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8,
                               AudioL, AudioR,  // v3.16: envelope follower of an audio input, 0..1 (10 Vpp = 1)
+                              Btn1, Btn2, Btn3, Btn4, Btn5, Btn6, Btn7, Btn8,  // v3.20: 1 while held / latched
                               COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
                                          "Mod wheel", "Velocity 1", "Velocity 2", "Pitch bend",
                                          "Module 1", "Module 2", "Module 3", "Module 4",
                                          "Module 5", "Module 6", "Module 7", "Module 8",
-                                         "Audio L level", "Audio R level"};
+                                         "Audio L level", "Audio R level", "Button 1", "Button 2",
+                                         "Button 3", "Button 4", "Button 5", "Button 6", "Button 7",
+                                         "Button 8"};
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
                                            "Sustain", "Release", "Peak", "Fixed V", "Level"};
@@ -273,6 +278,20 @@ struct ScreenCfg {
 constexpr uint16_t AUTO_OFF_MIN[] = {0, 1, 5, 15, 60};  // 0 = never
 constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "60 min"};
 
+// v3.20: what each of the 8 buttons under the CV jacks does. "Mute" is the old behaviour.
+// Every button is also a trigger source ("Button n") and a cable source ("Button n", 0 or 1),
+// so a button can start an envelope, or act as a macro that turns several knobs at once.
+enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, OctaveUp, NextPatch, PrevPatch,
+                               COUNT };
+constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
+                                          "Seq reset",      "Seq run / stop",    "Tap tempo",
+                                          "Octave up (held)", "Next patch",      "Previous patch"};
+static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
+struct ButtonCfg {
+  BtnFunc func = BtnFunc::Mute;
+  uint8_t pad[3] = {0, 0, 0};
+};
+
 struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
@@ -292,7 +311,8 @@ struct Settings {
   GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
   OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator
   OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs
-  RhythmCfg rhythm[NUM_OUT];  // v3.19, Euclid / Drums / Logic. New settings go below, at the END.
+  RhythmCfg rhythm[NUM_OUT];  // v3.19, Euclid / Drums / Logic
+  ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -322,6 +342,7 @@ struct Settings {
     osc[1].pitch = 2;                      // B follows MIDI voice 2
     tone[0] = tone[1] = OscTone{};
     for (auto &r : rhythm) r = RhythmCfg{};
+    for (auto &b : button) b = ButtonCfg{};
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;

@@ -111,6 +111,15 @@ class UiHost {
   virtual void wifiAdd(const std::string &ssid, const std::string &pass) = 0;  // save + connect
   virtual void wifiScan() = 0;
   virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
+  // v3.20 patches: saved ones first, then the presets; load = asked now, done a moment later
+  struct PatchEntry {
+    std::string name, cat;
+    bool preset;
+    int index;
+  };
+  virtual std::vector<PatchEntry> patchList() = 0;
+  virtual void patchLoad(const PatchEntry &e) = 0;
+  virtual std::string patchActive() = 0;  // name of the patch playing now ("" = none)
 };
 
 class Ui;

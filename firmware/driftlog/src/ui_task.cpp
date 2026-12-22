@@ -21,6 +21,7 @@
 #include "ui.h"
 #include "voct.h"
 #include "web.h"
+#include "webpatch.h"
 
 extern const char *FW_VERSION;  // defined in main.cpp
 
@@ -143,6 +144,13 @@ class FirmwareHost : public UiHost {
   void wifiAdd(const std::string &s, const std::string &p) override { wifinet::add(s, p); }
   void wifiScan() override { wifinet::scan(); }
   bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
+  std::vector<PatchEntry> patchList() override {
+    std::vector<PatchEntry> out;
+    for (const auto &e : webpatch::entries()) out.push_back({e.name, e.cat, e.preset, e.index});
+    return out;
+  }
+  void patchLoad(const PatchEntry &e) override { webpatch::requestLoad(e.preset, e.index, e.name); }
+  std::string patchActive() override { return webpatch::activeName(); }
 
   uint8_t flip_ = 0;
   int leds_ = -1;

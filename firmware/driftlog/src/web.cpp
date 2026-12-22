@@ -648,6 +648,7 @@ static char maxUri[24] = "-", lastUri[24] = "-";
 void loop() {
   uint32_t t = millis();
   server.handleClient();
+  webpatch::loop();  // v3.20 patch loads asked for from the panel
   uint32_t d = millis() - t;
   if (d >= 2) {  // a request was handled (an idle call takes ~0 ms)
     strlcpy(lastUri, server.uri().c_str(), sizeof(lastUri));

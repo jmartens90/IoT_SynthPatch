@@ -317,9 +317,15 @@ function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class
 function gatePanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>GATE IN</b><span class="rng">J2..J9</span></div>
  <div class="knobs">${[0,1,2,3,4,5,6,7].map(g=>{const use=[0,1,2,3,4,5,6,7].filter(i=>usesTrig(val(i,'mode'))&&val(i,'gate')==g).map(i=>'CV '+(i+1));
   return `<div class="trig" style="margin:0"><i class="led" id="gi${g}" style="--c:var(--gate)"></i><span style="width:48px;color:var(--txt)">Gate ${g+1}</span><span>${use.length?'&rarr; '+use.join(', '):'not used'}</span></div>`;}).join('')}</div></div>`;}
-function mutePanel(){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>MUTE</b><span class="rng">the 8 buttons</span></div>
- <div class="seg" style="margin-top:10px">${[0,1,2,3,4,5,6,7].map(i=>`<span id="mb${i}" onclick="post('/api/mute?i=${i+1}').then(tick)">${i+1}</span>`).join('')}</div>
- <p class="hint small">Lit = muted: the jack stays at 0 V, the module keeps running. Same as the buttons on the module.</p></div>`;}
+// v3.20: the 8 buttons, each with its own function. Mute buttons light when their CV is muted;
+// the others light when they are on. Any button is also a trigger ("Button n") and a cable
+// source, so a Gate / Latch button can start envelopes or turn knobs (a macro).
+function mutePanel(){const F=C['btn.func']||[];return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>BUTTONS</b><span class="rng">under the CV jacks</span></div>
+ <div class="seg" style="margin-top:10px">${[0,1,2,3,4,5,6,7].map(i=>`<span id="mb${i}" title="${F[+V['btn'+(i+1)+'.func']]||''}" onclick="${+V['btn'+(i+1)+'.func']?'':`post('/api/mute?i=${i+1}').then(tick)`}">${i+1}</span>`).join('')}</div>
+ <div class="knobs">${[0,1,2,3,4,5,6,7].map(b=>{const k='btn'+(b+1)+'.func',use=[0,1,2,3,4,5,6,7].filter(i=>usesTrig(val(i,'mode'))&&val(i,'gate')==34+b).map(i=>'CV '+(i+1)),
+   cab=mods().filter(x=>x.src==24+b).map(x=>'CV '+(x.to+1)+' '+C['mod.param'][x.param]);
+   return `<div class="trig" style="margin:0"><span style="width:20px;color:var(--txt)">${b+1}</span><select onchange="setv('${k}',this.value).then(render)">${opts(F,0,+V[k])}</select>${use.length||cab.length?`<span class="small">&rarr; ${use.concat(cab).join(', ')}</span>`:''}</div>`;}).join('')}</div>
+ <p class="hint small">Mute: lit = that CV jack held at 0 V. Gate / Latch: use "Button n" as a trigger, or as the source of a patch cable to turn knobs at once.</p></div>`;}
 function voctPanel(o){const k=o?'voct.b':'voct.a',f=+V[k],p=o?'oscb.':'osca.',c='var(--pitch)';
  let h=`<div class="mod" style="--c:${c}"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
  <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,i)=>`<span class="${i==f?'on':''}" onclick="setv('${k}',${i}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq','Osc'][i]}</span>`).join('')}</div>
@@ -373,7 +379,9 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  h+=blk(X0,y,W0,'SEQUENCER',3,'var(--clk)');[['s1g','trig','Voice 1 gate',{trig:12}],['s2g','trig','Voice 2 gate',{trig:13}],['sp','pitch','Pitch (A=v1, B=v2)',{voct:3}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));y+=30+3*24+14;
  h+=blk(X0,y,W0,'PITCH HOLD',1,'var(--pitch)');h+=port('ph',PX,y+38,'out','pitch','Hold (tuner)',{voct:0});y+=30+24+14;
  h+=blk(X0,y,W0,'V/OCT NOTE GATES',2,'var(--pitch)');h+=port('vag',PX,y+38,'out','trig','V/oct A gate',{trig:14});h+=port('vbg',PX,y+62,'out','trig','V/oct B gate',{trig:15});y+=30+2*24+14;
- h+=blk(X0,y,W0,'AUDIO IN',4,'var(--fix)');[['alg','trig','L loud (gate)',{trig:32}],['arg','trig','R loud (gate)',{trig:33}],['all','mod','L level',{src:22}],['arl','mod','R level',{src:23}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));
+ h+=blk(X0,y,W0,'AUDIO IN',4,'var(--fix)');[['alg','trig','L loud (gate)',{trig:32}],['arg','trig','R loud (gate)',{trig:33}],['all','mod','L level',{src:22}],['arl','mod','R level',{src:23}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));y+=30+4*24+14;
+ // v3.20 the panel buttons: a trigger each (Gate / Latch / any function), and a 0..1 cable source (a macro)
+ h+=blk(X0,y,W0,'BUTTONS',8,'var(--fix)');for(let b=0;b<8;b++)h+=port('bt'+b,PX,y+38+b*24,'out','trig',`Button ${b+1}`,{trig:34+b});y+=30+8*24+14;
  // ---- modules (middle): inputs left (trigger, retrigger, modulation), outputs right
  // (main, inverted, end of rise, end of cycle), like a function generator module
  const X1=470,W1=320;
@@ -401,6 +409,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
   if(src)cab+=cable(src.id,'t'+i,CT,'',`trig:${i}`);}
  for(const x of mods()){const s=x.src==1?'mcc':x.src>=2&&x.src<=9?'o'+(x.src-2):x.src==10?'mmw':x.src==11?'mv1':x.src==12?'mv1':x.src==13?'mpb':x.src>=14&&x.src<=21?'o'+(x.src-14):null;if(s)cab+=cable(s,'i'+x.to,CM,'',`mod:${x.n}`);}
  [0,1].forEach(o=>{const f=+V[o?'voct.b':'voct.a'],src=Object.values(PORTS).find(p=>p.kind=='pitch'&&p.voct==f);if(src)cab+=cable(src.id,o?'vb':'va',CP,'',`voct:${o}`);});
+ sv.setAttribute('viewBox',`0 0 1240 ${Math.max(1000,y+10)}`);
  sv.innerHTML=h+`<g id="cabs">${cab}</g><path id="tmp" class="cable" style="stroke:var(--txt);pointer-events:none" d="" style="pointer-events:none"/>`;}
 function modSummary(i){const m=val(i,'mode');
  if(m==M.LFO||m==M.LFOG)return (+V[K(i,'sync')]?C['out.div'][val(i,'div')]:fHz(val(i,'rate')))+'  ±'+val(i,'depth').toFixed(1)+' V';

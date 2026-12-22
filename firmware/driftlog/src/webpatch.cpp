@@ -146,9 +146,11 @@ static void handleSave() {
 }
 
 // A patch text -> the live settings (patch part from defaults first), + its song if it names one.
-static void applyPatchText(const String &text) {
-  patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
-  patch::Settings d;                               // the patch part starts from defaults
+// The patch part of the settings back to defaults (screen, WiFi, calibration and the button
+// functions stay: a patch that has no "btn" lines keeps the buttons as they are, so a
+// "Next patch" button keeps working while you step through patches).
+static void resetPatchPart(patch::Settings &s) {
+  patch::Settings d;
   memcpy(s.out, d.out, sizeof(s.out));
   s.voct[0] = d.voct[0];
   s.voct[1] = d.voct[1];
@@ -159,6 +161,15 @@ static void applyPatchText(const String &text) {
   memcpy(s.mods, d.mods, sizeof(s.mods));
   s.scale = d.scale;
   memcpy(s.port, d.port, sizeof(s.port));
+  s.gatein = d.gatein;  // v3.20: these were left over from the previous patch before
+  memcpy(s.osc, d.osc, sizeof(s.osc));
+  memcpy(s.tone, d.tone, sizeof(s.tone));
+  memcpy(s.rhythm, d.rhythm, sizeof(s.rhythm));
+}
+
+static void applyPatchText(const String &text) {
+  patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
+  resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
   patchio::fromText(s, text.c_str());
@@ -222,16 +233,7 @@ static void handleLoad() {
 
 static void handleNew() {
   patch::Settings s = ui_task::settingsForEdit(), d;
-  memcpy(s.out, d.out, sizeof(s.out));
-  s.voct[0] = d.voct[0];
-  s.voct[1] = d.voct[1];
-  s.midi = d.midi;
-  s.clock = d.clock;
-  s.seq = d.seq;
-  s.play = d.play;
-  memcpy(s.mods, d.mods, sizeof(s.mods));
-  s.scale = d.scale;
-  memcpy(s.port, d.port, sizeof(s.port));
+  resetPatchPart(s);
   ui_task::requestPatch(s);
   active = "";
   modified = true;
@@ -340,7 +342,90 @@ static void songNow() {
 
 using patchpage::PAGE;  // the page itself: include/patchpage.h
 
+// ---------------------------------------------------------------- v3.20 patches from the panel
+// The module's own Patches page and the Next / Previous patch buttons ask for a load here; the
+// web task does it in loop(), the same way the page's Load button does (file read + apply).
+static SemaphoreHandle_t qMtx;  // guards the request below and `active`
+static int qKind = 0;           // 0 = nothing asked, 1 = preset, 2 = saved patch
+static int qIndex = 0;
+static char qName[48] = "";
+
+struct QLock {
+  QLock() { xSemaphoreTake(qMtx, portMAX_DELAY); }
+  ~QLock() { xSemaphoreGive(qMtx); }
+};
+
+std::vector<Entry> entries() {
+  std::vector<Entry> out;
+  for (const auto &e : storage::list("/patches")) out.push_back({e.name.c_str(), "Saved", false, -1});
+  for (int i = 0; i < presets::COUNT; i++) out.push_back({presets::LIST[i].name, presets::CATEGORY[i], true, i});
+  return out;
+}
+
+void requestLoad(bool preset, int index, const std::string &name) {
+  if (!qMtx) return;
+  QLock lk;
+  qKind = preset ? 1 : 2;
+  qIndex = index;
+  strlcpy(qName, name.c_str(), sizeof(qName));
+}
+
+std::string activeName() {
+  if (!qMtx) return "";
+  QLock lk;
+  return std::string(active.c_str()) + (modified ? " *" : "");
+}
+
+static void loadEntry(bool preset, int index, const String &name) {
+  if (preset) {
+    if (index < 0 || index >= presets::COUNT) return;
+    applyPatchText(presets::LIST[index].text);
+    QLock lk;
+    active = presets::LIST[index].name;
+    modified = true;
+  } else {
+    String text;
+    if (!storage::read(pathOf(name), text)) return;
+    applyPatchText(text);
+    QLock lk;
+    active = name;
+    modified = false;
+  }
+  remember();
+}
+
+void loop() {
+  if (!qMtx) return;
+  int kind, index;
+  String name;
+  {
+    QLock lk;
+    kind = qKind;
+    index = qIndex;
+    name = qName;
+    qKind = 0;
+  }
+  if (kind) loadEntry(kind == 1, index, name);
+  int step = modengine::takePatchStep();
+  if (!step) return;
+  std::vector<Entry> all = entries();
+  int n = (int)all.size();
+  if (!n) return;
+  String cur;
+  {
+    QLock lk;
+    cur = active;
+  }
+  int at = -1;
+  for (int i = 0; i < n; i++)
+    if (cur == all[i].name.c_str()) at = i;
+  if (at < 0) at = step > 0 ? -1 : 0;
+  int i = ((at + step) % n + n) % n;
+  loadEntry(all[i].preset, all[i].index, all[i].name.c_str());
+}
+
 void begin(WebServer &server) {
+  if (!qMtx) qMtx = xSemaphoreCreateMutex();
   srv = &server;
   Preferences p;
   if (p.begin("app", true)) {

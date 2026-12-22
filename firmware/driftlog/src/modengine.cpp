@@ -279,6 +279,7 @@ static uint32_t pendingVersion = 0;
 static Live liveData{};
 static uint8_t mutes = 0;
 static int ledOverride = -1;
+static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
 
@@ -410,6 +411,56 @@ static void task(void *) {
     panel::State ps = panel::read();
     uint8_t pressed = ps.mutes & ~prevMutesPressed;  // buttons that went down just now
     prevMutesPressed = ps.mutes;
+    // v3.20: what each button does (patch::BtnFunc). btnOn = the button's own on/off, which is
+    // also the trigger source "Button n" and the cable source "Button n" (0 or 1).
+    static uint8_t btnLatch = 0;  // "Latch" buttons that are on
+    static uint32_t tapMs = 0;    // last "Tap tempo" press
+    uint8_t muteMask = 0, btnOn = 0;
+    bool octUp = false;
+    for (int b = 0; b < 8; b++) {
+      const uint8_t bit = 1 << b;
+      const bool down = pressed & bit, held = ps.mutes & bit;
+      switch (cfg.button[b].func) {
+        case patch::BtnFunc::Mute: muteMask |= bit; if (held) btnOn |= bit; break;
+        case patch::BtnFunc::Gate: if (held) btnOn |= bit; break;
+        case patch::BtnFunc::Latch:
+          if (down) btnLatch ^= bit;
+          btnOn |= btnLatch & bit;
+          break;
+        case patch::BtnFunc::SeqReset:
+          if (down) clk.resetPos();
+          if (held) btnOn |= bit;
+          break;
+        case patch::BtnFunc::SeqRun:
+          if (down) clk.setRunning(!clk.running());
+          if (clk.running()) btnOn |= bit;  // the LED shows "running"
+          break;
+        case patch::BtnFunc::TapTempo:
+          if (down) {
+            uint32_t now = millis(), d = now - tapMs;
+            tapMs = now;
+            // two taps 0.2..3 s apart = one quarter note (300..20 BPM)
+            if (d >= 200 && d <= 3000) clk.setBpm(60000.0f / d);
+          }
+          if (held) btnOn |= bit;
+          break;
+        case patch::BtnFunc::OctaveUp:
+          if (held) {
+            octUp = true;
+            btnOn |= bit;
+          }
+          break;
+        case patch::BtnFunc::NextPatch:
+        case patch::BtnFunc::PrevPatch:
+          if (down) {
+            Lock lk;
+            patchStep += cfg.button[b].func == patch::BtnFunc::NextPatch ? 1 : -1;
+          }
+          if (held) btnOn |= bit;
+          break;
+        default: break;
+      }
+    }
 
     secMark(1);
     // 3. MIDI
@@ -458,7 +509,9 @@ static void task(void *) {
       prevGates = ps.gates;
     }
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
-    seq.tick(clk, cfg.seq, songBank.current(), cfg.play, cfg.play.keyTranspose ? keyT : 0);
+    patch::PlayCfg play = cfg.play;
+    if (octUp) play.transpose += 12;  // an "Octave up" button is held
+    seq.tick(clk, cfg.seq, songBank.current(), play, cfg.play.keyTranspose ? keyT : 0);
 
     // Sequencer notes in key (when that is on): a rest (0) stays a rest
     auto seqIn = [&](uint8_t n) { return cfg.scale.snapSeq ? scale::snap(n, cfg.scale.key, cfg.scale.type) : n; };
@@ -529,6 +582,10 @@ static void task(void *) {
       srcTrig[patch::TRIG_AUDIO_L + c] = audioGate[c];
       srcVel[patch::TRIG_AUDIO_L + c] = audioLvl[c];
     }
+    for (int b = 0; b < 8; b++) {  // v3.20 the panel buttons
+      srcTrig[patch::TRIG_BTN1 + b] = btnOn & (1 << b);
+      srcVel[patch::TRIG_BTN1 + b] = 1.0f;
+    }
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
     // The EOR / EOC gates of the modules (from the last tick: 1 ms later, nobody hears that,
@@ -543,7 +600,7 @@ static void task(void *) {
     uint8_t muted;
     {
       Lock lk;
-      mutes ^= pressed;  // a mute button press toggles that output
+      mutes ^= pressed & muteMask;  // a Mute button press toggles that output
       muted = mutes;
     }
     secMark(4);
@@ -566,6 +623,8 @@ static void task(void *) {
         else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
         else if (m.src == patch::ModSrc::AudioL) s = audioLvl[0];
         else if (m.src == patch::ModSrc::AudioR) s = audioLvl[1];
+        else if (ms >= (int)patch::ModSrc::Btn1 && ms <= (int)patch::ModSrc::Btn8)
+          s = (btnOn >> (ms - (int)patch::ModSrc::Btn1)) & 1;  // a macro: 0, or 1 while on
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];
@@ -732,7 +791,8 @@ static void task(void *) {
       Lock lk;
       ov = ledOverride;
     }
-    uint8_t leds = ov >= 0 ? (uint8_t)ov : muted;
+    // a Mute button lights when its CV is muted, any other button when it is on
+    uint8_t leds = ov >= 0 ? (uint8_t)ov : (uint8_t)((muted & muteMask) | (btnOn & ~muteMask));
     if (!ledsValid || leds != ledsShown) {
       voct::setLeds(leds);
       ledsShown = leds;
@@ -766,6 +826,7 @@ static void task(void *) {
     l.lateTicks = lateTicks;
     l.gates = ps.gates;
     l.mutes = muted;
+    l.buttons = btnOn;
     l.voice[0] = v1;
     l.voice[1] = v2;
     l.voices = voices.voices();
@@ -852,6 +913,13 @@ void toggleMute(int out) {
 }
 
 void setCalMute(bool on) { calMute = on; }
+
+int takePatchStep() {
+  Lock lk;
+  int d = patchStep;
+  patchStep = 0;
+  return d;
+}
 
 void setLedOverride(int mask) {
   Lock lk;

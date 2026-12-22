@@ -1709,6 +1709,55 @@ class SavedPage : public ListPage {
   Page *scan_;
 };
 
+// ---------------------------------------------------------------- v3.20 patches
+// Every saved patch, then the presets with their category. Push = load it (the web task reads
+// the file and applies it a moment later). The one playing now has a dot in front.
+class PatchesPage : public ListPage {
+ public:
+  std::string title() const override { return "Patches"; }
+  void enter(Ui &ui) override {
+    list_ = ui.host().patchList();
+    std::string a = ui.host().patchActive();
+    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    for (int i = 0; i < (int)list_.size(); i++)
+      if (list_[i].name == a) sel_ = i;  // start on the patch that plays now
+    msg_.clear();
+  }
+  void press(Ui &ui) override {
+    if (sel_ < 0 || sel_ >= (int)list_.size()) return;
+    ui.host().patchLoad(list_[sel_]);
+    msg_ = "loading " + list_[sel_].name.substr(0, 22);
+  }
+
+ protected:
+  void refresh(Ui &ui) override { active_ = ui.host().patchActive(); }
+  int count() const override { return (int)list_.size(); }
+  std::string label(int i) const override {
+    std::string a = active_;
+    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    return (list_[i].name == a ? "* " : "  ") + list_[i].name.substr(0, 20);
+  }
+  std::string value(int i) const override { return list_[i].cat; }
+  std::string footer() const override {
+    if (!msg_.empty()) return msg_;
+    return list_.empty() ? "no patches yet" : "push = load";
+  }
+  std::vector<UiHost::PatchEntry> list_;
+  std::string active_, msg_;
+};
+
+// v3.20: what the 8 buttons under the CV jacks do
+class ButtonsPage : public MenuPage {
+ public:
+  explicit ButtonsPage(Ui &ui) : MenuPage("Buttons") {
+    for (int b = 0; b < NUM_OUT; b++) {
+      ButtonCfg *c = &ui.settings().button[b];
+      add(std::make_unique<Choice>("Button " + std::to_string(b + 1), names(BTN_FUNC_NAMES),
+                                   [c] { return (int)c->func; }, [c](int v) { c->func = (BtnFunc)v; }));
+    }
+  }
+};
+
 class WifiPage : public MenuPage {
  public:
   WifiPage(Ui &ui, Page *saved, Page *scan, Page *qr) : MenuPage("WiFi") {
@@ -1804,10 +1853,15 @@ void Ui::build() {
   Page *info = make(std::make_unique<InfoPage>());
 
   auto main = std::make_unique<MenuPage>("Menu");
+  main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>()), [this] {
+    std::string a = host_.patchActive();
+    return a.empty() ? std::string(">") : a.substr(0, 16);
+  }));
   main->add(std::make_unique<Link>("MIDI", midi, [this] {
     return std::to_string(s_.midi.voices) + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
+  main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ButtonsPage>(*this))));
   main->add(std::make_unique<Link>("Sequencer", seq_));
   main->add(std::make_unique<Link>("Oscillators", osc_));
   {

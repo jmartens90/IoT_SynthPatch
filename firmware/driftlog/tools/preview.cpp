@@ -53,6 +53,12 @@ class FakeHost : public UiHost {
     return true;
   }
   std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
+  std::vector<PatchEntry> patchList() override {
+    return {{"My bass", "Saved", false, -1}, {"Live set", "Saved", false, -1}, {"Drum Machine", "Drums", true, 14},
+            {"Euclid Polyrhythm", "Rhythmic", true, 15}, {"Osc Test Tone", "Utilities", true, 12}};
+  }
+  void patchLoad(const PatchEntry &) override {}
+  std::string patchActive() override { return "Drum Machine *"; }
   void wifiForget(const std::string &) override {}
   void wifiAdd(const std::string &, const std::string &) override {}
   void wifiScan() override {}
@@ -187,6 +193,17 @@ int main(int argc, char **argv) {
   ui.menu();  // top button
   ui.draw(c, l);
   save(c, dir + "09_menu.ppm");
+  ui.press();  // Patches (v3.20)
+  ui.turn(1);
+  ui.draw(c, l);
+  save(c, dir + "09b_patches.ppm");
+  ui.back();
+  ui.turn(3);  // Buttons
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "09c_buttons.ppm");
+  ui.back();
+  ui.turn(-2);
   ui.press();  // MIDI
   ui.draw(c, l);
   save(c, dir + "10_midi.ppm");

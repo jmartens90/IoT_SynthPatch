@@ -141,6 +141,10 @@ void forEachField(patch::Settings &s, F f) {
     f(k("param"), Field{Field::U8, &m.param, 0, (float)ModParam::COUNT - 1, MOD_PARAM_NAMES});
     f(k("amount"), Field{Field::F32, &m.amount, -10000.0f, 10000.0f});
   }
+  for (int i = 0; i < NUM_OUT; i++) {  // v3.20 panel buttons: "btn1.func" ... "btn8.func"
+    snprintf(key, sizeof(key), "btn%d.func", i + 1);
+    f(key, Field{Field::U8, &s.button[i].func, 0, (float)BtnFunc::COUNT - 1, BTN_FUNC_NAMES});
+  }
 }
 
 // One value as text: "3", "1.25", "36,48,0,..."
@@ -235,7 +239,7 @@ inline std::string choicesJson() {
   forEachField(s, [&](const char *name, const Field &fd) {
     if (!fd.names) return;
     std::string key = name;
-    for (const char *grp : {"out", "mod"}) {  // "out1.mode" -> "out.mode", "mod1.src" -> "mod.src"
+    for (const char *grp : {"out", "mod", "btn"}) {  // "out1.mode" -> "out.mode", "mod1.src" -> "mod.src"
       std::string g = grp;
       if (key.rfind(g, 0) == 0 && key.size() > g.size() && isdigit((unsigned char)key[g.size()])) {
         if (key.rfind(g + "1.", 0) != 0) return;  // only the first one's list
