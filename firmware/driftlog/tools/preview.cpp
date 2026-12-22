@@ -63,6 +63,9 @@ class FakeHost : public UiHost {
   }
   void patchToggleInList(const PatchEntry &) override {}
   bool bipolar() override { return true; }
+  int voctOctave(int o) override { return oct[o]; }
+  void setVoctOctave(int o, int v) override { oct[o] = v; }
+  int oct[2] = {0, 0};
   void patchLoad(const PatchEntry &) override {}
   std::string patchActive() override { return "Drum Machine *"; }
   void wifiForget(const std::string &) override {}

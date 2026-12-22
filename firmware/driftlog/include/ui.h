@@ -132,6 +132,8 @@ class UiHost {
   virtual std::vector<PatchEntry> patchList() = 0;
   virtual void patchToggleInList(const PatchEntry &e) = 0;  // into / out of the patch list
   virtual bool bipolar() = 0;  // the SW3 setting: true = -5..+5 V
+  virtual int voctOctave(int o) = 0;  // octaves added to the notes on V/oct A (0) or B (1)
+  virtual void setVoctOctave(int o, int oct) = 0;
   virtual void patchLoad(const PatchEntry &e) = 0;
   virtual std::string patchActive() = 0;  // name of the patch playing now ("" = none)
 };

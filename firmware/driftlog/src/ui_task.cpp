@@ -193,6 +193,8 @@ class FirmwareHost : public UiHost {
   }
   void patchToggleInList(const PatchEntry &e) override { webpatch::toggleInList(e.preset, e.name); }
   bool bipolar() override { return voct::bipolar(); }
+  int voctOctave(int o) override { return tuner::tuners[o].octave(); }
+  void setVoctOctave(int o, int oct) override { tuner::tuners[o].setOctave(oct); }
   void patchLoad(const PatchEntry &e) override { webpatch::requestLoad(e.preset, e.index, e.name); }
   std::string patchActive() override { return webpatch::activeName(); }
 

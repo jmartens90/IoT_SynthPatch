@@ -155,7 +155,8 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  <div class="ed" id="ed"></div>
  <div class="row" style="margin-top:16px;gap:14px"><span class="lbl" style="margin:0">V/OCT OUT (16 BIT) AND AUDIO IN</span>
   <span class="row" style="margin:0">SW3 on the panel is at <span class="seg"><span id="sw30" onclick="setSw3(0)">0..10 V</span><span id="sw31" onclick="setSw3(1)">&minus;5..+5 V</span></span></span>
-  <span class="hint">The module can't sense this switch: set it here to match.</span></div>
+  <span class="hint">The module can't sense this switch: set it here to match.</span>
+  <span class="row" style="margin:0" title="Moves the notes of the sequencers and MIDI by whole octaves, for an oscillator that plays too low or too high. Not part of a patch.">V/oct octave: A <select id="oct0" onchange="setOct(0,this.value)"></select> B <select id="oct1" onchange="setOct(1,this.value)"></select></span></div>
  <div class="r4" id="rIo"></div>
  <div id="rSmp"></div>
  <div class="row" style="margin-top:16px"><button id="advBtn" onclick="setAdv(!ADV)"></button><span class="hint">two sequencers, clock and MIDI</span></div>
@@ -509,6 +510,10 @@ function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...tr
 function setAdv(on){ADV=on;localStorage.adv=on?'1':'0';drawRack();}
 // SW3 = the panel switch for the range of both V/oct outputs. No wire tells the ESP where it is.
 async function setSw3(b){if(await post('/api/set?bipolar='+b)){S.bipolar=!!b;drawSw3();toast('V/oct range set to '+(b?'-5..+5 V':'0..10 V'));}}
+async function setOct(o,v){if(await post('/api/set?ch='+o+'&octave='+v))toast('V/oct '+'AB'[o]+' plays '+(+v?Math.abs(v)+' octave'+(Math.abs(v)>1?'s':'')+(v>0?' higher':' lower'):'as written'));}
+function drawOct(l){for(const o of [0,1]){const e=$('oct'+o);if(!e||document.activeElement==e)continue;
+ if(!e.options.length)for(let i=4;i>=-4;i--)e.add(new Option((i>0?'+':'')+i,i));
+ if(l)e.value=l[o];}}
 function drawSw3(){if(S.bipolar===undefined)return;$('sw30').classList.toggle('on',!S.bipolar);$('sw31').classList.toggle('on',!!S.bipolar);}
 const N8=[0,1,2,3,4,5,6,7];
 function drawRack(){knN=0;$('rBtn').innerHTML=N8.map(btnCell).join('');$('rGate').innerHTML=N8.map(gateCell).join('');$('rCv').innerHTML=N8.map(cvCard).join('');
@@ -948,7 +953,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
   for(const m of [$('mt'+i),$('cmt'+i)])if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
   const j=$('jl'+i);if(j)j.style.fill=f>0.05?(v<0?cssv('--bad'):MHEX[val(i,'mode')]):cssv('--raise2');
   if($('rack').style.display!='none'){drawScope(i);drawScope(i,'c');}}
- drawSw3();if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
+ drawSw3();drawOct(S.voct_octave);if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
  for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
   const pd=$('pd'+g);if(pd)pd.classList.toggle('on',!!((S.smp||0)>>g&1));
   const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}

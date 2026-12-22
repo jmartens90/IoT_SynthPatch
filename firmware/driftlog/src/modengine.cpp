@@ -1031,6 +1031,7 @@ static void task(void *) {
       }
       // + the learned drift correction, + the quantizer's correction when it is on
       volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
+      volts += tuner::tuners[o].octave();       // v3.28.4 whole octaves, 1 V each
       volts += tuner::tuners[o].offsetVolts();  // the recenter offset (encoder push on its home page)
       if (volts != lastVoct[o]) {
         voct::setVolts(o, volts);

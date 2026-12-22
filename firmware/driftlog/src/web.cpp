@@ -348,6 +348,7 @@ static void handleStatus() {
   j.reserve(1100);
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
+  j += ",\"voct_octave\":[" + String(tuner::tuners[0].octave()) + "," + String(tuner::tuners[1].octave()) + "]";
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
   j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
        ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
@@ -616,6 +617,7 @@ static void handleSet() {
     }
     if (has("target")) t.setTarget(f("target"));
     if (has("base")) t.setBase(f("base"));
+    if (has("octave")) t.setOctave(server.arg("octave").toInt());
     if (has("gain")) t.setGain(f("gain"));
     if (has("maxcorr")) t.setMaxCorr(f("maxcorr"));
     if (has("resetcorr")) t.resetCorrection();

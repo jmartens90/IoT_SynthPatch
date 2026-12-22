@@ -89,6 +89,10 @@ class Tuner {
   bool recenter(const freq::Reading &r);
   void resetOffset();
   float offsetVolts();
+  // v3.28.4: whole octaves (1 V each) added to what MIDI or a sequencer plays on this jack. It belongs
+  // to the oscillator that is plugged in, not to the patch, so it stays when another patch is loaded.
+  int octave() const { return octave_; }
+  void setOctave(int o);
   void reapply();            // after SW3 changed: clamp base and rewrite the DAC
   bool consumeChanged();     // true once after any setting changed (for the log flags)
 
@@ -114,6 +118,7 @@ class Tuner {
   bool external_ = false;
   bool paused_ = false;
   float override_ = NAN;
+  volatile int8_t octave_ = 0;
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
   float prevCents_ = NAN;      // last reading, in cents from A4 (for the "moving" check)
   void notSettled();           // start the 5 s settle wait over

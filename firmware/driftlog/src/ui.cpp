@@ -2143,6 +2143,12 @@ void Ui::build() {
   main->add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
                                      [this] { return host_.bipolar() ? 1 : 0; },
                                      [this](int v) { host_.setBipolar(v == 1); }));
+  // An oscillator that plays too low or too high: whole octaves, for this jack only
+  for (int o = 0; o < 2; o++)
+    main->add(std::make_unique<Number>(o ? "V/oct B octave" : "V/oct A octave",
+                                       [this, o] { return (float)host_.voctOctave(o); },
+                                       [this, o](float v) { host_.setVoctOctave(o, (int)std::lround(v)); }, -4, 4, 1,
+                                       Number::Scale::Linear, "", 0));
   main->add(std::make_unique<Link>("VCO calibration", make(std::make_unique<CalPage>(*this))));
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));

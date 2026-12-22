@@ -88,6 +88,7 @@ void Tuner::begin() {
   s_.qSpeed = p.getFloat("qspeed", 0.5f);
   s_.qAmount = p.getFloat("qamount", 1.0f);
   s_.offsetV = p.getFloat("offset", 0.0f);
+  octave_ = (int8_t)constrain((int)p.getChar("octave", 0), -4, 4);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
   s_.gain = p.getFloat("gain", DEFAULT_GAIN);
@@ -312,6 +313,16 @@ void Tuner::resetOffset() {
   Guard lk;
   s_.offsetV = 0;
   settingChanged();
+}
+
+void Tuner::setOctave(int o) {
+  Guard lk;
+  octave_ = (int8_t)constrain(o, -4, 4);
+  Preferences p;
+  if (p.begin(ns(ch_), false)) {
+    p.putChar("octave", octave_);
+    p.end();
+  }
 }
 
 float Tuner::offsetVolts() {
