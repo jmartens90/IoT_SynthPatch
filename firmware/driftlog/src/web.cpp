@@ -296,7 +296,10 @@ setTheme(localStorage.theme||'light');drawRanges();
 // One request at a time: the ESP's web server handles one client at once, so the page
 // loads its parts one after the other and then keeps polling slowly.
 (async()=>{await status();await liveTick();await histLoad();await days();
- setInterval(status,2000);setInterval(()=>{if(!document.hidden)liveTick();},10000);setInterval(()=>{if(!document.hidden)histLoad();},60000);})();
+ // v3.19.1: slower on purpose. Every answer makes the WiFi radio send, and those bursts can be
+ // heard on the V/oct oscillator. The module keeps all readings in its own buffer anyway, so
+ // nothing is lost: the page just fetches them less often.
+ setInterval(()=>{if(!document.hidden)status();},10000);setInterval(()=>{if(!document.hidden)liveTick();},60000);setInterval(()=>{if(!document.hidden)histLoad();},300000);})();
 addEventListener('resize',()=>{if(hist)drawHist();if(live)drawLive();});
 </script></body></html>
 )HTML";

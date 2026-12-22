@@ -39,7 +39,8 @@ h2{font:italic 400 17px var(--serif);margin:22px 0 10px;color:var(--txt)}
 nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:3px}
 nav a.on{color:var(--txt);box-shadow:inset 0 -2px 0 var(--hi)}nav a:hover:not(.on){color:var(--txt)}
 #pname{margin-left:auto;display:flex;gap:8px;align-items:center}
-#themeBtn{align-self:center;border-radius:3px;padding:5px 12px}
+#themeBtn,#liveBtn{align-self:center;border-radius:3px;padding:5px 12px}
+#liveBtn.on{border-color:var(--hi);color:var(--hi)}
 main{padding:6px 18px 40px}section{scroll-margin-top:60px}
 button,select,input{background:var(--raise);color:var(--txt);border:1px solid var(--line);border-radius:3px;padding:6px 10px;font:inherit}
 button{cursor:pointer}button:hover{background:var(--raise2)}button.pri{background:var(--txt);border-color:var(--txt);color:var(--bg);font-weight:700}button.pri:hover{filter:brightness(1.1)}
@@ -115,7 +116,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#seq" id="tseq">Sequencer</a><a href="#song" id="tsong">Song</a><a href="#patches" id="tpatches">Patches</a><a href="/">Drift log</a></nav>
-<div id="pname"></div><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
+<div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click on the oscillator"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <section id="rack">
  <h2>Eight modules. Each plays the CV jack with its number, unless you patch it elsewhere.</h2>
@@ -529,7 +530,13 @@ function clearSeq(){sendNotes(V['seq.notes'].map(()=>0));}
 // v3.15.5: ask again only after the previous answer came (or 3 s passed), every 700 ms, and not
 // while this tab is hidden. setInterval(300 ms) kept firing even when the module was slow, so
 // requests piled up and could swamp its network stack.
-async function poll(){if(!document.hidden){try{await tick();}catch(e){}}setTimeout(poll,700);}
+// v3.19.1: "Live" is off by default. Each status answer makes the module's WiFi radio send
+// for a moment, and that burst can be heard as a soft plop on the V/oct oscillator. With Live
+// off the page asks only every 10 s (enough for names, values and the patch); with Live on it
+// asks every 700 ms for moving LEDs, meters and the sequencer step.
+let LIVE=localStorage.getItem('live')=='1';
+function setLive(on){LIVE=on;localStorage.setItem('live',on?'1':'0');const b=$('liveBtn');if(b){b.textContent=on?'Live: on':'Live: off';b.classList.toggle('on',on);}}
+async function poll(){if(!document.hidden){try{await tick();}catch(e){}}setTimeout(poll,LIVE?700:10000);}
 async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abort(),3000);S=await (await fetch('/api/status',{signal:ac.signal})).json();clearTimeout(t);}catch(e){return}
  const cv=S.cv||[],tr=S.trig||0,gt=S.gates||0;
  for(let i=0;i<8;i++){const v=cv[i]||0,f=Math.min(1,Math.abs(v)/(BIP[i]?5:10));
@@ -664,7 +671,7 @@ function render(){const t=(location.hash||'#rack').slice(1);if(t=='cables')drawP
 async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();presets();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab'))closePop();});
-(async()=>{setTheme(document.documentElement.dataset.theme);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();poll();})();
+(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();poll();})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage
