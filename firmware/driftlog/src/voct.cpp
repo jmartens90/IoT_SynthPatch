@@ -114,7 +114,8 @@ void begin() {
 // 3.17 and 3.17.1 woke a task 20,000 times a second on core 1. Core 1 is already busy with the
 // 1 kHz engine, so the web server and the rest starved and the module looked frozen.
 // Now the whole sample is made inside the timer interrupt, which costs only a few microseconds:
-//   - the interrupt runs on core 0 (set up there with esp_ipc), away from the engine
+//   - the interrupt runs on core 1 since 3.17.8 (set up there with esp_ipc); on core 0 the screen
+//     task delayed it
 //   - integer maths only: the ESP32 must not use the floating point unit inside an interrupt
 //     (it would silently corrupt the float registers of the task it interrupted)
 //   - the SPI registers are written directly (no Arduino functions, no mutex: an interrupt may
@@ -140,7 +141,7 @@ hw_timer_t *oscTimer = nullptr;
 volatile spi_dev_t *spiDev = nullptr;  // the bus's registers
 uint32_t div10 = 0;                    // SPI clock register value for 10 MHz
 volatile uint32_t oscSkips = 0;
-volatile uint32_t oscLoadPct = 0;  // share of core 0 the interrupt used in the last second
+volatile uint32_t oscLoadPct = 0;  // share of core 1 the interrupt used in the last second
 volatile uint32_t isrCycles = 0, isrCount = 0;
 volatile uint32_t loadStart = 0;
 volatile uint32_t step = 1;  // 1 = every timer tick (20 kHz), 2 = every other (10 kHz)
@@ -274,8 +275,9 @@ static void IRAM_ATTR onOscTimer() {
   }
 }
 
-// runs on core 0 (through esp_ipc), so the timer interrupt is placed on core 0
-static void startTimerOnCore0(void *) {
+// v3.17.8: runs on core 1 (through esp_ipc), so the timer interrupt is placed on core 1. On
+// core 0 the screen task kept delaying it: rhythmic plops that stopped with the screen off.
+static void startTimerOnCore1(void *) {
   oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
   // v3.17.5: IRAM flag = the interrupt keeps running while the flash is being written (log,
   // settings); without it every flash write left a gap in the audio (a crackle). Level 3 = the
@@ -302,7 +304,7 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
     spiDev = *(volatile spi_dev_t **)bus.bus();  // first member of Arduino's spi_t
     div10 = spiFrequencyToClockDiv(10000000);
     loadStart = xthal_get_ccount();
-    esp_ipc_call_blocking(0, startTimerOnCore0, nullptr);
+    esp_ipc_call_blocking(1, startTimerOnCore1, nullptr);
     if (!oscTimer) return;
   }
   if (hz < 0) hz = 0;
