@@ -231,7 +231,8 @@ class HomePage : public Page {
     }
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
-    ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage() : ui.midiPage());
+    ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage()
+            : f == VoctFunc::Osc   ? ui.oscPage() : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
@@ -437,6 +438,15 @@ class HomePage : public Page {
       c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
       return;
     }
+    if (s.voct[o] == VoctFunc::Osc) {  // v3.17: an audio oscillator
+      const OscCfg &oc = s.osc[o];
+      c.text(Canvas::W - 10, 40, "OSCILLATOR", col::LFO, Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 100, l.voctV[o] > 0 ? fmt("%.1f Hz", l.voctV[o]) : std::string("silent"), col::TEXT,
+             Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, std::string(OSC_SHAPE_NAMES[oc.shape & 3]) + "  " + OSC_PITCH_NAMES[oc.pitch % 5],
+             col::DIM, Font::Small, Align::Center);
+      return;
+    }
     if (s.voct[o] != VoctFunc::Drift) {
       int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
       c.text(Canvas::W - 10, 40, v ? "MIDI voice 2" : "MIDI voice 1", col::MIDI, Font::Small, Align::Right);
@@ -600,6 +610,40 @@ class MidiPage : public MenuPage {
 
  private:
   const uint8_t *zero_;
+};
+
+// ---------------------------------------------------------------- V/oct oscillators (v3.17)
+// Settings of both oscillators on one page; each part only shows while that jack is set to
+// "Oscillator" (or always for the first item, which switches it on).
+class OscPage : public MenuPage {
+ public:
+  explicit OscPage(Ui &ui) : MenuPage("Oscillators") {
+    Settings &s = ui.settings();
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &s.voct[o];
+      OscCfg *c = &s.osc[o];
+      std::string n = o ? "B " : "A ";
+      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+      auto on = [f] { return *f == VoctFunc::Osc; };
+      add(std::make_unique<Choice>(n + "Shape", names(OSC_SHAPE_NAMES), [c] { return (int)c->shape; },
+                                   [c](int v) { c->shape = (uint8_t)v; }))->showIf(on);
+      add(std::make_unique<Choice>(n + "Pitch from", names(OSC_PITCH_NAMES), [c] { return (int)c->pitch; },
+                                   [c](int v) { c->pitch = (uint8_t)v; }))->showIf(on);
+      add(std::make_unique<Number>(n + "Frequency", [c] { return c->hz; }, [c](float v) { c->hz = v; }, 10.0f,
+                                   8000.0f, 0.03f, Number::Scale::Log, "Hz", 1))
+          ->showIf([f, c] { return *f == VoctFunc::Osc && c->pitch == 0; });
+      add(std::make_unique<Number>(n + "Octave", [c] { return (float)c->octave; },
+                                   [c](float v) { c->octave = (int8_t)v; }, -3, 3, 1, Number::Scale::Linear, "", 0))
+          ->showIf(on);
+      add(std::make_unique<Number>(n + "Fine", [c] { return c->fine; }, [c](float v) { c->fine = v; }, -100.0f,
+                                   100.0f, 1.0f, Number::Scale::Linear, "ct", 0))->showIf(on);
+      add(std::make_unique<Number>(n + "Level", [c] { return c->level; }, [c](float v) { c->level = v; }, 0.0f, 5.0f,
+                                   0.1f, Number::Scale::Linear, "V pk", 1))->showIf(on);
+      add(std::make_unique<Choice>(n + "VCA", names(OSC_AMP_NAMES), [c] { return (int)c->amp; },
+                                   [c](int v) { c->amp = (uint8_t)v; }))->showIf(on);
+    }
+  }
 };
 
 // ---------------------------------------------------------------- clock
@@ -1649,6 +1693,7 @@ void Ui::build() {
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));
   seq_ = make(std::make_unique<SeqPage>(*this));
+  osc_ = make(std::make_unique<OscPage>(*this));
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
@@ -1666,6 +1711,7 @@ void Ui::build() {
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Sequencer", seq_));
+  main->add(std::make_unique<Link>("Oscillators", osc_));
   {
     Page *scalePg = make(std::make_unique<ScalePage>(*this));
     main->add(std::make_unique<Link>("Key / scale", scalePg, [this] {

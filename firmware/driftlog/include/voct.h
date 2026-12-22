@@ -24,6 +24,16 @@ constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, tr
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);
 float cvMax(int i);
+// v3.17: a V/oct channel as an audio oscillator. A timer starts a fast task 20,000 times a
+// second that writes the next sample to the DAC8562 (only while at least one oscillator is on).
+// hz = frequency, amp = peak volts around the middle of the jack's range (0 V on -5..+5,
+// 5 V on 0..10), shape = 0 sine, 1 triangle, 2 saw, 3 square. on = false gives the jack back
+// to setVolts().
+void oscSet(int ch, bool on, float hz, float amp, uint8_t shape);
+bool oscOn(int ch);
+float oscHz(int ch);    // frequency now, 0 = off or silent
+uint32_t oscSkipped();  // samples left out because the bus was busy (CV outs writing), since boot
+constexpr uint32_t OSC_RATE = 20000;  // samples per second
 // Mute LEDs DS4..DS11 (bit 0 = above CV1 ... bit 7 = above CV8)
 void setLeds(uint8_t mask);
 

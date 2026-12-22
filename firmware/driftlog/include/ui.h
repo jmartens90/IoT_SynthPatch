@@ -277,6 +277,7 @@ class Ui {
   Page *tunerPage() const { return tuner_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
+  Page *oscPage() const { return osc_; }
   Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
@@ -289,7 +290,8 @@ class Ui {
   patch::Settings &s_;
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
-  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr;
+  Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
+       *osc_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

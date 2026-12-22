@@ -92,8 +92,31 @@ struct OutCfg {
 };
 
 // What a V/oct output (J23 = A, J22 = B) does.
-enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, COUNT };
-constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer"};
+// v3.17 "Oscillator": the jack becomes an audio oscillator (see OscCfg), for a second voice
+// straight into a filter / VCA, or as a sub oscillator next to a VCO.
+enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Osc, COUNT };
+constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Oscillator"};
+
+// The V/oct jack as an audio oscillator (v3.17). A fast task (voct.cpp) writes the DAC
+// 20,000 times a second; the engine tells it the frequency and the level every 1 ms.
+//   pitch: Fixed = the `hz` setting; else the note of a MIDI voice or a sequencer voice
+//   (+ octave + fine, and pitch bend for MIDI)
+//   amp:   0 = always at `level`; 1..8 = CV module 1..8 works as its VCA (5 V = full level),
+//          so an envelope on that module shapes every note
+//   level: peak volts (5 = 10 Vpp, the usual Eurorack audio level)
+constexpr const char *OSC_SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};
+constexpr const char *OSC_PITCH_NAMES[] = {"Fixed Hz", "MIDI voice 1", "MIDI voice 2", "Seq voice 1", "Seq voice 2"};
+constexpr const char *OSC_AMP_NAMES[] = {"Always on", "Module 1", "Module 2", "Module 3", "Module 4",
+                                         "Module 5", "Module 6", "Module 7", "Module 8"};
+struct OscCfg {
+  uint8_t shape = 0;
+  uint8_t pitch = 1;  // OSC_PITCH_NAMES
+  uint8_t amp = 0;    // OSC_AMP_NAMES
+  int8_t octave = 0;  // -3..+3
+  float hz = 220.0f;
+  float fine = 0.0f;  // cents, -100..+100
+  float level = 4.0f; // volts peak
+};
 
 // The master clock
 enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
@@ -236,7 +259,8 @@ struct Settings {
   ModRoute mods[NUM_MODS];  // v3.10, internal cables
   ScaleCfg scale;           // v3.13, quantizing in key
   PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
-  GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run. New settings go below, at the END.
+  GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
+  OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -262,6 +286,8 @@ struct Settings {
     for (auto &m : mods) m = ModRoute{};  // no internal cables
     scale = ScaleCfg{};                    // chromatic
     gatein = GateInCfg{};                  // gates only trigger modules
+    osc[0] = osc[1] = OscCfg{};
+    osc[1].pitch = 2;                      // B follows MIDI voice 2
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;

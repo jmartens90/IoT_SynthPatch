@@ -315,6 +315,8 @@ static void task(void *) {
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
   uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
+  float oscHz[2] = {-1, -1}, oscAmp[2] = {-1, -1};  // v3.17: what the oscillators were told last
+  uint8_t oscShape[2] = {0, 0};
   uint8_t prevGates = 0;          // v3.16: for the clock / reset edges of the gate inputs
   float audioLvl[2] = {0, 0};     // v3.16: audio in L / R level, 0..1 (10 Vpp = 1)
   bool audioGate[2] = {false, false};
@@ -457,6 +459,15 @@ static void task(void *) {
     // "V/oct A / B": follow whatever plays that jack
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
+      if (f == patch::VoctFunc::Osc) {  // the oscillator: the gate of what plays its pitch
+        static const uint8_t OSC_TRIG[] = {(uint8_t)o, patch::TRIG_MIDI1, patch::TRIG_MIDI2, patch::TRIG_SEQ,
+                                           patch::TRIG_SEQ2};
+        uint8_t from = OSC_TRIG[cfg.osc[o].pitch < 5 ? cfg.osc[o].pitch : 0];
+        srcTrig[patch::TRIG_VOCTA + o] = srcTrig[from];
+        srcRetrig[patch::TRIG_VOCTA + o] = srcRetrig[from];
+        srcVel[patch::TRIG_VOCTA + o] = srcVel[from];
+        continue;
+      }
       int from = f == patch::VoctFunc::Seq      ? (o ? patch::TRIG_SEQ2 : patch::TRIG_SEQ)
                  : f == patch::VoctFunc::Voice1 ? patch::TRIG_MIDI1
                  : f == patch::VoctFunc::Voice2 ? patch::TRIG_MIDI2
@@ -609,6 +620,41 @@ static void task(void *) {
     // 6. V/oct outputs played by a MIDI voice or the sequencer
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
+      if (f == patch::VoctFunc::Osc) {
+        // v3.17 oscillator: work out its frequency and level; voct.cpp makes the samples
+        const patch::OscCfg &oc = cfg.osc[o];
+        float hz = oc.hz;
+        int note = -1;
+        if (oc.pitch == 1 || oc.pitch == 2) {
+          const auto &vc = voices.voice(oc.pitch - 1);
+          note = cfg.scale.snapMidi ? scale::snap(vc.note, cfg.scale.key, cfg.scale.type) : vc.note;
+        } else if (oc.pitch == 3 || oc.pitch == 4) {
+          note = seqIn(seq.note(oc.pitch - 3));
+        }
+        float semis = oc.octave * 12.0f + oc.fine / 100.0f;
+        if (oc.pitch == 1 || oc.pitch == 2) semis += bend * cfg.midi.bendRange;
+        if (note > 0) hz = 440.0f * exp2f((note - 69) / 12.0f);  // MIDI note 69 = A4 = 440 Hz
+        else if (note == 0) hz = 0;                                 // a rest in the sequence: silent
+        hz *= exp2f(semis / 12.0f);
+        float amp = oc.level;
+        if (oc.amp >= 1 && oc.amp <= 8) {  // a module is its VCA: 0 V = silent, 5 V = full
+          float a = modV[oc.amp - 1] / 5.0f;
+          amp *= a < 0 ? 0 : a > 1 ? 1 : a;
+        }
+        if (!voct::oscOn(o) || hz != oscHz[o] || amp != oscAmp[o] || oc.shape != oscShape[o]) {
+          voct::oscSet(o, true, hz, amp, oc.shape);
+          oscHz[o] = hz;
+          oscAmp[o] = amp;
+          oscShape[o] = oc.shape;
+        }
+        l.voctV[o] = hz;  // for the screen: the frequency
+        continue;
+      }
+      if (voct::oscOn(o)) {  // it was an oscillator: give the jack back
+        voct::oscSet(o, false, 0, 0, 0);
+        voct::setVolts(o, voct::volts(o));  // the last voltage the drift loop / MIDI asked for
+        lastVoct[o] = NAN;
+      }
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
       float volts;
       if (f == patch::VoctFunc::Seq) {

@@ -303,10 +303,20 @@ function gatePanel(){return `<div class="mod" style="--c:var(--gate)"><div class
 function mutePanel(){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>MUTE</b><span class="rng">the 8 buttons</span></div>
  <div class="seg" style="margin-top:10px">${[0,1,2,3,4,5,6,7].map(i=>`<span id="mb${i}" onclick="post('/api/mute?i=${i+1}').then(tick)">${i+1}</span>`).join('')}</div>
  <p class="hint small">Lit = muted: the jack stays at 0 V, the module keeps running. Same as the buttons on the module.</p></div>`;}
-function voctPanel(o){const k=o?'voct.b':'voct.a';return `<div class="mod" style="--c:var(--pitch)"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
- <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,f)=>`<span class="${f==+V[k]?'on':''}" onclick="setv('${k}',${f}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq'][f]}</span>`).join('')}</div>
- <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>
- <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The sequencer (A = voice 1, B = voice 2).'][+V[k]]}</p></div>`;}
+function voctPanel(o){const k=o?'voct.b':'voct.a',f=+V[k],p=o?'oscb.':'osca.',c='var(--pitch)';
+ let h=`<div class="mod" style="--c:${c}"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
+ <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,i)=>`<span class="${i==f?'on':''}" onclick="setv('${k}',${i}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq','Osc'][i]}</span>`).join('')}</div>
+ <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>`;
+ if(f==4){const sh=+V[p+'shape'];
+  h+=`<div class="shapes" style="margin:6px 0">${[0,1,2,3].map(s=>`<svg viewBox="0 0 30 20" class="${s==sh?'on':''}" onclick="setv('${p}shape',${s}).then(render)"><path d="${shapePath(s==0?0:s==1?1:s==2?2:3,30,20,4)}" stroke="${cssv('--pitch')}" stroke-width="2" fill="none"/></svg>`).join('')}</div>
+  <div class="trig">pitch <select onchange="setv('${p}pitch',this.value).then(render)">${opts(C[p+'pitch'],0,+V[p+'pitch'])}</select></div>
+  <div class="knobs">${+V[p+'pitch']==0?knob({k:p+'hz',min:10,max:8000,log:1,f:fHz,label:'freq',unit:'Hz',col:c}):''}
+  ${knob({k:p+'octave',min:-3,max:3,step:1,f:v=>(v>0?'+':'')+v,label:'octave',col:c})}
+  ${knob({k:p+'fine',min:-100,max:100,step:1,f:v=>(v>0?'+':'')+v.toFixed(0)+' ct',label:'fine',unit:'ct',col:c})}
+  ${knob({k:p+'level',min:0,max:5,step:0.05,f:v=>v.toFixed(2)+' V pk',label:'level',unit:'V',col:c})}</div>
+  <div class="trig">VCA <select onchange="setv('${p}amp',this.value).then(render)">${opts(C[p+'amp'],0,+V[p+'amp'])}</select></div>`;}
+ h+=`<p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The sequencer (A = voice 1, B = voice 2).','An audio oscillator on this jack (20 kHz samples). Pitch from MIDI, the sequencer or a fixed frequency; a CV module can be its VCA (an envelope: 5 V = full level).'][f]||''}</p></div>`;
+ return h;}
 function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>AUDIO IN ${ch?'R':'L'}</b><i class="led" id="al${ch}"></i><span class="rng">${ch?'J28':'J26'}</span></div>
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
  <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
@@ -507,7 +517,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
  const hz2n=h=>{if(!(h>0))return '';const m=69+12*Math.log2(h/440),n=Math.round(m),c=Math.round((m-n)*100);return note(n)+' '+(c>=0?'+':'')+c+' ct';};
  (S.ch||[]).forEach((c,k)=>{const a=$('af'+k);if(a){a.textContent=c.signal?c.hz.toFixed(2)+' Hz':'no signal';$('an'+k).textContent=c.signal?hz2n(c.hz):'';
    $('al'+k).classList.toggle('on',!!c.signal);$('am'+k).style.width=Math.min(100,(c.vpp||0)/3*100)+'%';}
-  const j=S.swap===false?k:1-k,vv=$('vv'+j);if(vv)vv.textContent=(c.out>=0?'+':'')+(+c.out).toFixed(3)+' V';const vn=$('vn'+j);if(vn)vn.textContent=c.signal?'osc: '+hz2n(c.hz):'';});
+  const j=S.swap===false?k:1-k,vv=$('vv'+j);if(vv)vv.textContent=+V[j?'voct.b':'voct.a']==4?(S.osc&&S.osc[j]?S.osc[j].toFixed(1)+' Hz':'silent'):(c.out>=0?'+':'')+(+c.out).toFixed(3)+' V';const vn=$('vn'+j);if(vn)vn.textContent=c.signal?'osc: '+hz2n(c.hz):'';});
  if(S.midi){const mi=$('midiInfo');if(mi)mi.textContent=S.midi.bytes?`last: ch ${S.midi.last_ch}${S.midi.cc>=0?`, CC ${S.midi.cc} = ${S.midi.cc_val}`:''}, ${Math.round((S.midi.age_ms||0)/1000)} s ago`:'nothing received yet';
   const lm=$('ledMidi');if(lm)lm.classList.toggle('on',S.midi.bytes&&S.midi.age_ms<400);
   if(learnN&&S.midi.cc>=0&&S.midi.cc_val+1000*S.midi.cc!=learnAt){const n=learnN;learnN=0;await setv(`mod${n}.cc`,S.midi.cc);toast(`cable ${n} listens to CC ${S.midi.cc}`);render();}}
@@ -521,7 +531,7 @@ function miniRack(o){let h='<div class="mini">';for(let i=1;i<=8;i++){const m=+(
   const ic=m==M.LFO||m==M.LFOG?`<svg viewBox="0 0 22 16"><path d="${shapePath(sh,22,16,3)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:m==M.ENV?`<svg viewBox="0 0 22 16"><path d="M1 15L5 2L10 8L16 8L21 15" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:
    m?`<svg viewBox="0 0 22 16"><path d="M1 13L6 13L6 3L15 3L15 13L21 13" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:'';
   h+=`<div style="--c:${MHEX[m]}" title="CV ${i}: ${C['out.mode'][m]}">${ic}<span style="color:var(--dim)">${i}</span></div>`;}
- const vn=['Hold','MIDI 1','MIDI 2','Seq'],nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
+ const vn=['Hold','MIDI 1','MIDI 2','Seq','Osc'],nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
  return h+`</div><div class="vo">V/oct A <b>${vn[+(o['voct.a']||0)]}</b> B <b>${vn[+(o['voct.b']||0)]}</b>${nm?` &middot; <b>${nm}</b> cable${nm>1?'s':''}`:''}${o['seq.song']?` &middot; song <b>${o['seq.song']}</b>`:''}</div>`;}
 const CATS=['Bass','Lead','Pad','Rhythmic','Drone','Experimental','Drums','Utilities'];
 let catFilter=localStorage.cf||'All',PL=null,PT=[],PR=[];

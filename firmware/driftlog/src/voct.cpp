@@ -98,10 +98,141 @@ void begin() {
   setVolts(1, 0);
 }
 
+// ---------------------------------------------------------------- V/oct oscillator (v3.17)
+// How it works:
+//   - hardware timer 3 fires every 50 us (20 kHz) and only wakes the task "osc" (an interrupt
+//     must be short: no SPI there)
+//   - the task moves each oscillator's phase on, works out the sample and writes it to the DAC
+//   - the phase is a 32-bit number that wraps around: 0 = start of the cycle, 2^32 = the end.
+//     Adding `inc` every sample gives the frequency: inc = hz / 20000 * 2^32. Integer
+//     wrap-around makes that exact and drift-free.
+//   - saw and square get a "polyBLEP": a tiny correction right at the jump that removes most
+//     of the harsh aliasing a sharp edge makes at a low sample rate.
+//   - the bus is shared with the CV DACs: if they are writing just now, this sample is left out
+//     (the DAC holds the previous one for 50 us) instead of making them wait.
+namespace {
+struct Osc {
+  volatile bool on = false;
+  volatile uint32_t inc = 0;
+  volatile float amp = 0;
+  volatile uint8_t shape = 0;
+  float hz = 0;  // only for showing
+  uint32_t phase = 0;
+};
+Osc osc[2];
+TaskHandle_t oscTask = nullptr;
+hw_timer_t *oscTimer = nullptr;
+volatile uint32_t oscSkips = 0;
+float sineTab[257];  // one cycle + the first point again, so i + 1 always exists
+bool timerRunning = false;
+}  // namespace
+
+static void IRAM_ATTR onOscTimer() {
+  BaseType_t woke = pdFALSE;
+  vTaskNotifyGiveFromISR(oscTask, &woke);
+  if (woke) portYIELD_FROM_ISR();
+}
+
+// polyBLEP: t = phase 0..1, dt = phase step per sample
+static inline float polyBlep(float t, float dt) {
+  if (t < dt) {
+    t /= dt;
+    return t + t - t * t - 1.0f;
+  }
+  if (t > 1.0f - dt) {
+    t = (t - 1.0f) / dt;
+    return t * t + t + t + 1.0f;
+  }
+  return 0.0f;
+}
+
+static float wave(const Osc &o) {
+  const float k = 1.0f / 4294967296.0f;
+  float ph = o.phase * k, dt = o.inc * k;
+  switch (o.shape) {
+    case 1:  // triangle: up, then down
+      return 1.0f - 4.0f * fabsf(ph - 0.5f);
+    case 2:  // saw: falls from +1 to -1, with the jump smoothed
+      return 1.0f - 2.0f * ph + polyBlep(ph, dt);
+    case 3: {  // square: two jumps per cycle
+      float ph2 = ph + 0.5f;
+      if (ph2 >= 1.0f) ph2 -= 1.0f;
+      return (ph < 0.5f ? 1.0f : -1.0f) + polyBlep(ph, dt) - polyBlep(ph2, dt);
+    }
+    default: {  // sine from the table, in between two points by linear interpolation
+      float x = ph * 256.0f;
+      int i = (int)x;
+      float f = x - i;
+      return sineTab[i] + (sineTab[i + 1] - sineTab[i]) * f;
+    }
+  }
+}
+
+static void oscLoop(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // sleep until the timer says "next sample"
+    uint16_t code[2];
+    bool act[2];
+    for (int ch = 0; ch < 2; ch++) {
+      Osc &o = osc[ch];
+      act[ch] = o.on;
+      if (!act[ch]) continue;
+      o.phase += o.inc;  // always, also when the write is skipped: the pitch stays exact
+      float v = (bi ? 0.0f : 5.0f) + o.amp * wave(o);
+      float scale = bi ? v + 5.0f : v;
+      int d = dacCh(ch);
+      long c = lroundf(calA[d] * scale + calB[d]);
+      code[ch] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : c);
+    }
+    if (!act[0] && !act[1]) continue;
+    if (xSemaphoreTake(busMtx, 0) != pdTRUE) {  // the CV DACs are writing: skip this sample
+      oscSkips++;
+      continue;
+    }
+    bus.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE1));
+    for (int ch = 0; ch < 2; ch++) {
+      if (!act[ch]) continue;
+      digitalWrite(PIN_CS_DAC_VOCT, LOW);
+      bus.transfer(0x18 | dacCh(ch));  // write + update DAC A or B
+      bus.transfer16(code[ch]);
+      digitalWrite(PIN_CS_DAC_VOCT, HIGH);
+    }
+    bus.endTransaction();
+    xSemaphoreGive(busMtx);
+  }
+}
+
+void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
+  ch &= 1;
+  if (!oscTask) {  // first use: the sine table, the task (core 1, above the engine) and the timer
+    for (int i = 0; i <= 256; i++) sineTab[i] = sinf(i * 6.2831853f / 256.0f);
+    xTaskCreatePinnedToCore(oscLoop, "osc", 3072, nullptr, 6, &oscTask, 1);
+    oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
+    timerAttachInterrupt(oscTimer, &onOscTimer, true);
+    timerAlarmWrite(oscTimer, 1000000 / OSC_RATE, true);
+  }
+  if (hz < 0) hz = 0;
+  if (hz > OSC_RATE * 0.45f) hz = OSC_RATE * 0.45f;  // below half the sample rate
+  float maxAmp = 5.0f;
+  osc[ch].inc = (uint32_t)(hz / OSC_RATE * 4294967296.0);
+  osc[ch].hz = hz;
+  osc[ch].amp = amp < 0 ? 0 : amp > maxAmp ? maxAmp : amp;
+  osc[ch].shape = shape & 3;
+  osc[ch].on = on;
+  bool any = osc[0].on || osc[1].on;
+  if (any && !timerRunning) timerAlarmEnable(oscTimer);
+  if (!any && timerRunning) timerAlarmDisable(oscTimer);
+  timerRunning = any;
+}
+bool oscOn(int ch) { return osc[ch & 1].on; }
+float oscHz(int ch) { return osc[ch & 1].on ? osc[ch & 1].hz : 0; }
+uint32_t oscSkipped() { return oscSkips; }
+
 void setVolts(int ch, float v) {
   ch &= 1;
   v = constrain(v, minVolts(), maxVolts());
   lastV[ch] = v;
+  if (osc[ch].on) return;  // the oscillator owns this jack now
   float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
   int d = dacCh(ch);
   long code = lroundf(calA[d] * scale + calB[d]);  // the calibration belongs to the jack

@@ -95,6 +95,20 @@ void forEachField(patch::Settings &s, F f) {
   f("gatein.reset", Field{Field::U8, &s.gatein.reset, 0, 8, GATE_SEL_NAMES});
   f("gatein.run", Field{Field::U8, &s.gatein.run, 0, 8, GATE_SEL_NAMES});
   f("audio.threshold", Field{Field::F32, &s.gatein.audioThr, 0.05f, 10.0f});
+  for (int o = 0; o < 2; o++) {  // v3.17 V/oct oscillators: "osca.shape" ... "oscb.level"
+    OscCfg &c = s.osc[o];
+    auto k = [&](const char *name) {
+      snprintf(key, sizeof(key), "osc%c.%s", o ? 'b' : 'a', name);
+      return key;
+    };
+    f(k("shape"), Field{Field::U8, &c.shape, 0, 3, OSC_SHAPE_NAMES});
+    f(k("pitch"), Field{Field::U8, &c.pitch, 0, 4, OSC_PITCH_NAMES});
+    f(k("amp"), Field{Field::U8, &c.amp, 0, 8, OSC_AMP_NAMES});
+    f(k("octave"), Field{Field::I8, &c.octave, -3, 3});
+    f(k("hz"), Field{Field::F32, &c.hz, 10.0f, 8000.0f});
+    f(k("fine"), Field{Field::F32, &c.fine, -100.0f, 100.0f});
+    f(k("level"), Field{Field::F32, &c.level, 0.0f, 5.0f});
+  }
   for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
     ModRoute &m = s.mods[i];
     auto k = [&](const char *name) {
