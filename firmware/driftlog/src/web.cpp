@@ -1,3 +1,4 @@
+#include "psram_alloc.h"
 #include "web.h"
 
 #include <ESPmDNS.h>
@@ -36,14 +37,20 @@ struct Live {
   uint32_t t;
   float hz, err, corr;
 };
-static Live live[2][LIVE];
+struct LiveRing {
+  Live v[2][LIVE], copy[LIVE];  // copy = for handleLive(), so it does not hold the ring while sending
+};
+static LiveRing &ring() {  // 29 KB: in the PSRAM (v3.28.1)
+  static LiveRing &r = inPsram<LiveRing>();
+  return r;
+}
 static int liveHead[2] = {0, 0}, liveCount[2] = {0, 0};
 
 void pushLive(int ch, uint32_t t, float hz, float err, float corr) {
   if (!mtx) return;
   ch &= 1;
   xSemaphoreTake(mtx, portMAX_DELAY);
-  live[ch][liveHead[ch]] = {t, hz, err, corr};
+  ring().v[ch][liveHead[ch]] = {t, hz, err, corr};
   liveHead[ch] = (liveHead[ch] + 1) % LIVE;
   if (liveCount[ch] < LIVE) liveCount[ch]++;
   xSemaphoreGive(mtx);
@@ -395,7 +402,7 @@ static void handleStatus() {
 // with less RAM free since 3.10 that left the WiFi driver without receive buffers: one request
 // to /api/live made the module unreachable until a restart. Now at most ~1.5 KB is in use.
 static void handleLive() {
-  static Live copy[LIVE];  // 600 x 16 bytes, static: not on the stack, never allocated
+  Live *copy = ring().copy;
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
   char buf[1400];
@@ -414,7 +421,7 @@ static void handleLive() {
   for (int ch = 0; ch < 2; ch++) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     int n = liveCount[ch], start = (liveHead[ch] - liveCount[ch] + LIVE) % LIVE;
-    for (int i = 0; i < n; i++) copy[i] = live[ch][(start + i) % LIVE];
+    for (int i = 0; i < n; i++) copy[i] = ring().v[ch][(start + i) % LIVE];
     xSemaphoreGive(mtx);
     put(ch ? ",{\"t\":[" : "{\"t\":[");
     char v[24];

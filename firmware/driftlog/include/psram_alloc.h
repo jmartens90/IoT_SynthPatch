@@ -39,3 +39,12 @@ template <typename A, typename B>
 bool operator==(const PsramAllocator<A> &, const PsramAllocator<B> &) { return true; }
 template <typename A, typename B>
 bool operator!=(const PsramAllocator<A> &, const PsramAllocator<B> &) { return false; }
+
+// v3.28.1: one big object of type T in the PSRAM, made at the first use and never freed. A normal
+// "static T x;" always takes internal RAM, and WiFi stops answering when that runs out. Use it inside
+// a function, so it is made after the PSRAM was started:
+//   static T &x() { static T &t = inPsram<T>(); return t; }
+template <typename T>
+T &inPsram() {
+  return *new (PsramAllocator<T>().allocate(1)) T();
+}

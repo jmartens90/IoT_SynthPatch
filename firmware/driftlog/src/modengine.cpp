@@ -1,3 +1,4 @@
+#include "psram_alloc.h"
 #include "modengine.h"
 
 #include "rhythm.h"
@@ -21,8 +22,10 @@
 namespace modengine {
 
 // The loaded song (sequencer source "Song"), filled by the web/patch code, read by the engine.
-static SongBank songBank;
-SongBank &songs() { return songBank; }
+SongBank &songs() {  // 8 KB: in the PSRAM (v3.28.1)
+  static SongBank &b = inPsram<SongBank>();
+  return b;
+}
 
 
 using patch::OutMode;
@@ -726,7 +729,7 @@ static void task(void *) {
       in.cont = p.cont;
       return in;
     };
-    seq.tick(clk, scfg[0], songBank.current(), play, moveT, seqInputs(cfg.seqPort[0]));
+    seq.tick(clk, scfg[0], songs().current(), play, moveT, seqInputs(cfg.seqPort[0]));
     // v3.22 second sequencer: its own steps, length, speed and direction on the same clock
     const bool two2 = cfg.seq2.on;
     patch::PlayCfg play2;

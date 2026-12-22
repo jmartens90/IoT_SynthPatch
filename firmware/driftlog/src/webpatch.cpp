@@ -23,6 +23,7 @@
 // Patches and songs are stored on the SD card, or on the flash without one (storage.h). On the
 // flash they are in their own folders: the log's
 // clean-up only ever deletes files in /log.
+#include "psram_alloc.h"
 #include "webpatch.h"
 
 #include <Preferences.h>
@@ -89,7 +90,9 @@ static bool nameArg(String &out) {
 }
 
 static void sendPatch() {
-  patch::Settings s = ui_task::settingsForEdit();
+  // In the PSRAM: handleSet() already has a copy on the stack, and two of them nearly fill it
+  static patch::Settings &s = inPsram<patch::Settings>();
+  ui_task::settingsForEdit(s);
   String j = "{\"name\":\"" + active + "\",\"modified\":" + (modified ? "true" : "false") + ",\"values\":";
   j += patchio::toJson(s).c_str();
   srv->send(200, "application/json", j + "}");
@@ -158,7 +161,10 @@ static void handleSave() {
 // A patch text -> the live settings (patch part from defaults first), + its song if it names one.
 // The patch part of the settings back to defaults (screen, WiFi and calibration stay; the buttons and
 // gate functions are up to the caller).
-static void resetPatchPart(patch::Settings &s) { patch::copyPatchPart(s, patch::Settings(), false); }
+static void resetPatchPart(patch::Settings &s) {
+  static const patch::Settings &fresh = inPsram<patch::Settings>();  // 2 KB: not on the stack
+  patch::copyPatchPart(s, fresh, false);
+}
 
 void markModified() { modified = true; }
 
@@ -274,7 +280,7 @@ static void handleUpload() {
   String name;
   if (!nameArg(name)) return;
   String body = srv->arg("plain");
-  patch::Settings test;
+  static patch::Settings &test = inPsram<patch::Settings>();  // 2 KB: not on the stack
   if (patchio::fromText(test, body.c_str()) == 0) {  // not a single known setting: not a patch
     srv->send(400, "text/plain", "that doesn't look like a patch file");
     return;
@@ -304,7 +310,7 @@ static void songUpload() {  // body = song text (the page converts the .mid file
   String name;
   if (!nameArg(name)) return;
   String body = srv->arg("plain");
-  static Song test;  // 4 KB: not on the web task's stack
+  static Song &test = inPsram<Song>();  // 4 KB: not on the web task's stack
   if (!test.fromText(body.c_str())) {
     srv->send(400, "text/plain", "that doesn't look like a song");
     return;

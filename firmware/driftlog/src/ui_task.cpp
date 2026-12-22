@@ -350,8 +350,9 @@ static void task(void *) {
   // copy of its names, plus a std::function per setting): about 100 KB in all. Normally
   // only blocks of 4 KB or more go to PSRAM, so all of this landed in the internal RAM
   // that WiFi needs, and WiFi starved (3.10..3.15). While the menu is built, send
-  // everything from 32 bytes up to PSRAM, then switch back to the normal 4 KB limit.
-  heap_caps_malloc_extmem_enable(32);
+  // everything to PSRAM, then switch back to the normal 4 KB limit. (Until v3.28 pieces under 32
+  // bytes stayed behind. Every new menu page added some, and in v3.28 that filled the RAM again.)
+  heap_caps_malloc_extmem_enable(0);
   static Ui ui(host, cfg);
   heap_caps_malloc_extmem_enable(CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL);
   taskStarted = true;
@@ -382,11 +383,9 @@ static void task(void *) {
     }
     if (webPatchReady) {  // a patch from the web page: copy only the "sound" parts
       portENTER_CRITICAL(&webPatchMux);
-      static patch::Settings w;  // static: 2 KB is too much for this task's stack
-      w = webPatch;
+      patch::copyPatchPart(cfg, webPatch, true);
       webPatchReady = false;
       portEXIT_CRITICAL(&webPatchMux);
-      patch::copyPatchPart(cfg, w, true);
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
     }
     {  // v3.25: a drum recording just ended: it becomes part of the patch
@@ -553,10 +552,14 @@ void start() {
 
 patch::Settings settings() { return cfg; }
 
-patch::Settings settingsForEdit() {
+void settingsForEdit(patch::Settings &out) {
   portENTER_CRITICAL(&webPatchMux);
-  patch::Settings s = webPatchReady ? webPatch : cfg;
+  out = webPatchReady ? webPatch : cfg;
   portEXIT_CRITICAL(&webPatchMux);
+}
+patch::Settings settingsForEdit() {
+  patch::Settings s;
+  settingsForEdit(s);
   return s;
 }
 
