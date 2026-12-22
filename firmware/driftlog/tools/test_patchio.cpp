@@ -64,6 +64,7 @@ int main() {
 }
 
 // Every line of every built-in preset must be a known setting (catches typos in presets.h).
+#include "bach.h"
 #include "presets.h"
 static struct PresetCheck {
   PresetCheck() {
@@ -74,6 +75,11 @@ static struct PresetCheck {
       for (char c : t) lines += c == '\n';
       int ok = patchio::fromText(s, t);
       printf("preset %-15s %d/%d settings\n", p.name, ok, lines);
+      // The song is not a setting (webpatch.cpp loads it), but a preset may only ask for the built-in one
+      if (const size_t at = t.find("seq.song="); at != std::string::npos) {
+        assert(t.substr(at + 9, t.find('\n', at) - at - 9) == bach::NAME);
+        lines--;
+      }
       assert(ok == lines);
     }
   }

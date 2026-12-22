@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdio>
 
+#include "bach.h"
 #include "sequencer.h"
 #include "song.h"
 
@@ -97,5 +98,19 @@ int main() {
     in.reset = false;
     assert(at(1630) == 1);
   });
+  // v3.31 the built-in Bach: held steps belong to a note, both voices start and end where they should
+  for (int k = 0; k < 2; k++) {
+    int notes = 0;
+    for (int i = 0; i < bach::STEPS; i++) {
+      const uint8_t x = bach::V[k][i];
+      notes += Song::isNew(x);
+      assert(x != Song::TIE && !(x && (Song::noteOf(x) < 36 || Song::noteOf(x) > 84)));  // C2..C6 = 0..4 V
+      if (Song::isTie(x)) assert(i && Song::noteOf(bach::V[k][i - 1]) == Song::noteOf(x));
+    }
+    printf("bach voice %d: %d notes\n", k + 1, notes);
+    assert(notes == (k ? 217 : 238));
+  }
+  assert(bach::V[0][0] == 0 && bach::V[0][2] == 60 && bach::V[1][16] == 0 && bach::V[1][18] == 48);
+  assert(Song::noteOf(bach::V[0][bach::STEPS - 1]) == 72 && Song::noteOf(bach::V[1][bach::STEPS - 1]) == 36);
   printf("all song tests passed\n");
 }

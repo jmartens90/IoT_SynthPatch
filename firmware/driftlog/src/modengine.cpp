@@ -304,6 +304,7 @@ static uint8_t mutes = 0;
 static int ledOverride = -1;
 static int selectReq = -1;  // v3.23: a "Select its CV" press the screen has not handled yet, 0-7
 static bool selectByButton = false;
+static bool rewindReq = false;  // v3.31: back to the first step
 static int8_t runReq = -1;  // v3.29: 0 = Stop, 1 = Start was pressed (web page, menu), -1 = nothing
 static uint8_t recReq = 0;  // v3.25: 1 = Record was pressed (web page, menu), 2 = cancel
 static patch::DrumSeqCfg recorded;  // a finished recording, until takeDrums()
@@ -627,6 +628,8 @@ static void task(void *) {
         Lock lk;
         if (runReq >= 0) clk.setRunning(runReq);
         runReq = -1;
+        if (rewindReq) clk.resetPos();
+        rewindReq = false;
       }
       if (gi.run) clk.setRunning(gateOn(gi.run));  // a patched Run input has the last word
       prevGates = ps.gates;
@@ -1183,6 +1186,11 @@ void apply(const patch::Settings &s) {
 void run(bool on) {
   Lock lk;
   runReq = on;
+}
+
+void rewind() {
+  Lock lk;
+  rewindReq = true;
 }
 
 void drumRecord() {

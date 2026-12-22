@@ -82,6 +82,7 @@ int takeSelect(bool &byButton);
 // v3.25 drum recording. The pattern is recorded inside the engine; when it is done, the ui task
 // takes it from here into the settings (true = there was one).
 void run(bool on);       // v3.29: start / stop the clock, so both sequencers, the drums and synced modules
+void rewind();           // v3.31: back to the first step, like the Reset input
 void drumRecord();        // the same as the Record button
 void drumRecordCancel();  // another patch is coming
 bool takeDrums(patch::DrumSeqCfg &out, int &pattern);  // pattern = 0..7, the one that was recorded into

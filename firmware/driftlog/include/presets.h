@@ -44,6 +44,17 @@ constexpr Preset LIST[] = {
      "voct.a=3\nvoct.b=3\nclock.source=1\nclock.bpm=110\nseq.source=1\nseq.gate=90\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=8\nout1.decay_ms=300\nout1.sustain=0.7\nout1.release_ms=250\nout1.peak=5\n"
      "out2.mode=3\nout2.gate=13\nout2.attack_ms=8\nout2.decay_ms=300\nout2.sustain=0.7\nout2.release_ms=250\nout2.peak=5\n"},
+    {"Bach",
+     "The complete two-part Invention no. 1 in C major (BWV 772), without the trills. The right hand plays on "
+     "V/oct A with its envelopes on CV1 and CV2, the left hand on V/oct B with CV5 and CV6. It starts at bar 1 "
+     "when you load it, takes about a minute and then repeats.",
+     "Tune both VCOs to C2 at 0 V. V/oct A -> VCO 1, V/oct B -> VCO 2. VCO 1 -> VCA 1 with CV1, VCO 2 -> VCA 2 "
+     "with CV5, then mix them. Optional: a filter per voice, with CV2 and CV6 on its cutoff.",
+     "voct.a=3\nvoct.b=3\nclock.source=1\nclock.bpm=80\nseq.source=1\nseq.gate=50\nseq.song=Bach Invention 1\n"
+     "out1.mode=3\nout1.gate=12\nout1.attack_ms=3\nout1.decay_ms=350\nout1.sustain=0.55\nout1.release_ms=120\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=12\nout2.attack_ms=2\nout2.decay_ms=180\nout2.sustain=0.2\nout2.release_ms=120\nout2.peak=5\n"
+     "out5.mode=3\nout5.gate=13\nout5.attack_ms=3\nout5.decay_ms=400\nout5.sustain=0.6\nout5.release_ms=140\nout5.peak=5\n"
+     "out6.mode=3\nout6.gate=13\nout6.attack_ms=2\nout6.decay_ms=200\nout6.sustain=0.2\nout6.release_ms=140\nout6.peak=5\n"},
     {"Ping-Pong Arp",
      "A minor-9 arpeggio going up and down (ping-pong) in 1/16 triplets. Play a key on a MIDI keyboard "
      "to transpose it (C4 = as written). CV1 = plucky envelope, CV5 = quarter-note clock for other modules.",
@@ -298,7 +309,7 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 // Saved patches carry theirs in the file: a line "meta.category=Bass".
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {
-    "Bass", "Lead", "Lead", "Drone", "Lead", "Utilities", "Bass", "Experimental", "Rhythmic", "Pad", "Drums",
+    "Bass", "Lead", "Lead", "Lead", "Drone", "Lead", "Utilities", "Bass", "Experimental", "Rhythmic", "Pad", "Drums",
     "Experimental", "Drums", "Drums", "Drums", "Drums", "Drums", "Drums", "Rhythmic", "Experimental", "Drums",
     "Lead", "Pad", "Experimental", "Utilities", "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");

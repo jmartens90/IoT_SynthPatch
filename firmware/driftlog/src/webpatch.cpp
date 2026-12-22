@@ -26,6 +26,8 @@
 #include "psram_alloc.h"
 #include "webpatch.h"
 
+#include "bach.h"
+
 #include <Preferences.h>
 
 #include "modengine.h"
@@ -50,9 +52,18 @@ static String songName;  // the song in RAM (sequencer source "Song"), "" = none
 // Song file -> the spare buffer -> swap: the engine switches at its next tick (song.h).
 static bool loadSong(const String &name) {
   String text;
-  if (!storage::read(songPath(name), text)) return false;
   Song &sp = modengine::songs().spare();
-  if (!sp.fromText(text.c_str())) return false;
+  if (storage::read(songPath(name), text)) {
+    if (!sp.fromText(text.c_str())) return false;
+  } else if (name == bach::NAME) {  // v3.31: this one is built in, no file needed
+    memset(sp.v, 0, sizeof(sp.v));
+    for (int k = 0; k < 2; k++) memcpy(sp.v[k], bach::V[k], bach::STEPS);
+    sp.steps = bach::STEPS;
+    sp.div = bach::DIV;
+    sp.voices = 2;
+  } else {
+    return false;
+  }
   modengine::songs().publish();
   if (songName != name) {
     songName = name;
@@ -193,6 +204,7 @@ static void applyPatchText(const String &text) {
     String sn = text.substring(at + 9, nl < 0 ? text.length() : nl);
     sn.trim();
     if (sn.length() && !loadSong(sn)) Serial.printf("patch: song %s not found\n", sn.c_str());
+    else if (sn.length()) modengine::rewind();  // v3.31: a piece starts at its first bar
   }
 }
 
