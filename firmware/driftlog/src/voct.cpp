@@ -44,6 +44,7 @@ struct Cal {
 static Cal cvCal[8];
 static volatile int16_t lastCode[8];
 static float lastV[2] = {0, 0};
+static voctcode::Code lastWanted[2];  // v3.32: before limiting
 // code = a * V + b on the 0..10 V scale. Nominal: DAC 0..5 V (16 bit), x2 on the analog board.
 // If the bring-up firmware's `cal` was run, its V/oct A/B lines are used instead.
 static float calA[2] = {65536.0f / 10.0f, 65536.0f / 10.0f}, calB[2] = {0, 0};
@@ -397,18 +398,25 @@ bool audioFailed() { return failed; }
 
 void setVolts(int ch, float v) {
   ch &= 1;
+  lastWanted[ch] = codeFor(ch, v);  // look for clipping before anything is limited
   v = constrain(v, minVolts(), maxVolts());
   lastV[ch] = v;
   if (jacks[ch].on) return;  // the samples own this jack now
-  float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
-  int d = dacCh(ch);
-  long code = lroundf(calA[d] * scale + calB[d]);  // the calibration belongs to the jack
-  writeVoct(d, (uint16_t)constrain(code, 0L, 65535L));
+  writeVoct(dacCh(ch), codeFor(ch, v).code());
+}
+voctcode::Code codeFor(int ch, float v) {
+  const int d = dacCh(ch & 1);  // the calibration belongs to the jack
+  return voctcode::toCode(calA[d], calB[d], bi, v);
+}
+voctcode::Code lastCodeOf(int ch) { return lastWanted[ch & 1]; }
+float reachable(int ch, bool top) {
+  const int d = dacCh(ch & 1);
+  return voctcode::toVolts(calA[d], calB[d], bi, top ? 65535 : 0);
 }
 
 float volts(int ch) { return lastV[ch & 1]; }
-float minVolts() { return bi ? -5.0f : 0.0f; }
-float maxVolts() { return bi ? 5.0f : 10.0f; }
+float minVolts() { return voctcode::minVolts(bi); }
+float maxVolts() { return voctcode::maxVolts(bi); }
 
 void setBipolar(bool b) {
   bi = b;

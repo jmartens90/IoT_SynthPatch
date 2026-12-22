@@ -1138,7 +1138,10 @@ class CalPage : public MenuPage {
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    bipolar_ = l.bipolar;
+    if (l.bipolar != bipolar_) {  // SW3 setting changed: other voltages
+      bipolar_ = l.bipolar;
+      restart();
+    }
     if (l.drift[input_].external) {
       c.text(8, y + 10, "MIDI / sequencer plays this V/oct:", col::WARN);
       c.text(8, y + 28, "set it to Drift hold (MIDI page).", col::DIM);
@@ -1149,24 +1152,25 @@ class CalPage : public MenuPage {
   }
 
  private:
-  // ---- step 1: tune to the low note at 0 V, so every octave after it is a sensible voltage
+  // ---- step 1: tune to the low note at 0 V, so every octave after it is a sensible voltage.
+  // With SW3 at 0..10 V, 0 V is the very end of the DAC. Then it is the octave above it, at 1 V.
   int tuneView(Canvas &c, const UiLive &l, int y) {
     if (waitSeq_ == 0) {
-      ui_.host().trimVolts(input_, 0.0f);
+      ui_.host().trimVolts(input_, voctcode::tuneVolts(bipolar_));
       waitSeq_ = 1;
     }
     const UiLive::Input &in = l.in[input_];
-    c.text(8, y + 2, "1. Tune the VCO to " + noteName(ref_) + " with its knob", col::TEXT);
-    c.text(8, y + 20, std::string("   V/oct out 0.00 V, SW3 menu: ") + (l.bipolar ? "-5..+5" : "0..10"), col::DIM);
+    c.text(8, y + 2, "1. Tune the VCO to " + noteName(tuneNote()) + " with its knob", col::TEXT);
+    c.text(8, y + 20, fmt("   V/oct out %.2f V, SW3 menu: ", voctcode::tuneVolts(bipolar_)) + (l.bipolar ? "-5..+5" : "0..10"), col::DIM);
     if (!in.valid) {
       c.text(8, y + 44, "no signal on the input", col::DIM);
     } else {
       double midi = 69 + 12 * std::log2(in.hz / 440.0);
-      double off = (midi - ref_) * 100;  // cents from the low note
+      double off = (midi - tuneNote()) * 100;  // cents from the note to tune to
       int n = (int)std::lround(midi);
       uint16_t cc = std::fabs(off) < 5 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
       c.text(8, y + 40, noteName(n), col::TEXT, Font::Big);
-      c.text(110, y + 48, fmt("%+.1f ct from ", off) + noteName(ref_), cc);
+      c.text(110, y + 48, fmt("%+.1f ct from ", off) + noteName(tuneNote()), cc);
       // Far below anything musical: the jack is probably at -5 V (SW3 and the menu disagree)
       // Near enough (within 50 ct) and steady for 1 s: start by itself. The sweep measures
       // octave WIDTHS, so the exact tuning doesn't matter; it only keeps the voltages sensible.
@@ -1195,7 +1199,7 @@ class CalPage : public MenuPage {
     // One row per octave interval: "C2-C3   -2.1 ct  narrow"
     for (int k = 1; k <= cal_.span(); k++) {
       int ry = y + 2 + (k - 1) * rowH;
-      std::string lbl = noteName(ref_ + 12 * (k - 1)) + "-" + noteName(ref_ + 12 * k);
+      std::string lbl = noteName(lowNote() + 12 * (k - 1)) + "-" + noteName(lowNote() + 12 * k);
       c.text(8, ry, lbl, k == pt_ && running_ ? col::ACCENT : col::DIM);
       if (cal_.sweeps() == 0 || cal_.state(k) != VcoCal::PointState::Ok || cal_.state(k - 1) != VcoCal::PointState::Ok) {
         c.text(120, ry, cal_.sweeps() ? cal_.pointProblem(cal_.state(k) != VcoCal::PointState::Ok ? k : k - 1) : "-",
@@ -1246,7 +1250,7 @@ class CalPage : public MenuPage {
       case V::Nonlinear: return "NONLINEAR: narrow + wide octaves";
       case V::Ok: {
         // Tracking is fine: how far is the low point from its note? (TUNE)
-        double off = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (ref_ - 69) / 12.0)));
+        double off = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0)));
         off -= 1200.0 * std::round(off / 1200.0);
         if (std::fabs(off) > cal_.config().tol) return fmt("TRACKING OK, TUNE %+.0f ct", off);
         return "TRACKING OK";
@@ -1270,21 +1274,25 @@ class CalPage : public MenuPage {
     if (in.seq < waitSeq_) return;  // settling
     cal_.addReading(in.valid, in.hz);
     if (++got_ < AVG[speed_]) return;
-    cal_.endPoint(pt_);
+    {
+      const float v = low() + pt_;
+      cal_.endPoint(pt_, ui_.host().voctCode(input_, v).clip() != 0 ||
+                             voctcode::nearLimit(v, voctcode::minVolts(bipolar_), voctcode::maxVolts(bipolar_)));
+    }
     if (pt_ < cal_.span()) {
       setPoint(pt_ + 1, in.seq, SETTLE[speed_]);
       return;
     }
     cal_.analyse();
     {
-      double lowOff = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (ref_ - 69) / 12.0)));
+      double lowOff = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0)));
       if (cal_.badPoint() >= 0) {
         backToTuning("last sweep failed (octave " + std::to_string(cal_.badPoint()) + " " +
                      cal_.pointProblem(cal_.badPoint()) + "): retune");
         return;
       }
       if (std::fabs(lowOff) > 100) {  // the scale trimmer moved the low note far away
-        backToTuning(fmt("low note %+.0f ct off: retune to ", lowOff) + noteName(ref_));
+        backToTuning(fmt("low note %+.0f ct off: retune to ", lowOff) + noteName(tuneNote()));
         return;
       }
     }
@@ -1302,14 +1310,17 @@ class CalPage : public MenuPage {
     ui_.host().trimVolts(input_, low() + k);
     waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
   }
-  // The lowest point is always 0 V, where you tuned the low note. 0..5 V fits both SW3 ranges.
-  float low() const { return 0.0f; }
+  // The voltage of the lowest point. v3.32: never use the ends of the range, the DAC runs out of
+  // codes there. So 5 octaves go from -1 to +4 V (SW3 at -5..+5), or from 1 to 6 V (0..10).
+  float low() const { return !bipolar_ ? 1.0f : span_ >= 5 ? -1.0f : 0.0f; }
+  int lowNote() const { return ref_ + 12 * (int)low(); }  // ref_ = the note at 0 V
+  int tuneNote() const { return ref_ + 12 * (int)voctcode::tuneVolts(bipolar_); }
 
   // ---- octave switch check
   int switchView(Canvas &c, const UiLive &l, int y) {
     const UiLive::Input &in = l.in[input_];
     if (waitSeq_ == 0) {  // hold the V/oct still in the middle of the range
-      ui_.host().trimVolts(input_, low() + 1);
+      ui_.host().trimVolts(input_, 1.0f);
       waitSeq_ = 1;
     }
     if (in.seq != lastSeq_ && in.valid) {
@@ -1447,17 +1458,25 @@ class SweepPage : public MenuPage {
     const bool blocked = l.drift[input_].external;  // MIDI or a sequencer still has the jack
     if (wanted_ && !blocked) {
       wanted_ = false;
-      sweep_.start(l.bipolar ? -5.0f : 0.0f, l.bipolar ? 5.0f : 10.0f, in.seq);
+      bipolar_ = l.bipolar;
+      const int input = input_;
+      UiHost &host = ui_.host();
+      sweep_.start(voctcode::minVolts(l.bipolar), voctcode::maxVolts(l.bipolar), in.seq,
+                   [&host, input](float v) { return host.voctCode(input, v); });
       out_ = NAN;
+    }
+    if (sweep_.running() && l.bipolar != bipolar_) {
+      sweep_.stop();
+      msg_ = "SW3 setting changed: stopped";
     }
     if (sweep_.running()) {
       if (sweep_.feed(in.valid, in.hz, in.seq)) finish(l);
     }
-    // At rest 0 V: that is where you tune the oscillator
-    const float v = sweep_.running() ? sweep_.volts() : 0.0f;
+    // At rest 0 V (1 V with SW3 at 0..10): that is where you tune the oscillator
+    const float v = sweep_.running() ? sweep_.volts() : voctcode::tuneVolts(l.bipolar);
     if (v != out_) ui_.host().trimVolts(input_, out_ = v);
 
-    if (sweep_.state() == S::Idle && !wanted_) tuneView(c, in, y);
+    if (sweep_.state() == S::Idle && !wanted_) tuneView(c, l, y);
     else graph(c, y + 4, 84);
     text(c, l, in, y + 94);
     c.hline(0, y + 130, Canvas::W, col::LINE);
@@ -1491,10 +1510,12 @@ class SweepPage : public MenuPage {
   // v3.31.1 before the sweep: tune the oscillator while the jack sits at 0 V. Not needed for the
   // measurement itself (that compares every key with 0 V), but then the keys in the logfile are
   // the ones you will play.
-  void tuneView(Canvas &c, const UiLive::Input &in, int y) {
-    c.text(8, y + 4, "Tune 0 V to " + noteName(ref_) + " with the VCO's knob", col::TEXT);
+  void tuneView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Input &in = l.in[input_];
+    const int volts = (int)voctcode::tuneVolts(l.bipolar), note = ref_ + 12 * volts;
+    c.text(8, y + 4, fmt("Tune %.0f V to ", volts) + noteName(note) + " with the VCO's knob", col::TEXT);
     if (!in.valid || in.hz <= 0) return;
-    const double midi = 69 + 12 * std::log2(in.hz / 440.0), off = (midi - ref_) * 100;
+    const double midi = 69 + 12 * std::log2(in.hz / 440.0), off = (midi - note) * 100;
     const uint16_t cc = std::fabs(off) <= 2 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
     c.text(8, y + 32, noteName((int)std::lround(midi)), col::TEXT, Font::Big);
     if (std::fabs(off) < 1200) c.text(110, y + 32, fmt("%+.1f ct", off), cc, Font::Big);
@@ -1518,7 +1539,9 @@ class SweepPage : public MenuPage {
       const auto &r = sweep_.result(m);
       const int x = x0 + (m - VcoSweep::LOW) * step;
       if (m % 12 == 0) c.vline(x, mid - 3, 7, col::DIM);  // the C's
-      if (r.state == K::Ok) {
+      if (r.state == K::Edge || r.state == K::Clipped) {
+        c.fillRect(x, mid - 1, 2, 3, col::DIM);  // measured, but not used
+      } else if (r.state == K::Ok) {
         const int d = (int)std::lround(r.error / full * (h / 2));
         const float e = std::fabs(r.error);
         c.fillRect(x, d > 0 ? mid - d : mid, 2, std::max(1, std::abs(d)), e <= 3 ? col::GOOD : e <= 10 ? col::WARN : col::BAD);
@@ -1535,8 +1558,8 @@ class SweepPage : public MenuPage {
       return;
     }
     switch (sweep_.state()) {
-      case S::Reference: c.text(8, y, "measuring 0 V ...", col::TEXT); break;
-      case S::Again: c.text(8, y, "back at 0 V: did it drift?", col::TEXT); break;
+      case S::Reference: c.text(8, y, "measuring the reference ...", col::TEXT); break;
+      case S::Again: c.text(8, y, "reference again: did it drift?", col::TEXT); break;
       case S::Keys: {
         const int left = (sweep_.high() - sweep_.key()) * 7 / 4 + 4;  // 1.75 s per key
         c.text(8, y, noteName(sweep_.key()) + fmt("  %.2f V", sweep_.volts()), col::TEXT);
@@ -1551,15 +1574,21 @@ class SweepPage : public MenuPage {
         if (std::fabs(sweep_.drift()) > 3)
           c.text(8, y + 17, fmt("drifted %+.1f ct: warm up, sweep again", sweep_.drift()), col::WARN);
         else
-          c.text(8, y + 17, (bad ? fmt("%.0f keys failed. ", bad) : std::string()) + msg_, bad ? col::WARN : col::DIM);
+        {
+          const int edge = sweep_.count(K::Edge) + sweep_.count(K::Clipped);
+          const auto o = sweep_.octaves();
+          c.text(8, y + 17, bad ? fmt("%.0f keys failed. ", bad) + msg_
+                                : fmt("octaves %+.1f ct, ", o.mean) + (edge ? fmt("%.0f at limit, ", edge) : "") + msg_,
+                 bad ? col::WARN : col::DIM);
+        }
         break;
       }
-      case S::Failed: c.text(8, y, "no steady signal at 0 V: check the cables", col::BAD); break;
+      case S::Failed: c.text(8, y, "no steady signal: check the cables", col::BAD); break;
       default:
         if (!in.valid) {
           c.text(8, y, "no signal on input " + std::string(input_ ? "R" : "L"), col::WARN);
         } else {
-          const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f));
+          const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f)) - 12 * (int)voctcode::tuneVolts(l.bipolar);
           const int lo = std::max<int>(VcoSweep::LOW, z - (l.bipolar ? 60 : 0));
           const int hi = std::min<int>(VcoSweep::HIGH, z + (l.bipolar ? 60 : 120));
           c.text(8, y, "0 V = " + noteName(z) + ", sweeps " + noteName(lo) + ".." + noteName(hi), col::TEXT);
@@ -1610,7 +1639,7 @@ class SweepPage : public MenuPage {
   VcoSweep sweep_;
   VoctFunc tookFrom_ = VoctFunc::Drift;
   int input_ = 0, ref_ = 36;
-  bool wanted_ = false;
+  bool wanted_ = false, bipolar_ = true;
   float out_ = NAN;  // the voltage on the jack now
   std::string msg_;
 };

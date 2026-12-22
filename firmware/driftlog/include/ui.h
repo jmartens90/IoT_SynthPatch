@@ -23,6 +23,7 @@
 
 #include "canvas.h"
 #include "patch.h"
+#include "voctcode.h"
 
 // ---------------------------------------------------------------- live values for the screen
 // Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
@@ -107,6 +108,7 @@ class UiHost {
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
+  virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual bool saveSweep(int input, const std::string &csv) = 0;  // v3.30: the logfile of oscillator 0 / 1
   virtual void toggleMute(int out) = 0;

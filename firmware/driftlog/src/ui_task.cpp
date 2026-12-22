@@ -146,6 +146,7 @@ class FirmwareHost : public UiHost {
   }
   void tunerOpen(int input) override { tuner::tuners[input].pause(); }
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
+  voctcode::Code voctCode(int input, float v) override { return voct::codeFor(input, v); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
   void calMute(bool on) override { modengine::setCalMute(on); }
   void tunerLeds(int mask) override {

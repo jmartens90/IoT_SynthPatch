@@ -35,6 +35,7 @@ class FakeHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
   void samplePlay(int) override {}
   void drumRecord() override {}
+  voctcode::Code voctCode(int, float v) override { return voctcode::toCode(6553.6f, 0, true, v); }
   bool saveSweep(int, const std::string &) override { return true; }
   bool running = true;
   bool seqRunning() override { return running; }

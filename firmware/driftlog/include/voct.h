@@ -6,12 +6,16 @@
 #pragma once
 #include <Arduino.h>
 #include "stall.h"
+#include "voctcode.h"
 
 namespace voct {
 
 void begin();                  // init bus, DAC8562 (int. ref, gain 2), all CV outs 0 V, LEDs off
 void setVolts(int ch, float volts);  // volts at the jack, uses the SW3 setting below
 float volts(int ch);                 // last value written
+voctcode::Code codeFor(int ch, float volts);  // v3.32: the DAC code for a voltage, and if it clips
+voctcode::Code lastCodeOf(int ch);            // the same for the last setVolts(), as it was asked
+float reachable(int ch, bool top);   // the lowest / highest voltage the codes 0..65535 can give
 void setBipolar(bool b);       // must match toggle switch SW3 (both outputs): true = -5..+5 V, false = 0..10 V
 bool bipolar();
 void setSwapped(bool s);       // V/oct pairing, saved in NVS

@@ -33,7 +33,7 @@
 class VcoCal {
  public:
   static constexpr int MAXP = 6;  // up to 5 octaves
-  enum class PointState : uint8_t { Empty, Ok, NoSignal, Unstable };
+  enum class PointState : uint8_t { Empty, Ok, NoSignal, Unstable, Limit };
   enum class Verdict : uint8_t { None, Invalid, Unstable, ScaleWide, ScaleNarrow, HfSharp, HfFlat, Nonlinear, Ok };
 
   struct Config {
@@ -59,7 +59,9 @@ class VcoCal {
     nRead_++;
     if (valid && hz > 0 && nValid_ < MAXR) r_[nValid_++] = hz;
   }
-  void endPoint(int k) {
+  // atLimit (v3.32): this voltage is at the end of what the DAC can give. Such a point says
+  // nothing about the oscillator, so it is never used.
+  void endPoint(int k, bool atLimit = false) {
     Point &p = pts_[k];
     if (nValid_ * 2 < nRead_ || nValid_ < 2) {
       p.state = PointState::NoSignal;
@@ -73,8 +75,10 @@ class VcoCal {
     p.hz = med;
     p.spread = dev[nValid_ / 2] * 1.4826;  // MAD scaled to be like a standard deviation
     p.state = p.spread > cfg_.jitterMax ? PointState::Unstable : PointState::Ok;
+    if (atLimit) p.state = PointState::Limit;
   }
   const char *pointProblem(int k) const {
+    if (pts_[k].state == PointState::Limit) return "volt limit";
     return pts_[k].state == PointState::NoSignal ? "no signal" : pts_[k].state == PointState::Unstable ? "unstable" : "";
   }
 

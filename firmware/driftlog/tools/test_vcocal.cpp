@@ -71,6 +71,12 @@ int main() {
   check(sweep(c, 0, 0, 0.2) == V::ScaleWide, "one OK sweep: still shows WIDE");
   check(sweep(c, 0, 0, 0.2) == V::Ok, "second OK sweep: now OK");
 
+  // v3.32: a point at the end of the DAC's range
+  c.reset(3);
+  sweep(c, 0, 0, 0.2);
+  c.endPoint(3, true);
+  check(c.analyse() == V::Invalid && c.badPoint() == 3, "a point at the voltage limit is never used");
+
   // Not tuned to a note: still works
   c.reset(4);
   sweep(c, 4, 0, 0.3, 71.3);

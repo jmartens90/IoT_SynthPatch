@@ -349,6 +349,13 @@ static void handleStatus() {
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"voct_octave\":[" + String(tuner::tuners[0].octave()) + "," + String(tuner::tuners[1].octave()) + "]";
+  // v3.32 per V/oct channel: the code sent, the code that was needed, and the volts it can reach
+  for (int c = 0; c < 2; c++) {
+    const auto d = voct::lastCodeOf(c);
+    j += (c ? ",[" : ",\"voct_dac\":[[") + String(d.code()) + "," + String(d.wanted) + "," +
+         String(voct::reachable(c, false), 4) + "," + String(voct::reachable(c, true), 4) + "]";
+  }
+  j += "]";
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
   j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
        ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
