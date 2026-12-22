@@ -152,6 +152,7 @@ volatile int taskBus = 0, isrBus = 0;  // who is using the SPI bus (see BusLock)
 // it itself when it lets go of the bus, a few microseconds late instead of 50 us missing.
 // Bit 16 = "waiting", bits 0..15 = the DAC code.
 volatile uint32_t pend[2] = {0, 0};
+volatile uint32_t pendTick[2] = {0, 0};  // v3.17.7: which timer tick that sample belongs to
 }  // namespace
 static void IRAM_ATTR spiFrame(uint32_t w);
 static void IRAM_ATTR dacModeForOsc();
@@ -170,6 +171,10 @@ static void taskBusLeave() {
   for (int ch = 0; ch < 2; ch++) {
     uint32_t p = __atomic_exchange_n(&pend[ch], 0u, __ATOMIC_SEQ_CST);
     if (!(p & 0x10000)) continue;
+    // v3.17.7 bug fix: only a sample from this tick or the one before. Before, a sample the
+    // interrupt left just as the task let go stayed waiting until the NEXT time a task used the
+    // bus (the next gate or envelope), and was then written out of turn: a click on every gate.
+    if (tickN - pendTick[ch] > 1) continue;
     if (!modeSet) {
       dacModeForOsc();
       modeSet = true;
@@ -241,7 +246,10 @@ static void IRAM_ATTR onOscTimer() {
     isrBus = 0;
     oscSkips++;
     for (int ch = 0; ch < 2; ch++)
-      if (act[ch]) pend[ch] = 0x10000u | code[ch];  // the task writes it when it is done
+      if (act[ch]) {
+        pendTick[ch] = tickN;
+        pend[ch] = 0x10000u | code[ch];  // the task writes it when it is done
+      }
   } else {
     dacModeForOsc();
     for (int ch = 0; ch < 2; ch++) {
@@ -249,6 +257,7 @@ static void IRAM_ATTR onOscTimer() {
       GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;  // chip select low
       spiFrame(((uint32_t)(0x18 | osc[ch].dac) << 16) | code[ch]);  // write + update DAC A or B
       GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;  // high: the DAC takes the value
+      pend[ch] = 0;  // an older waiting sample is out of date now
     }
     __sync_synchronize();
     isrBus = 0;
