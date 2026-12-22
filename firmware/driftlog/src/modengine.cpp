@@ -271,6 +271,8 @@ class MidiParser {
 // ---------------------------------------------------------------- the 1 kHz task
 // v3.15.7 diagnostics: time per part of the tick (max of the last second), to find what makes
 // a tick take milliseconds. secMark(k) = "part k starts now".
+static uint32_t statSumUs = 0, statTicks = 0, statMissed = 0;
+static volatile uint32_t engAvgUs = 0, engTicksPerSec = 0, engMissedPerSec = 0;
 static uint32_t secT0 = 0, secMax[10] = {}, secShow[10] = {};
 static int secPrev = -1;
 static void secMark(int k) {
@@ -313,14 +315,6 @@ static void task(void *) {
   uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
   for (;;) {
     vTaskDelayUntil(&wake, 1);  // every 1 ms (FreeRTOS tick = 1 kHz on the ESP32)
-    // v3.15.7: if the tick before took too long, vTaskDelayUntil returns at once and this task
-    // (priority 4) would never let the web server / OTA (priority 1, same core) run. So when we
-    // are late, sleep one tick anyway and start counting from now: the engine runs a bit slower
-    // (dt below is the real time, so LFOs and the clock stay right) but WiFi keeps working.
-    if ((int32_t)(xTaskGetTickCount() - wake) > 0) {
-      vTaskDelay(1);
-      wake = xTaskGetTickCount();
-    }
     uint32_t t0 = micros();
     secPrev = -1;
     // Real time since the last tick. Normally 1 ms, but while the flash is being written
@@ -597,9 +591,16 @@ static void task(void *) {
     // 8. publish for the UI
     uint32_t us = micros() - t0;
     if (us > worstUs) worstUs = us;
+    statSumUs += us;  // v3.15.8: average tick time, ticks per second, late ticks per second
+    statTicks++;
+    if (gapUs > 1500) statMissed++;
     if (millis() - worstReset > 1000) {
       worstReset = millis();
       l.tickUs = worstUs;
+      engAvgUs = statTicks ? statSumUs / statTicks : 0;
+      engTicksPerSec = statTicks;
+      engMissedPerSec = statMissed;
+      statSumUs = statTicks = statMissed = 0;
       for (int k = 0; k < 10; k++) {
         secShow[k] = secMax[k];
         secMax[k] = 0;
@@ -676,6 +677,12 @@ void apply(const patch::Settings &s) {
 Live live() {
   Lock lk;
   return liveData;
+}
+
+void engineStats(uint32_t &avgUs, uint32_t &ticksPerSec, uint32_t &missedPerSec) {
+  avgUs = engAvgUs;
+  ticksPerSec = engTicksPerSec;
+  missedPerSec = engMissedPerSec;
 }
 
 void sectionUs(uint32_t out[10]) {

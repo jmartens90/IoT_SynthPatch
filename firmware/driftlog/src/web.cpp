@@ -549,7 +549,27 @@ void begin() {
   server.begin();
 }
 
-void loop() { server.handleClient(); }
+// v3.15.8 diagnostics: how long one handleClient() took at most (one request = one call), and
+// which address that was, plus the last address asked for. Shown on Menu > WiFi.
+static volatile uint32_t maxHandlerMs = 0;
+static char maxUri[24] = "-", lastUri[24] = "-";
+void loop() {
+  uint32_t t = millis();
+  server.handleClient();
+  uint32_t d = millis() - t;
+  if (d >= 2) {  // a request was handled (an idle call takes ~0 ms)
+    strlcpy(lastUri, server.uri().c_str(), sizeof(lastUri));
+    if (d > maxHandlerMs) {
+      maxHandlerMs = d;
+      strlcpy(maxUri, lastUri, sizeof(maxUri));
+    }
+  }
+}
+std::string handlerInfo() {
+  char b[72];
+  snprintf(b, sizeof(b), "web max %ums %s last %s", (unsigned)maxHandlerMs, maxUri, lastUri);
+  return b;
+}
 
 void restartMdns() {
   MDNS.end();

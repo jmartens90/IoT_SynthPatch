@@ -344,9 +344,11 @@ std::string apIp() { return WiFi.softAPIP().toString().c_str(); }
 std::string diag() {
   // + free internal RAM (kB) and the lowest it has been: a steady fall means a memory leak
   char b[64];
-  snprintf(b, sizeof(b), "drops %u r%u beg %u ram %u/%uk", (unsigned)nDrops, (unsigned)lastReason, (unsigned)nBegins,
+  // ram now / lowest / largest single block (k): fragmentation shows as a small last number
+  snprintf(b, sizeof(b), "dr %u r%u ram %u/%u/%uk", (unsigned)nDrops, (unsigned)lastReason,
            (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
-           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
+           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL) / 1024));
   return b;
 }
 

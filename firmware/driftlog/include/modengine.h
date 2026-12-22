@@ -58,6 +58,8 @@ void apply(const patch::Settings &s);  // new settings (thread-safe)
 Live live();
 // v3.15.7 diagnostics: the slowest time (us) of each of the 10 parts of a tick, last second
 void sectionUs(uint32_t out[10]);
+// v3.15.8: average tick (us), ticks done and ticks more than 0.5 ms late, all in the last second
+void engineStats(uint32_t &avgUs, uint32_t &ticksPerSec, uint32_t &missedPerSec);
 SongBank &songs();  // the song the sequencer plays in "Song" mode (double-buffered)
 void toggleMute(int out);
 void setMutes(uint8_t mask);  // at boot: the saved mutes

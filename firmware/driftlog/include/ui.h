@@ -70,6 +70,7 @@ struct UiLive {
   int rssi = 0;
   bool hotspot = false;  // the setup hotspot (SynthPatch-Setup) is open
   std::string ssid;      // the network it is on
+  std::string netDiag4;  // slowest web request + last request
   std::string netDiag3;  // engine time per part (us)
   std::string netDiag2;  // loops per second of the web/OTA loop, engine tick time
   std::string netDiag;   // drops / last reason / WiFi.begin calls

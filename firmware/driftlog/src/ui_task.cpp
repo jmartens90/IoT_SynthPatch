@@ -250,7 +250,10 @@ static UiLive collect() {
     l.netDiag = wifinet::diag();
     modengine::Live ml = modengine::live();
     char d[64];
-    snprintf(d, sizeof(d), "loop %u/s  eng %u us gap %u", (unsigned)loopsPerSec, (unsigned)ml.tickUs, (unsigned)ml.gapUs);
+    uint32_t avg, tps, miss;
+    modengine::engineStats(avg, tps, miss);
+    snprintf(d, sizeof(d), "loop %u/s eng avg %u max %u us %u/s late %u", (unsigned)loopsPerSec, (unsigned)avg,
+             (unsigned)ml.tickUs, (unsigned)tps, (unsigned)miss);
     l.netDiag2 = d;
     uint32_t sec[10];
     modengine::sectionUs(sec);  // which part of the engine tick is slow (us, slowest last second)
@@ -260,6 +263,7 @@ static UiLive collect() {
              (unsigned)sec[3], (unsigned)sec[4], (unsigned)sec[5], (unsigned)sec[6], (unsigned)sec[7], (unsigned)sec[8],
              (unsigned)sec[9]);
     l.netDiag3 = e;
+    l.netDiag4 = web::handlerInfo();
   }
   time_t now = time(nullptr);
   if (now > 1700000000) {
