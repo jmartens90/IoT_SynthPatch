@@ -123,6 +123,9 @@ Osc osc[2];
 TaskHandle_t oscTask = nullptr;
 hw_timer_t *oscTimer = nullptr;
 volatile uint32_t oscSkips = 0;
+volatile uint32_t oscLoadPct = 0;  // share of core 1 the oscillator used in the last second
+uint32_t div4 = 0;                 // SPI clock divider for 4 MHz, worked out once
+uint32_t step = 1;                 // 1 = every timer tick (20 kHz), 2 = every other (10 kHz)
 float sineTab[257];  // one cycle + the first point again, so i + 1 always exists
 bool timerRunning = false;
 }  // namespace
@@ -168,16 +171,24 @@ static float wave(const Osc &o) {
   }
 }
 
+// v3.17.1: the first version froze the module. It wrote at 10 MHz while the CV DACs use 4 MHz,
+// and the Arduino SPI library works out the clock divider again (a slow search) every time the
+// speed changes: twice per sample. Now the oscillator uses the same 4 MHz, sends each 24-bit
+// frame in one go with the low-level functions, and watches its own CPU use: above 35 % of the
+// core it drops to every other sample (10 kHz) so the rest of the module keeps running.
 static void oscLoop(void *) {
+  uint32_t busyUs = 0, winStart = micros(), tick = 0;
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // sleep until the timer says "next sample"
+    if (++tick % step) continue;              // reduced rate: skip this tick
+    uint32_t t0 = micros();
     uint16_t code[2];
     bool act[2];
     for (int ch = 0; ch < 2; ch++) {
       Osc &o = osc[ch];
       act[ch] = o.on;
       if (!act[ch]) continue;
-      o.phase += o.inc;  // always, also when the write is skipped: the pitch stays exact
+      o.phase += o.inc * step;  // always, also when the write is skipped: the pitch stays exact
       float v = (bi ? 0.0f : 5.0f) + o.amp * wave(o);
       float scale = bi ? v + 5.0f : v;
       int d = dacCh(ch);
@@ -185,20 +196,30 @@ static void oscLoop(void *) {
       code[ch] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : c);
     }
     if (!act[0] && !act[1]) continue;
-    if (xSemaphoreTake(busMtx, 0) != pdTRUE) {  // the CV DACs are writing: skip this sample
-      oscSkips++;
-      continue;
+    if (xSemaphoreTake(busMtx, 0) == pdTRUE) {
+      spiTransaction(bus.bus(), div4, SPI_MODE1, SPI_MSBFIRST);
+      for (int ch = 0; ch < 2; ch++) {
+        if (!act[ch]) continue;
+        digitalWrite(PIN_CS_DAC_VOCT, LOW);
+        // one 24-bit frame: command (write + update DAC A or B), then the 16-bit code
+        spiTransferBitsNL(bus.bus(), ((uint32_t)(0x18 | dacCh(ch)) << 16) | code[ch], nullptr, 24);
+        digitalWrite(PIN_CS_DAC_VOCT, HIGH);
+      }
+      spiEndTransaction(bus.bus());
+      xSemaphoreGive(busMtx);
+    } else {
+      oscSkips++;  // the CV DACs are writing: skip this sample
     }
-    bus.beginTransaction(SPISettings(10000000, MSBFIRST, SPI_MODE1));
-    for (int ch = 0; ch < 2; ch++) {
-      if (!act[ch]) continue;
-      digitalWrite(PIN_CS_DAC_VOCT, LOW);
-      bus.transfer(0x18 | dacCh(ch));  // write + update DAC A or B
-      bus.transfer16(code[ch]);
-      digitalWrite(PIN_CS_DAC_VOCT, HIGH);
+    // CPU watch, once a second
+    uint32_t now = micros();
+    busyUs += now - t0 + 6;  // + ~6 us for the interrupt and the task switch
+    if (now - winStart >= 1000000) {
+      oscLoadPct = busyUs / ((now - winStart) / 100);
+      if (oscLoadPct > 35 && step == 1) step = 2;      // too heavy: 10 kHz
+      else if (oscLoadPct < 12 && step == 2) step = 1;  // plenty of room again: 20 kHz
+      busyUs = 0;
+      winStart = now;
     }
-    bus.endTransaction();
-    xSemaphoreGive(busMtx);
   }
 }
 
@@ -206,6 +227,7 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   ch &= 1;
   if (!oscTask) {  // first use: the sine table, the task (core 1, above the engine) and the timer
     for (int i = 0; i <= 256; i++) sineTab[i] = sinf(i * 6.2831853f / 256.0f);
+    div4 = spiFrequencyToClockDiv(4000000);  // the same speed as the CV DACs: no re-calculation
     xTaskCreatePinnedToCore(oscLoop, "osc", 3072, nullptr, 6, &oscTask, 1);
     oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
     timerAttachInterrupt(oscTimer, &onOscTimer, true);
@@ -227,6 +249,8 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
 bool oscOn(int ch) { return osc[ch & 1].on; }
 float oscHz(int ch) { return osc[ch & 1].on ? osc[ch & 1].hz : 0; }
 uint32_t oscSkipped() { return oscSkips; }
+uint32_t oscLoad() { return oscLoadPct; }
+uint32_t oscRate() { return OSC_RATE / step; }
 
 void setVolts(int ch, float v) {
   ch &= 1;

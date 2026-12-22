@@ -32,7 +32,9 @@ float cvMax(int i);
 void oscSet(int ch, bool on, float hz, float amp, uint8_t shape);
 bool oscOn(int ch);
 float oscHz(int ch);    // frequency now, 0 = off or silent
-uint32_t oscSkipped();  // samples left out because the bus was busy (CV outs writing), since boot
+uint32_t oscSkipped();
+uint32_t oscLoad();     // % of core 1 the oscillator used in the last second
+uint32_t oscRate();     // samples per second now (20000, or 10000 when it had to slow down)  // samples left out because the bus was busy (CV outs writing), since boot
 constexpr uint32_t OSC_RATE = 20000;  // samples per second
 // Mute LEDs DS4..DS11 (bit 0 = above CV1 ... bit 7 = above CV8)
 void setLeds(uint8_t mask);

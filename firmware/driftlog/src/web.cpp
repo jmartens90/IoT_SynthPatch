@@ -335,7 +335,7 @@ static void handleStatus() {
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
-  j += ",\"osc\":[" + String(voct::oscHz(0), 1) + "," + String(voct::oscHz(1), 1) + "]";  // v3.17, Hz per V/oct jack (0 = off)  // true: input L pairs with V/oct B
+  j += ",\"osc\":[" + String(voct::oscHz(0), 1) + "," + String(voct::oscHz(1), 1) + "]"; j += ",\"osc_load\":" + String(voct::oscLoad()) + ",\"osc_rate\":" + String(voct::oscRate()) + ",\"osc_skip\":" + String(voct::oscSkipped());  // v3.17, Hz per V/oct jack (0 = off)  // true: input L pairs with V/oct B
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);
