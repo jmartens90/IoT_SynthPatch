@@ -101,13 +101,20 @@ void forEachField(patch::Settings &s, F f) {
       snprintf(key, sizeof(key), "osc%c.%s", o ? 'b' : 'a', name);
       return key;
     };
-    f(k("shape"), Field{Field::U8, &c.shape, 0, 3, OSC_SHAPE_NAMES});
+    f(k("shape"), Field{Field::U8, &c.shape, 0, OSC_SHAPE_COUNT - 1, OSC_SHAPE_NAMES});
     f(k("pitch"), Field{Field::U8, &c.pitch, 0, 4, OSC_PITCH_NAMES});
     f(k("amp"), Field{Field::U8, &c.amp, 0, 8, OSC_AMP_NAMES});
     f(k("octave"), Field{Field::I8, &c.octave, -3, 3});
     f(k("hz"), Field{Field::F32, &c.hz, 10.0f, 8000.0f});
     f(k("fine"), Field{Field::F32, &c.fine, -100.0f, 100.0f});
     f(k("level"), Field{Field::F32, &c.level, 0.0f, 5.0f});
+    OscTone &t = s.tone[o];  // v3.18
+    f(k("timbre"), Field{Field::F32, &t.timbre, 0.0f, 1.0f});
+    f(k("color"), Field{Field::F32, &t.color, 0.0f, 1.0f});
+    f(k("timbre_mod"), Field{Field::U8, &t.timbreMod, 0, 8, OSC_MOD_NAMES});
+    f(k("timbre_amt"), Field{Field::F32, &t.timbreAmt, -1.0f, 1.0f});
+    f(k("color_mod"), Field{Field::U8, &t.colorMod, 0, 8, OSC_MOD_NAMES});
+    f(k("color_amt"), Field{Field::F32, &t.colorAmt, -1.0f, 1.0f});
   }
   for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
     ModRoute &m = s.mods[i];

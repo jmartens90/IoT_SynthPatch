@@ -308,7 +308,14 @@ function voctPanel(o){const k=o?'voct.b':'voct.a',f=+V[k],p=o?'oscb.':'osca.',c=
  <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,i)=>`<span class="${i==f?'on':''}" onclick="setv('${k}',${i}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq','Osc'][i]}</span>`).join('')}</div>
  <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>`;
  if(f==4){const sh=+V[p+'shape'];
-  h+=`<div class="shapes" style="margin:6px 0">${[0,1,2,3].map(s=>`<svg viewBox="0 0 30 20" class="${s==sh?'on':''}" onclick="setv('${p}shape',${s}).then(render)"><path d="${shapePath(s==0?0:s==1?1:s==2?2:3,30,20,4)}" stroke="${cssv('--pitch')}" stroke-width="2" fill="none"/></svg>`).join('')}</div>
+  const TH=['-','-','-','-','sine > tri > saw > square','fold amount','FM depth','sync ratio','detune','cutoff'],CH=['-','-','-','pulse width','brightness','sine <> triangle','FM ratio','saw <> square','side mix','resonance'];
+  h+=`<div class="seg" style="margin:6px 0;flex-wrap:wrap">${C[p+'shape'].map((n,s)=>`<span class="${s==sh?'on':''}" onclick="setv('${p}shape',${s}).then(render)">${n}</span>`).join('')}</div>
+  <div class="knobs">${knob({k:p+'timbre',min:0,max:1,step:0.01,f:v=>(v*100).toFixed(0)+' %',label:'timbre <span class="hint">'+TH[sh]+'</span>',col:c})}
+  ${knob({k:p+'color',min:0,max:1,step:0.01,f:v=>(v*100).toFixed(0)+' %',label:'color <span class="hint">'+CH[sh]+'</span>',col:c})}</div>
+  <div class="trig">timbre mod <select onchange="setv('${p}timbre_mod',this.value).then(render)">${opts(C[p+'timbre_mod'],0,+V[p+'timbre_mod'])}</select>
+  ${+V[p+'timbre_mod']?knob({k:p+'timbre_amt',min:-1,max:1,step:0.01,f:v=>(v*100).toFixed(0)+' %',label:'amount',col:c}):''}</div>
+  <div class="trig">color mod <select onchange="setv('${p}color_mod',this.value).then(render)">${opts(C[p+'color_mod'],0,+V[p+'color_mod'])}</select>
+  ${+V[p+'color_mod']?knob({k:p+'color_amt',min:-1,max:1,step:0.01,f:v=>(v*100).toFixed(0)+' %',label:'amount',col:c}):''}</div>
   <div class="trig">pitch <select onchange="setv('${p}pitch',this.value).then(render)">${opts(C[p+'pitch'],0,+V[p+'pitch'])}</select></div>
   <div class="knobs">${+V[p+'pitch']==0?knob({k:p+'hz',min:10,max:8000,log:1,f:fHz,label:'freq',unit:'Hz',col:c}):''}
   ${knob({k:p+'octave',min:-3,max:3,step:1,f:v=>(v>0?'+':'')+v,label:'octave',col:c})}

@@ -647,6 +647,11 @@ static void task(void *) {
           oscAmp[o] = amp;
           oscShape[o] = oc.shape;
         }
+        {  // v3.18: TIMBRE / COLOR, each knob + amount x a CV module (0..5 V -> 0..1)
+          const patch::OscTone &t = cfg.tone[o];
+          auto modOf = [&](uint8_t m) { return m >= 1 && m <= 8 ? modV[m - 1] / 5.0f : 0.0f; };
+          voct::oscTone(o, t.timbre + t.timbreAmt * modOf(t.timbreMod), t.color + t.colorAmt * modOf(t.colorMod));
+        }
         l.voctV[o] = hz;  // for the screen: the frequency
         continue;
       }

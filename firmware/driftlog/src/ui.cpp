@@ -443,7 +443,7 @@ class HomePage : public Page {
       c.text(Canvas::W - 10, 40, "OSCILLATOR", col::LFO, Font::Small, Align::Right);
       c.text(Canvas::W / 2, 100, l.voctV[o] > 0 ? fmt("%.1f Hz", l.voctV[o]) : std::string("silent"), col::TEXT,
              Font::Big, Align::Center);
-      c.text(Canvas::W / 2, 160, std::string(OSC_SHAPE_NAMES[oc.shape & 3]) + "  " + OSC_PITCH_NAMES[oc.pitch % 5],
+      c.text(Canvas::W / 2, 160, std::string(OSC_SHAPE_NAMES[oc.shape % OSC_SHAPE_COUNT]) + "  " + OSC_PITCH_NAMES[oc.pitch % 5],
              col::DIM, Font::Small, Align::Center);
       return;
     }
@@ -628,6 +628,26 @@ class OscPage : public MenuPage {
       auto on = [f] { return *f == VoctFunc::Osc; };
       add(std::make_unique<Choice>(n + "Shape", names(OSC_SHAPE_NAMES), [c] { return (int)c->shape; },
                                    [c](int v) { c->shape = (uint8_t)v; }))->showIf(on);
+      // v3.18: the model's two knobs and their modulation
+      OscTone *t = &s.tone[o];
+      add(std::make_unique<Number>(n + "Timbre", [t] { return t->timbre * 100; },
+                                   [t](float v) { t->timbre = v / 100; }, 0, 100, 1, Number::Scale::Linear, "%", 0))
+          ->showIf(on);
+      add(std::make_unique<Number>(n + "Color", [t] { return t->color * 100; },
+                                   [t](float v) { t->color = v / 100; }, 0, 100, 1, Number::Scale::Linear, "%", 0))
+          ->showIf(on);
+      add(std::make_unique<Choice>(n + "Timbre mod", names(OSC_MOD_NAMES), [t] { return (int)t->timbreMod; },
+                                   [t](int v) { t->timbreMod = (uint8_t)v; }))->showIf(on);
+      add(std::make_unique<Number>(n + "Timbre mod amt", [t] { return t->timbreAmt * 100; },
+                                   [t](float v) { t->timbreAmt = v / 100; }, -100, 100, 1, Number::Scale::Linear, "%",
+                                   0))
+          ->showIf([f, t] { return *f == VoctFunc::Osc && t->timbreMod; });
+      add(std::make_unique<Choice>(n + "Color mod", names(OSC_MOD_NAMES), [t] { return (int)t->colorMod; },
+                                   [t](int v) { t->colorMod = (uint8_t)v; }))->showIf(on);
+      add(std::make_unique<Number>(n + "Color mod amt", [t] { return t->colorAmt * 100; },
+                                   [t](float v) { t->colorAmt = v / 100; }, -100, 100, 1, Number::Scale::Linear, "%",
+                                   0))
+          ->showIf([f, t] { return *f == VoctFunc::Osc && t->colorMod; });
       add(std::make_unique<Choice>(n + "Pitch from", names(OSC_PITCH_NAMES), [c] { return (int)c->pitch; },
                                    [c](int v) { c->pitch = (uint8_t)v; }))->showIf(on);
       add(std::make_unique<Number>(n + "Frequency", [c] { return c->hz; }, [c](float v) { c->hz = v; }, 10.0f,

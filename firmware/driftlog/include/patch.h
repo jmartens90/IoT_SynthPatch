@@ -104,7 +104,10 @@ constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI v
 //   amp:   0 = always at `level`; 1..8 = CV module 1..8 works as its VCA (5 V = full level),
 //          so an envelope on that module shapes every note
 //   level: peak volts (5 = 10 Vpp, the usual Eurorack audio level)
-constexpr const char *OSC_SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};
+// v3.18: the 10 models of oscmodels.h (Braids-style macro oscillator), same order
+constexpr const char *OSC_SHAPE_NAMES[] = {"Sine", "Triangle", "Saw",   "Square", "Morph",
+                                           "Wavefold", "FM",    "Sync",  "Swarm",  "Noise"};
+constexpr int OSC_SHAPE_COUNT = 10;
 constexpr const char *OSC_PITCH_NAMES[] = {"Fixed Hz", "MIDI voice 1", "MIDI voice 2", "Seq voice 1", "Seq voice 2"};
 constexpr const char *OSC_AMP_NAMES[] = {"Always on", "Module 1", "Module 2", "Module 3", "Module 4",
                                          "Module 5", "Module 6", "Module 7", "Module 8"};
@@ -117,6 +120,16 @@ struct OscCfg {
   float fine = 0.0f;  // cents, -100..+100
   float level = 4.0f; // volts peak
 };
+
+// v3.18: the two knobs of every oscillator model (see oscmodels.h for what they do per model),
+// each with an optional CV module as modulation: knob + amount x (module volts / 5)
+struct OscTone {
+  float timbre = 0.5f, color = 0.5f;  // 0..1
+  uint8_t timbreMod = 0, colorMod = 0;  // OSC_AMP_NAMES: 0 = none, 1..8 = module 1..8
+  float timbreAmt = 0.5f, colorAmt = 0.5f;  // -1..+1
+};
+constexpr const char *OSC_MOD_NAMES[] = {"None", "Module 1", "Module 2", "Module 3", "Module 4",
+                                         "Module 5", "Module 6", "Module 7", "Module 8"};
 
 // The master clock
 enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
@@ -260,7 +273,8 @@ struct Settings {
   ScaleCfg scale;           // v3.13, quantizing in key
   PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
   GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
-  OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator. New settings go below, at the END.
+  OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator
+  OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -288,6 +302,7 @@ struct Settings {
     gatein = GateInCfg{};                  // gates only trigger modules
     osc[0] = osc[1] = OscCfg{};
     osc[1].pitch = 2;                      // B follows MIDI voice 2
+    tone[0] = tone[1] = OscTone{};
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;
