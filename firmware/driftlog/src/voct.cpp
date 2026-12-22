@@ -2,6 +2,10 @@
 
 #include <Preferences.h>
 #include <SPI.h>
+#include <esp_ipc.h>
+#include <soc/gpio_struct.h>
+#include <soc/spi_struct.h>
+#include <xtensa/core-macros.h>
 
 #include "pins.h"
 
@@ -11,9 +15,17 @@ static SPIClass bus(HSPI);
 // The CV bus is used by the control task (drift loop -> V/oct) and the 1 kHz modulation task
 // (CV outs, MIDI pitch, LEDs). One lock, taken around every SPI frame.
 static SemaphoreHandle_t busMtx = nullptr;
+static void taskBusEnter();
+static void taskBusLeave();
 struct BusLock {
-  BusLock() { xSemaphoreTake(busMtx, portMAX_DELAY); }
-  ~BusLock() { xSemaphoreGive(busMtx); }
+  BusLock() {
+    xSemaphoreTake(busMtx, portMAX_DELAY);
+    taskBusEnter();  // keeps the oscillator interrupt off the bus (see below)
+  }
+  ~BusLock() {
+    taskBusLeave();
+    xSemaphoreGive(busMtx);
+  }
 };
 static bool bi = false;
 static bool swap_ = true;  // V/oct pairing, see voct.h
@@ -98,148 +110,163 @@ void begin() {
   setVolts(1, 0);
 }
 
-// ---------------------------------------------------------------- V/oct oscillator (v3.17)
-// How it works:
-//   - hardware timer 3 fires every 50 us (20 kHz) and only wakes the task "osc" (an interrupt
-//     must be short: no SPI there)
-//   - the task moves each oscillator's phase on, works out the sample and writes it to the DAC
+// ---------------------------------------------------------------- V/oct oscillator (v3.17.2)
+// 3.17 and 3.17.1 woke a task 20,000 times a second on core 1. Core 1 is already busy with the
+// 1 kHz engine, so the web server and the rest starved and the module looked frozen.
+// Now the whole sample is made inside the timer interrupt, which costs only a few microseconds:
+//   - the interrupt runs on core 0 (set up there with esp_ipc), away from the engine
+//   - integer maths only: the ESP32 must not use the floating point unit inside an interrupt
+//     (it would silently corrupt the float registers of the task it interrupted)
+//   - the SPI registers are written directly (no Arduino functions, no mutex: an interrupt may
+//     not wait). If a task is using the bus just now, this sample is left out.
+//   - the DAC8562 gets its frame at 10 MHz; every task transaction sets its own speed and mode
+//     again, so this does not disturb the CV DACs.
 //   - the phase is a 32-bit number that wraps around: 0 = start of the cycle, 2^32 = the end.
-//     Adding `inc` every sample gives the frequency: inc = hz / 20000 * 2^32. Integer
-//     wrap-around makes that exact and drift-free.
-//   - saw and square get a "polyBLEP": a tiny correction right at the jump that removes most
-//     of the harsh aliasing a sharp edge makes at a low sample rate.
-//   - the bus is shared with the CV DACs: if they are writing just now, this sample is left out
-//     (the DAC holds the previous one for 50 us) instead of making them wait.
+//     Adding `inc` every sample gives the frequency: inc = hz / rate * 2^32.
 namespace {
 struct Osc {
   volatile bool on = false;
   volatile uint32_t inc = 0;
-  volatile float amp = 0;
+  volatile int32_t centre = 0;  // DAC code for the middle of the wave
+  volatile int32_t gain = 0;    // DAC codes for a full +1.0 of the wave
   volatile uint8_t shape = 0;
+  volatile uint8_t dac = 0;  // DAC8562 channel (0 = A, 1 = B), after the pairing swap
   float hz = 0;  // only for showing
   uint32_t phase = 0;
 };
 Osc osc[2];
-TaskHandle_t oscTask = nullptr;
 hw_timer_t *oscTimer = nullptr;
+volatile spi_dev_t *spiDev = nullptr;  // the bus's registers
+uint32_t div10 = 0;                    // SPI clock register value for 10 MHz
 volatile uint32_t oscSkips = 0;
-volatile uint32_t oscLoadPct = 0;  // share of core 1 the oscillator used in the last second
-uint32_t div4 = 0;                 // SPI clock divider for 4 MHz, worked out once
-uint32_t step = 1;                 // 1 = every timer tick (20 kHz), 2 = every other (10 kHz)
-float sineTab[257];  // one cycle + the first point again, so i + 1 always exists
+volatile uint32_t oscLoadPct = 0;  // share of core 0 the interrupt used in the last second
+volatile uint32_t isrCycles = 0, isrCount = 0;
+volatile uint32_t loadStart = 0;
+volatile uint32_t step = 1;  // 1 = every timer tick (20 kHz), 2 = every other (10 kHz)
+volatile uint32_t tickN = 0;
+int16_t sineQ[257];  // one sine cycle, -32767..32767, plus the first point again
 bool timerRunning = false;
+volatile int taskBus = 0, isrBus = 0;  // who is using the SPI bus (see BusLock)
 }  // namespace
 
-static void IRAM_ATTR onOscTimer() {
-  BaseType_t woke = pdFALSE;
-  vTaskNotifyGiveFromISR(oscTask, &woke);
-  if (woke) portYIELD_FROM_ISR();
+// A task's BusLock also says "I'm on the bus" so the interrupt keeps its hands off, and waits
+// for an interrupt that is already halfway through its frame (at most a few microseconds).
+static void taskBusEnter() {
+  taskBus = 1;
+  __sync_synchronize();
+  while (isrBus) {
+  }
+}
+static void taskBusLeave() {
+  __sync_synchronize();
+  taskBus = 0;
 }
 
-// polyBLEP: t = phase 0..1, dt = phase step per sample
-static inline float polyBlep(float t, float dt) {
-  if (t < dt) {
-    t /= dt;
-    return t + t - t * t - 1.0f;
-  }
-  if (t > 1.0f - dt) {
-    t = (t - 1.0f) / dt;
-    return t * t + t + t + 1.0f;
-  }
-  return 0.0f;
-}
-
-static float wave(const Osc &o) {
-  const float k = 1.0f / 4294967296.0f;
-  float ph = o.phase * k, dt = o.inc * k;
-  switch (o.shape) {
-    case 1:  // triangle: up, then down
-      return 1.0f - 4.0f * fabsf(ph - 0.5f);
-    case 2:  // saw: falls from +1 to -1, with the jump smoothed
-      return 1.0f - 2.0f * ph + polyBlep(ph, dt);
-    case 3: {  // square: two jumps per cycle
-      float ph2 = ph + 0.5f;
-      if (ph2 >= 1.0f) ph2 -= 1.0f;
-      return (ph < 0.5f ? 1.0f : -1.0f) + polyBlep(ph, dt) - polyBlep(ph2, dt);
-    }
+static inline int32_t IRAM_ATTR waveQ(uint32_t phase, uint8_t shape) {
+  int32_t p = phase >> 16;  // 0..65535
+  switch (shape) {
+    case 1:  // triangle: -1 up to +1 at half, back down
+      return p < 32768 ? 2 * p - 32768 : 98303 - 2 * p;
+    case 2:  // saw: falls from +1 to -1
+      return 32767 - p;
+    case 3:  // square
+      return p < 32768 ? 32767 : -32767;
     default: {  // sine from the table, in between two points by linear interpolation
-      float x = ph * 256.0f;
-      int i = (int)x;
-      float f = x - i;
-      return sineTab[i] + (sineTab[i + 1] - sineTab[i]) * f;
+      uint32_t i = phase >> 24, f = (phase >> 8) & 0xFFFF;
+      int32_t a = sineQ[i], b = sineQ[i + 1];
+      return a + (((b - a) * (int32_t)f) >> 16);
     }
   }
 }
 
-// v3.17.1: the first version froze the module. It wrote at 10 MHz while the CV DACs use 4 MHz,
-// and the Arduino SPI library works out the clock divider again (a slow search) every time the
-// speed changes: twice per sample. Now the oscillator uses the same 4 MHz, sends each 24-bit
-// frame in one go with the low-level functions, and watches its own CPU use: above 35 % of the
-// core it drops to every other sample (10 kHz) so the rest of the module keeps running.
-static void oscLoop(void *) {
-  uint32_t busyUs = 0, winStart = micros(), tick = 0;
-  for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // sleep until the timer says "next sample"
-    if (++tick % step) continue;              // reduced rate: skip this tick
-    uint32_t t0 = micros();
-    uint16_t code[2];
-    bool act[2];
-    for (int ch = 0; ch < 2; ch++) {
-      Osc &o = osc[ch];
-      act[ch] = o.on;
-      if (!act[ch]) continue;
-      o.phase += o.inc * step;  // always, also when the write is skipped: the pitch stays exact
-      float v = (bi ? 0.0f : 5.0f) + o.amp * wave(o);
-      float scale = bi ? v + 5.0f : v;
-      int d = dacCh(ch);
-      long c = lroundf(calA[d] * scale + calB[d]);
-      code[ch] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : c);
-    }
-    if (!act[0] && !act[1]) continue;
-    if (xSemaphoreTake(busMtx, 0) == pdTRUE) {
-      spiTransaction(bus.bus(), div4, SPI_MODE1, SPI_MSBFIRST);
-      for (int ch = 0; ch < 2; ch++) {
-        if (!act[ch]) continue;
-        digitalWrite(PIN_CS_DAC_VOCT, LOW);
-        // one 24-bit frame: command (write + update DAC A or B), then the 16-bit code
-        spiTransferBitsNL(bus.bus(), ((uint32_t)(0x18 | dacCh(ch)) << 16) | code[ch], nullptr, 24);
-        digitalWrite(PIN_CS_DAC_VOCT, HIGH);
-      }
-      spiEndTransaction(bus.bus());
-      xSemaphoreGive(busMtx);
-    } else {
-      oscSkips++;  // the CV DACs are writing: skip this sample
-    }
-    // CPU watch, once a second
-    uint32_t now = micros();
-    busyUs += now - t0 + 6;  // + ~6 us for the interrupt and the task switch
-    if (now - winStart >= 1000000) {
-      oscLoadPct = busyUs / ((now - winStart) / 100);
-      if (oscLoadPct > 35 && step == 1) step = 2;      // too heavy: 10 kHz
-      else if (oscLoadPct < 12 && step == 2) step = 1;  // plenty of room again: 20 kHz
-      busyUs = 0;
-      winStart = now;
-    }
+static inline void IRAM_ATTR spiFrame(uint32_t w) {
+  // the same steps as Arduino's spiTransferBitsNL, without its checks: 24 bits, MSB first
+  spiDev->ms_dlen.ms_data_bitlen = 23;  // ESP32-S3: one length register for both directions
+  spiDev->data_buf[0] = ((w >> 16) & 0xFF) | (w & 0xFF00) | ((w & 0xFF) << 16);  // byte order
+  spiDev->cmd.update = 1;
+  while (spiDev->cmd.update) {
   }
+  spiDev->cmd.usr = 1;
+  while (spiDev->cmd.usr) {
+  }
+}
+
+static void IRAM_ATTR onOscTimer() {
+  uint32_t c0 = xthal_get_ccount();
+  if (++tickN % step) return;
+  bool act[2] = {osc[0].on, osc[1].on};
+  uint16_t code[2] = {0, 0};
+  for (int ch = 0; ch < 2; ch++) {
+    if (!act[ch]) continue;
+    Osc &o = osc[ch];
+    o.phase += o.inc * step;  // also when the write is skipped: the pitch stays exact
+    int32_t c = o.centre + (int32_t)(((int64_t)o.gain * waveQ(o.phase, o.shape)) >> 15);
+    code[ch] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : c);
+  }
+  // claim the bus, unless a task has it
+  isrBus = 1;
+  __sync_synchronize();
+  if (taskBus) {
+    isrBus = 0;
+    oscSkips++;
+  } else {
+    spiDev->clock.val = div10;
+    spiDev->misc.ck_idle_edge = 0;  // SPI mode 1, like the DAC8562 wants
+    spiDev->user.ck_out_edge = 1;
+    for (int ch = 0; ch < 2; ch++) {
+      if (!act[ch]) continue;
+      GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;  // chip select low
+      spiFrame(((uint32_t)(0x18 | osc[ch].dac) << 16) | code[ch]);  // write + update DAC A or B
+      GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;  // high: the DAC takes the value
+    }
+    __sync_synchronize();
+    isrBus = 0;
+  }
+  // CPU watch: cycles used, once a second (240 MHz -> 240,000,000 cycles)
+  uint32_t c1 = xthal_get_ccount();
+  isrCycles += c1 - c0 + 400;  // + the interrupt entry and exit
+  if (c1 - loadStart >= 240000000u) {
+    oscLoadPct = isrCycles / 2400000u;
+    if (oscLoadPct > 25 && step == 1) step = 2;      // too heavy: 10 kHz
+    else if (oscLoadPct < 8 && step == 2) step = 1;  // plenty of room again: 20 kHz
+    isrCycles = 0;
+    loadStart = c1;
+  }
+}
+
+// runs on core 0 (through esp_ipc), so the timer interrupt is placed on core 0
+static void startTimerOnCore0(void *) {
+  oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
+  timerAttachInterrupt(oscTimer, &onOscTimer, true);
+  timerAlarmWrite(oscTimer, 1000000 / OSC_RATE, true);
 }
 
 void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   ch &= 1;
-  if (!oscTask) {  // first use: the sine table, the task (core 1, above the engine) and the timer
-    for (int i = 0; i <= 256; i++) sineTab[i] = sinf(i * 6.2831853f / 256.0f);
-    div4 = spiFrequencyToClockDiv(4000000);  // the same speed as the CV DACs: no re-calculation
-    xTaskCreatePinnedToCore(oscLoop, "osc", 3072, nullptr, 6, &oscTask, 1);
-    oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
-    timerAttachInterrupt(oscTimer, &onOscTimer, true);
-    timerAlarmWrite(oscTimer, 1000000 / OSC_RATE, true);
+  if (!oscTimer) {  // first use: the sine table, the SPI registers and the timer
+    for (int i = 0; i <= 256; i++) sineQ[i] = (int16_t)lroundf(32767.0f * sinf(i * 6.2831853f / 256.0f));
+    spiDev = *(volatile spi_dev_t **)bus.bus();  // first member of Arduino's spi_t
+    div10 = spiFrequencyToClockDiv(10000000);
+    loadStart = xthal_get_ccount();
+    esp_ipc_call_blocking(0, startTimerOnCore0, nullptr);
+    if (!oscTimer) return;
   }
   if (hz < 0) hz = 0;
-  if (hz > OSC_RATE * 0.45f) hz = OSC_RATE * 0.45f;  // below half the sample rate
-  float maxAmp = 5.0f;
+  if (hz > OSC_RATE * 0.2f) hz = OSC_RATE * 0.2f;  // max 4 kHz: also fine at 10 kHz
+  if (amp < 0) amp = 0;
+  if (amp > 5.0f) amp = 5.0f;
+  // work out the DAC codes here, in a task, where floats are allowed
+  int d = dacCh(ch);
+  // the middle of the wave is code-scale 5 V: 0 V at the jack when bipolar (SW3 subtracts
+  // 5 V after the DAC), +5 V when unipolar
+  const float mid = 5.0f;
+  osc[ch].on = false;  // stop while changing the numbers
+  osc[ch].centre = lroundf(calA[d] * mid + calB[d]);
+  osc[ch].gain = lroundf(calA[d] * amp);
   osc[ch].inc = (uint32_t)(hz / OSC_RATE * 4294967296.0);
   osc[ch].hz = hz;
-  osc[ch].amp = amp < 0 ? 0 : amp > maxAmp ? maxAmp : amp;
   osc[ch].shape = shape & 3;
+  osc[ch].dac = d;
   osc[ch].on = on;
   bool any = osc[0].on || osc[1].on;
   if (any && !timerRunning) timerAlarmEnable(oscTimer);
