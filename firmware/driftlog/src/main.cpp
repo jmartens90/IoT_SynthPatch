@@ -21,6 +21,8 @@
 //   Arduino loop (core 1, priority 1): web server, OTA, serial commands, WiFi mode  (may block on a download)
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <string>
 #include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <time.h>
@@ -40,7 +42,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.15.9";
+const char *FW_VERSION = "driftlog-3.15.10";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -265,6 +267,15 @@ static void rescueMode() {
   }
 }
 
+// Free internal RAM (KB) after each start-up step, so we can see which step uses it.
+// Shown in /api/status as "boot_heap".
+std::string bootHeap;
+static void heapMark(const char *what) {
+  char b[24];
+  snprintf(b, sizeof(b), "%s %u ", what, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+  bootHeap += b;
+}
+
 void setup() {
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
@@ -280,21 +291,30 @@ void setup() {
   }
   if (held) rescueMode();
 
+  heapMark("start");
   voct::begin();  // DACs to a known state first (CV outs 0 V)
   sht45::begin();
   // Screen before the SD card (they share a bus): the display starts on a clean bus, like in maintest.
   const patch::Settings &cfg = ui_task::begin();
+  heapMark("ui");
   datalog::begin();
+  heapMark("log");
   storage::begin();  // patches + songs: SD card if there is one
+  heapMark("storage");
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
+  heapMark("freq");
 
   // Front panel: settings from flash (loaded above) -> engine (CV outs, MIDI) -> screen task
   modengine::begin(cfg);
+  heapMark("engine");
   ui_task::start();
+  delay(300);  // let the screen task allocate its buffers
+  heapMark("screen");
 
   // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
   wifinet::begin();
+  heapMark("wifi");
   Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "no known network (hotspot SynthPatch-Setup)",
                 WiFi.localIP().toString().c_str());
 
@@ -316,8 +336,12 @@ void setup() {
   });
   ArduinoOTA.begin();
 
+  heapMark("ota");
   web::begin();
+  heapMark("web");
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+  delay(200);
+  heapMark("control");
   printStatus();
   Serial.println("type help for commands");
 }
