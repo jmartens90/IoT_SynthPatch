@@ -60,11 +60,11 @@ static void dac8562(uint8_t cmd, uint16_t data) {
   bus.endTransaction();
 }
 
-static void sendCv(int i) {  // CV i: even jacks are on IC7, odd ones on IC11
-  const int cs = (i & 1) ? PIN_CS_DAC_LFO2 : PIN_CS_DAC_LFO1;
+static void sendCv(int i) {  // CV i (0..7 = CV1..CV8 on the panel): see cvChip() in dacstream.h
+  const int cs = dacstream::cvChip(i) ? PIN_CS_DAC_LFO2 : PIN_CS_DAC_LFO1;
   bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE1));
   digitalWrite(cs, LOW);
-  bus.transfer16(dacstream::dac124Frame(i / 2, lastCode[i]));
+  bus.transfer16(dacstream::dac124Frame(dacstream::cvChannel(i), lastCode[i]));
   digitalWrite(cs, HIGH);
   bus.endTransaction();
 }
@@ -114,7 +114,7 @@ void begin() {
         calA[i] = cal[8 + i].a;
         calB[i] = cal[8 + i].b;
       }
-      for (int i = 0; i < 8; i++) cvCal[i] = cal[i];
+      for (int i = 0; i < 8; i++) cvCal[i] = cal[dacstream::cvJackIndex(i)];  // stored as J10..J17
     }
     p.end();
   }
@@ -205,9 +205,9 @@ static void fillBlock(int k) {
     uint16_t frame = 0;
     if (cv >= 0) {
       sentCv[cv] = lastCode[cv];
-      frame = dac124Frame(cv / 2, sentCv[cv]);
+      frame = dac124Frame(cvChannel(cv), sentCv[cv]);
     }
-    putSlot(w, dac8562Frame(0, code[0][i]), dac8562Frame(1, code[1][i]), cv < 0 ? -1 : cv & 1, frame);
+    putSlot(w, dac8562Frame(0, code[0][i]), dac8562Frame(1, code[1][i]), cv < 0 ? -1 : cvChip(cv), frame);
   }
 }
 
@@ -458,8 +458,7 @@ void setSwapped(bool s) {
 bool swapped() { return swap_; }
 const char *jack(int ch) { return dacCh(ch & 1) == 0 ? "J23" : "J22"; }
 
-// CV out i (0..7 = J10..J17): which DAC chip and channel. Even jacks are on IC7, odd on IC11.
-// J10/J11 = channel A, J12/J13 = B, J14/J15 = C, J16/J17 = D.
+// CV out i, 0..7 = CV1..CV8 as printed on the panel (v3.35.2)
 void setCv(int i, float v) {
   if (i < 0 || i > 7) return;
   v = constrain(v, cvMin(i), cvMax(i));

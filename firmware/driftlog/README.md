@@ -125,7 +125,7 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 
 ### Pages
 
-- **Home**: one output at a time, big: CV1..CV8 (J10..J17), then V/oct A and B. CV outputs show their mode,
+- **Home**: one output at a time, big: CV1..CV8 (left to right on the panel: J10 J14 J12 J16 J11 J15 J13 J17), then V/oct A and B. CV outputs show their mode,
   a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
   Turn = next output, push = its settings.
 - **CVn** (push on home): mode and its settings, the gate first:

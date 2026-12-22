@@ -13,7 +13,7 @@
 
 namespace patch {
 
-constexpr int NUM_OUT = 8;  // CV1..CV8 = J10..J17, GATE n is the jack above CV n
+constexpr int NUM_OUT = 8;  // CV1..CV8 from left to right, GATE n is the jack above CV n
 
 // What a CV output does.
 enum class OutMode : uint8_t {
@@ -129,7 +129,8 @@ struct OutCfg {
   uint8_t pad[3];
 };
 
-// What a V/oct output (J23 = A, J22 = B) does.
+// What a V/oct output does. A goes with IN L, B with IN R; which jack that is depends on the
+// pairing setting (default: A = J22, the left jack).
 // v3.23 "Samples": the jack plays drum samples from the SD card (see SampleCfg). It took the place
 // of the v3.17 oscillator, so a saved patch that used that one now gives a silent sample jack.
 enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples,
@@ -426,7 +427,7 @@ struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
   OutCfg out[NUM_OUT];
-  VoctFunc voct[2];  // [0] = J23 (V/oct A), [1] = J22 (V/oct B)
+  VoctFunc voct[2];  // [0] = V/oct A, [1] = V/oct B
   MidiCfg midi;
   ScreenCfg screen;
   WifiMode wifi;
@@ -610,12 +611,12 @@ inline int allStep(Settings &s, int b, int dir) {
   return b;
 }
 
-// Outputs J10, J11, J14, J15 are 0..10 V; J12, J13, J16, J17 are -5..+5 V (see pins / schematic).
+// CV1, 2, 5, 6 are 0..10 V; CV3, 4, 7, 8 are -5..+5 V (see the schematic).
 constexpr bool OUT_BIPOLAR[NUM_OUT] = {false, false, true, true, false, false, true, true};
 inline float outMin(int i) { return OUT_BIPOLAR[i] ? -5.0f : 0.0f; }
 inline float outMax(int i) { return OUT_BIPOLAR[i] ? 5.0f : 10.0f; }
 inline float outCentre(int i) { return OUT_BIPOLAR[i] ? 0.0f : 5.0f; }  // where an LFO swings around
-constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J11", "J12", "J13", "J14", "J15", "J16", "J17"};
+constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J14", "J12", "J16", "J11", "J15", "J13", "J17"};
 
 // A V/oct jack was just switched to the sequencer: give that voice an envelope for the VCA
 // (or filter), on CV1 for voice 1 / V/oct A and CV2 for voice 2 / V/oct B. Only when that CV

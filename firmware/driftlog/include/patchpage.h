@@ -418,8 +418,13 @@ function btnCell(b){const f=+V['btn'+(b+1)+'.func'],use=[...trigUsers(34+b),...p
  return `<div class="cell"><div class="top"><span class="pbtn" id="mb${b}" ${f?'':`style="cursor:pointer" title="click = mute CV ${b+1}" onclick="post('/api/mute?i=${b+1}').then(tick)"`}>${b+1}</span><span style="font-weight:400;font-size:11px">${use.length?'&rarr; '+use.join(', '):''}</span></div>
   ${fnSelect('btn',b)}</div>`;}
 const VO=['Hold','MIDI 1','MIDI 2','Seq','Samples','Seq 1','Seq 2','MIDI 3','MIDI 4'];
+// Which jack V/oct A (0) and B (1) really use: 0 = the left one (J22), 1 = the right one (J23). It
+// depends on the pairing setting. v3.35.2: this page always drew B on the left, but with the
+// default pairing (IN L with the left jack) A comes out there.
+let STRAIGHT=false;  // true = the other pairing, L>J23 R>J22
+const voctCol=o=>STRAIGHT?1-o:o;
 function voctPanel(o){const k=o?'voct.b':'voct.a',f=+V[k],c='var(--pitch)';
- return `<div class="mod" style="--c:${c}"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
+ return `<div class="mod" style="--c:${c}"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${voctCol(o)?'right':'left'} jack (${voctCol(o)?'J23':'J22'})</span></div>
  <div class="seg" style="margin-top:10px">${[[0],[1],[2],...(+V['midi.voices']>3||f>6?[[7],[8]]:[]),[seqV(1,o),'Seq 1'],[seqV(2,o),'Seq 2'],[4]].map(([i,l])=>`<span class="${i==f||(l&&vSeq(o)==+l[4])?'on':''}" onclick="setv('${k}',${i}).then(render)">${l||VO[i]}</span>`).join('')}</div>
  <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>
  <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The pitch of a sequencer, 1 V/oct.','Drum samples from the SD card, set up under Samples below. This jack goes to a mixer, not to a VCO. Set SW3 to &minus;5..+5 V.','','','MIDI voice 3, 1 V/oct.','MIDI voice 4, 1 V/oct.'][vSeq(o)?3:f]||''}</p></div>`;}
@@ -527,7 +532,7 @@ function drawOct(l){for(const o of [0,1]){const e=$('oct'+o);if(!e||document.act
 function drawSw3(){if(S.bipolar===undefined)return;$('sw30').classList.toggle('on',!S.bipolar);$('sw31').classList.toggle('on',!!S.bipolar);}
 const N8=[0,1,2,3,4,5,6,7];
 function drawRack(){knN=0;$('rBtn').innerHTML=N8.map(btnCell).join('');$('rGate').innerHTML=N8.map(gateCell).join('');$('rCv').innerHTML=N8.map(cvCard).join('');
- $('ed').innerHTML=modPanel(SELM);$('rIo').innerHTML=voctPanel(1)+voctPanel(0)+adcPanel(0)+adcPanel(1);
+ $('ed').innerHTML=modPanel(SELM);$('rIo').innerHTML=(STRAIGHT?voctPanel(1)+voctPanel(0):voctPanel(0)+voctPanel(1))+adcPanel(0)+adcPanel(1);
  $('advBtn').textContent=ADV?'Hide advanced':'Advanced';$('rAdv').innerHTML=ADV?seqPanel(1)+seqPanel(2)+clockPanel()+midiPanel():'';drawSmp();
  ['ed','rIo','rAdv'].forEach(x=>initKnobs($(x)));N8.forEach(i=>drawScope(i,'c'));drawScope(SELM);drawSteps(SELM);drawSw3();}
 // ---------------------------------------------------------------- cables (internal modulation)
@@ -678,7 +683,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  for(let i=0;i<8;i++){const x=COLX(i);h+=`<g class="blk"><circle cx="${x}" cy="${yb+60}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><circle id="jl${i}" cx="${x}" cy="${yb+34}" r="5" style="fill:var(--raise2)"/>
   <text x="${x}" y="${yb+92}" text-anchor="middle" style="font-size:11px">CV${i+1}</text><text x="${x}" y="${yb+106}" text-anchor="middle" style="font-size:10px;fill:var(--dim)">${BIP[i]?'±5V':'0-10V'}</text></g>`;
   PORTS['j'+i]={id:'j'+i,x,y:yb+14,dir:'in',kind:'jack'};h+=`<circle cx="${x}" cy="${yb+14}" r="5" style="fill:var(--panel2);stroke:var(--ring)"/>`;}
- [['vb','V/OCT B',0,1],['va','V/OCT A',1,0]].forEach(([id,l,c,o])=>{const x=COLX(c);h+=`<circle cx="${x}" cy="${yb+160}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><text x="${x}" y="${yb+194}" text-anchor="middle" style="font-size:11px">${l}</text>`;
+ [['va','V/OCT A',voctCol(0),0],['vb','V/OCT B',voctCol(1),1]].forEach(([id,l,c,o])=>{const x=COLX(c);h+=`<circle cx="${x}" cy="${yb+160}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><text x="${x}" y="${yb+194}" text-anchor="middle" style="font-size:11px">${l}</text>`;
   h+=port(id,x,yb+132,'in','vin','',{voct:o});});
  h+=`<text x="${COLX(3)}" y="${yb+194}" text-anchor="middle" style="font-size:11px;fill:var(--dim)">MIDI IN (left)</text>`;
  [['alg','L',6,32,22],['arg','R',7,33,23]].forEach(([id,l,c,tr,sr])=>{const x=COLX(c);h+=`<circle cx="${x}" cy="${yb+160}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><text x="${x}" y="${yb+194}" text-anchor="middle" style="font-size:11px">IN ${l}</text>`;
@@ -964,6 +969,7 @@ function drawRun(){if(S.seq)$('runBtn').innerHTML=S.seq.running?'&#9632; Stop':'
 function setLive(on){LIVE=on;localStorage.setItem('live',on?'1':'0');const b=$('liveBtn');if(b){b.textContent=on?'Live: on':'Live: off';b.classList.toggle('on',on);}}
 async function poll(){if(!document.hidden){try{await tick();}catch(e){}}setTimeout(poll,LIVE?700:10000);}
 async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abort(),3000);S=await (await fetch('/api/status',{signal:ac.signal})).json();clearTimeout(t);}catch(e){return}
+ if((S.swap===false)!=STRAIGHT){STRAIGHT=!STRAIGHT;render();}
  const cv=S.cv||[],tr=S.trig||0,gt=S.gates||0;
  for(let i=0;i<8;i++){const v=cv[i]||0,f=Math.min(1,Math.abs(v)/(BIP[i]?5:10));
   for(const l of [$('led'+i),$('cled'+i)])if(l){l.classList.toggle('on',f>0.05);l.style.opacity=0.35+0.65*f;}
@@ -978,7 +984,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
  const hz2n=h=>{if(!(h>0))return '';const m=69+12*Math.log2(h/440),n=Math.round(m),c=Math.round((m-n)*100);return note(n)+' '+(c>=0?'+':'')+c+' ct';};
  (S.ch||[]).forEach((c,k)=>{const a=$('af'+k);if(a){a.textContent=c.signal?c.hz.toFixed(2)+' Hz':'no signal';$('an'+k).textContent=c.signal?hz2n(c.hz):'';
    $('al'+k).classList.toggle('on',!!c.signal);$('am'+k).style.width=Math.min(100,(c.vpp||0)/3*100)+'%';}
-  const j=S.swap===false?k:1-k,vv=$('vv'+j);if(vv)vv.textContent=+V[j?'voct.b':'voct.a']==4?(S.smp?'playing':'ready'):(c.out>=0?'+':'')+(+c.out).toFixed(3)+' V';const vn=$('vn'+j);if(vn)vn.textContent=c.signal&&+V[j?'voct.b':'voct.a']!=4?'osc: '+hz2n(c.hz):'';});
+  const j=k,vv=$('vv'+j);if(vv)vv.textContent=+V[j?'voct.b':'voct.a']==4?(S.smp?'playing':'ready'):(c.out>=0?'+':'')+(+c.out).toFixed(3)+' V';const vn=$('vn'+j);if(vn)vn.textContent=c.signal&&+V[j?'voct.b':'voct.a']!=4?'osc: '+hz2n(c.hz):'';});
  if(S.midi){const mi=$('midiInfo');if(mi)mi.textContent=S.midi.bytes?`last: ch ${S.midi.last_ch}${S.midi.cc>=0?`, CC ${S.midi.cc} = ${S.midi.cc_val}`:''}, ${Math.round((S.midi.age_ms||0)/1000)} s ago`:'nothing received yet';
   const lm=$('ledMidi');if(lm)lm.classList.toggle('on',S.midi.bytes&&S.midi.age_ms<400);
   if(learnN&&S.midi.cc>=0&&S.midi.cc_val+1000*S.midi.cc!=learnAt){const n=learnN;learnN=0;await setv(`mod${n}.cc`,S.midi.cc);toast(`cable ${n} listens to CC ${S.midi.cc}`);render();}}

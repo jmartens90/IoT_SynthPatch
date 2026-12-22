@@ -65,6 +65,18 @@ inline void putSlot(uint32_t *w, uint32_t dacA, uint32_t dacB, int cvChip, uint1
 inline uint32_t dac8562Frame(int ch, uint16_t code) { return (uint32_t)(0x18 | (ch & 1)) << 16 | code; }  // write + update
 inline uint16_t dac124Frame(int ch, uint16_t code) { return (uint16_t)((ch & 3) << 14 | 1 << 12 | (code & 0x0FFF)); }
 
+// Which DAC chip and channel drive CV output i (0..7 = CV1..CV8, left to right on the panel)?
+// v3.35.2: the jacks do NOT sit on the panel in the order of their part numbers. Left to right
+// they are J10 J14 J12 J16 J11 J15 J13 J17 (positions in the V2 board file). So the left half is
+// chip 0 (IC7), the right half chip 1 (IC11), and in each half the channels come as A, C, B, D.
+// Until v3.35.1 the firmware took them in J-number order: CV2 came out of the 5th jack.
+constexpr int CV_COUNT = 8;
+constexpr int cvChip(int i) { return (i >> 2) & 1; }
+constexpr int cvChannel(int i) { return (i & 1) << 1 | ((i >> 1) & 1); }  // 0 1 2 3 -> A C B D
+// The place of CV i in J-number order (J10 = 0 .. J17 = 7): the bring-up firmware stores its
+// calibration that way.
+constexpr int cvJackIndex(int i) { return cvChannel(i) * 2 + cvChip(i); }
+
 // Where are we in the ring? The DMA walks through BLOCKS blocks, round and round. `playing` = the
 // block it sends now, `next` = the block we fill next.
 inline int blocksToFill(int next, int playing, int blocks) { return (playing - next + blocks) % blocks; }

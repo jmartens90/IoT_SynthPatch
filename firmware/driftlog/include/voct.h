@@ -26,7 +26,7 @@ const char *jack(int ch);      // "J22" or "J23" for V/oct channel 0/1
 float minVolts();
 float maxVolts();
 
-// The 8 CV outputs J10..J17 (index 0..7). J10, J11, J14, J15 are 0..10 V, the others -5..+5 V.
+// The 8 CV outputs, index 0..7 = CV1..CV8 on the panel. CV1, 2, 5, 6 are 0..10 V, the others -5..+5 V.
 constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, true};
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);

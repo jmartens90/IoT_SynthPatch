@@ -78,6 +78,12 @@ int main() {
       prev = b;
     }
   }
+  // CV1..CV8 = the jacks from left to right. J10 J12 J14 J16 = chip 0 channel A B C D, J11 J13 J15 J17 = chip 1.
+  const int J[CV_COUNT] = {10, 14, 12, 16, 11, 15, 13, 17};
+  for (int i = 0; i < CV_COUNT; i++) {
+    assert(cvChip(i) == (J[i] - 10) % 2 && cvChannel(i) == (J[i] - 10) / 2);
+    assert(cvJackIndex(i) == J[i] - 10);
+  }
   assert(blocksToFill(0, 0, 12) == 0);  // full
   assert(blocksToFill(0, 3, 12) == 3);
   assert(blocksToFill(11, 1, 12) == 2);
