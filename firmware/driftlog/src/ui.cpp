@@ -1415,13 +1415,23 @@ class SweepPage : public MenuPage {
  public:
   explicit SweepPage(Ui &ui) : MenuPage("Piano sweep"), ui_(ui) {
     add(std::make_unique<RunSweep>(*this));
+    add(std::make_unique<Action>("Tune again", [this](Ui &) {
+      sweep_ = VcoSweep{};
+      msg_.clear();
+    }))->showIf([this] { return sweep_.state() == S::Done || sweep_.state() == S::Failed; });
     add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
                                  [this] { return input_; }, [this](int v) { switchInput(v); }));
+    // The key 0 V should give. Starts as the "0 V note" of the MIDI page: how you play it.
+    std::vector<std::string> notes;
+    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("Tune 0 V to", notes, [this] { return ref_ - 24; }, [this](int v) { ref_ = 24 + v; }))
+        ->showIf([this] { return !sweep_.running() && !wanted_; });
   }
   bool keepAwake() const override { return sweep_.running(); }
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
     msg_.clear();
+    ref_ = std::min(72, std::max(24, (int)ui.settings().midi.zeroNote));
     open();
     ui.host().calMute(true);  // an LFO on the FM input would spoil every reading
   }
@@ -1447,7 +1457,8 @@ class SweepPage : public MenuPage {
     const float v = sweep_.running() ? sweep_.volts() : 0.0f;
     if (v != out_) ui_.host().trimVolts(input_, out_ = v);
 
-    graph(c, y + 4, 84);
+    if (sweep_.state() == S::Idle && !wanted_) tuneView(c, in, y);
+    else graph(c, y + 4, 84);
     text(c, l, in, y + 94);
     c.hline(0, y + 130, Canvas::W, col::LINE);
     return 133;
@@ -1475,6 +1486,24 @@ class SweepPage : public MenuPage {
     } else {
       wanted_ = true;
     }
+  }
+
+  // v3.31.1 before the sweep: tune the oscillator while the jack sits at 0 V. Not needed for the
+  // measurement itself (that compares every key with 0 V), but then the keys in the logfile are
+  // the ones you will play.
+  void tuneView(Canvas &c, const UiLive::Input &in, int y) {
+    c.text(8, y + 4, "Tune 0 V to " + noteName(ref_) + " with the VCO's knob", col::TEXT);
+    if (!in.valid || in.hz <= 0) return;
+    const double midi = 69 + 12 * std::log2(in.hz / 440.0), off = (midi - ref_) * 100;
+    const uint16_t cc = std::fabs(off) <= 2 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
+    c.text(8, y + 32, noteName((int)std::lround(midi)), col::TEXT, Font::Big);
+    if (std::fabs(off) < 1200) c.text(110, y + 32, fmt("%+.1f ct", off), cc, Font::Big);
+    else c.text(110, y + 40, fmt("%+.1f octaves off", off / 1200), cc);
+    // A needle: the middle is right, the ends are 50 cents away
+    const int mid = Canvas::W / 2, half = 140, x = mid + (int)std::lround(std::min(50.0, std::max(-50.0, off)) / 50 * half);
+    c.hline(mid - half, y + 80, 2 * half + 1, col::LINE);
+    c.vline(mid, y + 74, 13, col::DIM);
+    c.fillRect(x - 1, y + 74, 3, 13, cc);
   }
 
   // One bar per key, up = too high. The scale follows the largest error (at least 5 cents).
@@ -1534,8 +1563,7 @@ class SweepPage : public MenuPage {
           const int lo = std::max<int>(VcoSweep::LOW, z - (l.bipolar ? 60 : 0));
           const int hi = std::min<int>(VcoSweep::HIGH, z + (l.bipolar ? 60 : 120));
           c.text(8, y, "0 V = " + noteName(z) + ", sweeps " + noteName(lo) + ".." + noteName(hi), col::TEXT);
-          if (msg_.empty() && hi - lo + 1 < VcoSweep::KEYS)
-            c.text(8, y + 17, l.bipolar ? "all 88 keys: tune 0 V to C3..A5" : "SW3 at 0..10 V: no lower keys", col::DIM);
+          if (msg_.empty() && !l.bipolar) c.text(8, y + 17, "SW3 at 0..10 V: no lower keys", col::DIM);
         }
         if (!msg_.empty()) c.text(8, y + 17, msg_, col::DIM);
     }
@@ -1581,7 +1609,7 @@ class SweepPage : public MenuPage {
   Ui &ui_;
   VcoSweep sweep_;
   VoctFunc tookFrom_ = VoctFunc::Drift;
-  int input_ = 0;
+  int input_ = 0, ref_ = 36;
   bool wanted_ = false;
   float out_ = NAN;  // the voltage on the jack now
   std::string msg_;

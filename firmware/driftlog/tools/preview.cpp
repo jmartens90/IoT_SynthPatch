@@ -363,6 +363,10 @@ int main(int argc, char **argv) {
   l.drift[0].external = false;
   l.bipolar = true;
   ui.openTool(true);
+  host.trimV = 0;
+  l.in[0] = {true, 65.9f, 2.0f, 999};
+  ui.draw(c, l);
+  save(c, dir + "36_sweep_tune.ppm");
   ui.press();
   for (int k = 1; k < 1500; k++) {
     float v = std::isnan(host.trimV) ? 0 : host.trimV;
