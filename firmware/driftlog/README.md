@@ -355,3 +355,11 @@ is a gate (10 V on 0..10 V jacks, +5 V on ±5 V jacks). Mute buttons work per ja
 On the module: CV page > Retrigger, Cycle, Level, Jack plays, Jack output. On the web: drag
 cables on the Patch cables tab, or use the selects in each rack panel. `/api/status` has `eor` and
 `eoc` bit masks.
+
+## v3.15: calmer web style
+
+Warm off-white "paper" with black ink by default (dark mode = warm near-black), one accent colour
+(cable red) for what is active, muted colours only for the module types, 1 px borders and 3 px
+corners, no glows or shadows, a serif for headings. The Rack tab puts the 8 modules in the main
+workspace and the module's own hardware (clock, MIDI, V/oct jacks, gates, mutes, audio in) in a
+narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing one red.

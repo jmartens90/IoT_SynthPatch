@@ -19,42 +19,48 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SynthPatch</title>
 <style>
-/* SynthPatch's own look (v3.13): dark graphite panels like a eurorack case, light mode for
-   daylight, colour only where it means something (the module type), LED-segment sliders. */
-:root{--bg:#16181b;--panel:#202328;--panel2:#191b1f;--raise:#2a2e34;--raise2:#33383f;--line:#30343b;--txt:#e7e4dd;--dim:#8d929a;
- --hi:#4cc9c0;--lfo:#4cc9c0;--env:#e0679b;--gate:#a3d45a;--clk:#e9c74a;--pitch:#6aa0ff;--mod:#a78bfa;--fix:#cfd3da;--off:#5c6169;
- --seg:#2c3036;--jack:#0d0e10;--ring:#7d838c;--grid:#2c3036;--cell:#24272c;--cell2:#1d2024;--root:#2d3a3a;--rootoff:#222b2b;--now:#30353c;
- --note:#4cc9c0;--noteoff:#2f706b;--notenow:#9ff0e8;--bad:#ff8a8a;--good:#9fe38a;--shadow:#0009}
-:root[data-theme=light]{--bg:#e7e4de;--panel:#f6f4f0;--panel2:#ebe8e2;--raise:#e2dfd8;--raise2:#d7d3cb;--line:#d3cfc7;--txt:#23262b;--dim:#6b7078;
- --hi:#11857e;--lfo:#11857e;--env:#c2407a;--gate:#5b9619;--clk:#a88200;--pitch:#2f6fe0;--mod:#7a59de;--fix:#4a4f57;--off:#a0a5ad;
- --seg:#dedad2;--jack:#2a2c30;--ring:#9aa0a8;--grid:#d8d4cc;--cell:#e9e6e0;--cell2:#dcd8d0;--root:#cfe6e3;--rootoff:#c4d6d3;--now:#d6e0e8;
- --note:#11857e;--noteoff:#86bdb8;--notenow:#0b5a55;--bad:#c0392b;--good:#2e7d32;--shadow:#0003}
+/* SynthPatch's own look (v3.15): warm off-white paper with crisp black ink, one accent (cable red),
+   muted colours only where they mean something (the module type), 1px borders and small radii,
+   a serif for headings, LED-segment sliders. Dark mode: warm near-black with the same rules. */
+:root{--bg:#f4f1ea;--panel:#fbfaf6;--panel2:#ebe7de;--raise:#e6e1d6;--raise2:#d8d2c5;--line:#cfc8ba;--txt:#17150f;--dim:#6d685e;
+ --hi:#c0392b;--lfo:#4f6d7a;--env:#7a6a3c;--gate:#5d7a4a;--clk:#8a7a5a;--pitch:#3f5f86;--mod:#6e5a73;--fix:#4a463f;--off:#a49e92;
+ --seg:#ddd7cb;--jack:#17150f;--ring:#8f897d;--grid:#ddd7cb;--cell:#efebe3;--cell2:#e2ddd2;--root:#efe0da;--rootoff:#dfd2cc;--now:#e3ded3;
+ --note:#17150f;--noteoff:#8f897d;--notenow:#c0392b;--bad:#b03a2e;--good:#3f7a3a;--shadow:transparent;
+ --serif:Georgia,"Iowan Old Style","Palatino Linotype","Times New Roman",serif}
+:root[data-theme=dark]{--bg:#141311;--panel:#1c1b18;--panel2:#121110;--raise:#26241f;--raise2:#302d27;--line:#34312b;--txt:#f1ede4;--dim:#9a948a;
+ --hi:#e0533f;--lfo:#8fb0bd;--env:#c4b07a;--gate:#9dbb86;--clk:#c9b68c;--pitch:#8aa6c9;--mod:#b49cb8;--fix:#d8d3c8;--off:#6e6a62;
+ --seg:#2e2b26;--jack:#000;--ring:#8a857b;--grid:#2e2b26;--cell:#1f1e1a;--cell2:#191815;--root:#2a201d;--rootoff:#221b19;--now:#2b2924;
+ --note:#f1ede4;--noteoff:#77726a;--notenow:#e0533f;--bad:#ff8a7a;--good:#9dbb86;--shadow:transparent}
 *{box-sizing:border-box}
 body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
 header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;position:sticky;top:0;z-index:20;min-height:48px}
-h1{font-size:14px;margin:0;letter-spacing:3px;font-weight:800;align-self:center}h1 span{font-weight:300;color:var(--hi)}
-h2{font-size:11px;margin:22px 0 8px;color:var(--dim);letter-spacing:2px;font-weight:600;text-transform:uppercase}
-nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:14px}
-nav a.on{color:var(--txt);background:var(--raise2)}nav a:hover:not(.on){color:var(--txt)}
+h1{font:700 19px var(--serif);margin:0;letter-spacing:0;align-self:center}h1 span{font-style:italic;font-weight:400;color:var(--hi)}
+h2{font:italic 400 17px var(--serif);margin:22px 0 10px;color:var(--txt)}
+nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:3px}
+nav a.on{color:var(--txt);box-shadow:inset 0 -2px 0 var(--hi)}nav a:hover:not(.on){color:var(--txt)}
 #pname{margin-left:auto;display:flex;gap:8px;align-items:center}
-#themeBtn{align-self:center;border-radius:14px;padding:5px 12px}
-main{padding:6px 18px 40px}
-button,select,input{background:var(--raise);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:inherit}
-button{cursor:pointer}button:hover{background:var(--raise2)}button.pri{background:var(--hi);border-color:var(--hi);color:var(--panel);font-weight:700}button.pri:hover{filter:brightness(1.1)}
+#themeBtn{align-self:center;border-radius:3px;padding:5px 12px}
+main{padding:6px 18px 40px}section{scroll-margin-top:60px}
+button,select,input{background:var(--raise);color:var(--txt);border:1px solid var(--line);border-radius:3px;padding:6px 10px;font:inherit}
+button{cursor:pointer}button:hover{background:var(--raise2)}button.pri{background:var(--txt);border-color:var(--txt);color:var(--bg);font-weight:700}button.pri:hover{filter:brightness(1.1)}
 button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .hint{color:var(--dim);font-size:12px}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
 /* ---- rack: each module is a panel with a coloured edge and two screws */
 .rack{display:flex;flex-wrap:wrap;gap:10px}
-.mod{width:232px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 12px 12px 16px;position:relative;overflow:hidden}
-.mod::after{content:"";position:absolute;right:8px;top:8px;width:7px;height:7px;border-radius:50%;background:var(--raise2);box-shadow:inset 0 0 0 2px var(--line)}
+.rackwrap{display:grid;grid-template-columns:1fr 264px;gap:18px;align-items:start}
+.side{display:flex;flex-direction:column;gap:0;border:1px solid var(--line);background:var(--panel);position:sticky;top:60px}
+.side .mod{width:auto;border:0;border-bottom:1px solid var(--line);border-radius:0;background:none}
+.side .mod:last-child{border-bottom:0}
+@media(max-width:900px){.rackwrap{grid-template-columns:1fr}.side{position:static}}
+.mod{width:232px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px 12px 12px 16px;position:relative;overflow:hidden}
 .mod .bar{position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
-.mh{display:flex;align-items:center;gap:8px;padding-right:12px}.mh b{font-size:13px;letter-spacing:2px;font-weight:800}.mh .rng{color:var(--dim);font-size:11px;margin-left:auto}
+.mh{display:flex;align-items:center;gap:8px;padding-right:12px}.mh b{font:700 16px var(--serif)}.mh .rng{color:var(--dim);font-size:11px;margin-left:auto}
 .led{width:9px;height:9px;border-radius:50%;background:var(--raise2);display:inline-block;flex:none}
-.led.on{background:var(--c,var(--gate));box-shadow:0 0 6px var(--c,var(--gate))}
+.led.on{background:var(--c,var(--gate))}
 .modes{display:flex;flex-wrap:wrap;gap:3px;margin:10px 0}
-.chip{font-size:11px;padding:3px 7px;background:var(--raise);color:var(--dim);cursor:pointer;flex:1 1 auto;text-align:center;border-radius:10px}
+.chip{font-size:11px;padding:3px 7px;background:var(--raise);color:var(--dim);cursor:pointer;flex:1 1 auto;text-align:center;border-radius:3px}
 .chip:hover{color:var(--txt)}.chip.on{background:var(--panel2);color:var(--c,var(--hi));box-shadow:inset 0 0 0 1px var(--c,var(--hi));font-weight:700}
-.scope{width:100%;height:58px;background:var(--panel2);display:block;border-radius:4px}
+.scope{width:100%;height:58px;background:var(--panel2);display:block;border-radius:3px}
 .knobs{display:flex;flex-direction:column;gap:9px;margin-top:10px}
 /* LED-segment slider: unlit segments, lit ones in the module colour, a thin bar as the handle */
 .sld{display:grid;grid-template-columns:54px 1fr 64px;align-items:center;gap:8px;cursor:ew-resize;touch-action:none}
@@ -70,40 +76,40 @@ button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .jack{margin-top:12px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim)}
 .hole{width:16px;height:16px;border-radius:50%;background:var(--jack);border:3px solid var(--ring);flex:none}
 .meter{flex:1;height:6px;background:var(--panel2);position:relative;overflow:hidden;border-radius:3px}.meter i{position:absolute;top:0;bottom:0;background:var(--c)}
-.shapes{display:flex;gap:3px}.shapes svg{width:30px;height:20px;background:var(--raise);cursor:pointer;border-radius:4px}
+.shapes{display:flex;gap:3px}.shapes svg{width:30px;height:20px;background:var(--raise);cursor:pointer;border-radius:3px}
 .shapes svg path{stroke:var(--dim)!important}.shapes svg.on{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--c,var(--hi))}.shapes svg.on path{stroke:var(--c,var(--hi))!important}
 .small{font-size:11px}.tog{cursor:pointer;flex:0 0 auto}
 /* ---- patch view */
-#pv{width:100%;max-width:1240px;background:var(--panel2);display:block;touch-action:none;border-radius:8px;border:1px solid var(--line)}
+#pv{width:100%;max-width:1240px;background:var(--panel2);display:block;touch-action:none;border-radius:3px;border:1px solid var(--line)}
 .blk rect.b{fill:var(--panel);stroke:var(--line)}.blk text{fill:var(--txt);font-size:12px}.blk text.t{font-weight:800;letter-spacing:2px;font-size:11px;fill:var(--dim)}
 .port{cursor:crosshair}.port circle.o{fill:var(--jack);stroke:var(--ring);stroke-width:2}.port:hover circle.o{stroke:var(--txt)}
 .port.ok circle.o{stroke:var(--hi);stroke-width:3}.port text{font-size:11px;fill:var(--dim)}
 .cable{fill:none;stroke-width:4;stroke-linecap:round;opacity:.9;cursor:pointer}.cable:hover,.cable.sel{stroke-width:7;opacity:1}
 .cable.fixed{stroke:var(--ring);stroke-width:2;stroke-dasharray:4 5;pointer-events:none;opacity:.5}
 .mblk{cursor:pointer}.mblk:hover rect.b{fill:var(--raise)}
-#pop{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;box-shadow:0 8px 30px var(--shadow);display:none;min-width:250px}
+#pop{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--txt);border-radius:3px;padding:14px;display:none;min-width:250px}
 #pop .x{position:absolute;right:10px;top:6px;cursor:pointer;color:var(--dim);font-size:16px}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--hi);color:var(--panel);padding:8px 16px;font-weight:700;display:none;z-index:60;border-radius:16px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--txt);color:var(--bg);padding:8px 16px;font-weight:700;display:none;z-index:60;border-radius:3px}
 /* ---- sequencer grid */
-.seqtop{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+.seqtop{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
 .seqtop .sld{grid-template-columns:90px 1fr 80px;max-width:none}
-.seg{display:flex;gap:3px;flex-wrap:wrap}.seg span{flex:1;text-align:center;padding:5px 4px;background:var(--raise);color:var(--dim);cursor:pointer;font-size:12px;border-radius:10px}
+.seg{display:flex;gap:3px;flex-wrap:wrap}.seg span{flex:1;text-align:center;padding:5px 4px;background:var(--raise);color:var(--dim);cursor:pointer;font-size:12px;border-radius:3px}
 .seg span{white-space:nowrap}.seg span:hover{color:var(--txt)}.seg span.on{background:var(--panel2);color:var(--hi);box-shadow:inset 0 0 0 1px var(--hi);font-weight:700}
 .seqrow{display:flex;gap:14px;flex-wrap:wrap;align-items:center}.seqrow>div{display:flex;align-items:center;gap:8px}.seqrow label{font-size:11px;color:var(--dim)}
-#roll2{width:100%;height:470px;display:block;margin-top:6px;cursor:pointer;touch-action:none;border-radius:8px}
+#roll2{width:100%;height:470px;display:block;margin-top:6px;cursor:pointer;touch-action:none;border-radius:3px}
 /* ---- cards */
 .cats{display:flex;gap:3px;flex-wrap:wrap;margin:6px 0 12px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
-.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;position:relative}
-.card.act{box-shadow:inset 0 0 0 2px var(--hi)}.card h3{margin:0 0 4px;font-size:14px;font-weight:700}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px;position:relative}
+.card.act{box-shadow:inset 0 0 0 2px var(--hi)}.card h3{margin:0 0 4px;font:700 17px var(--serif)}
 .card .cat{font-size:10px;letter-spacing:2px;color:var(--hi);text-transform:uppercase}
 .card .mini{display:flex;gap:3px;margin:8px 0}.card .mini div{flex:1;height:38px;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;border-bottom:3px solid var(--c);border-radius:3px}
 .card .mini div svg{width:22px;height:16px}
 .card .vo{display:flex;gap:6px;font-size:11px;color:var(--dim);margin:6px 0}.card .vo b{color:var(--txt);font-weight:600}
 .card .btns{display:flex;gap:4px;flex-wrap:wrap;margin-top:10px}.card .btns select{max-width:92px;font-size:12px}
 .card p{margin:4px 0;font-size:12px;color:var(--txt);opacity:.85}
-.grp-h{font-size:11px;color:var(--dim);letter-spacing:2px;margin:18px 0 6px;text-transform:uppercase}
-canvas#roll{width:100%;background:var(--panel2);border-radius:6px}.bad{color:var(--bad)}.ok{color:var(--good)}
+.grp-h{font:italic 400 17px var(--serif);color:var(--txt);margin:20px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
+canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var(--bad)}.ok{color:var(--good)}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
@@ -111,8 +117,8 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 <div id="pname"></div><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <section id="rack">
- <h2>Modules. Each one plays the CV jack with its number, unless you patch it to another.</h2>
- <div class="rack" id="mods"></div>
+ <h2>Eight modules. Each plays the CV jack with its number, unless you patch it elsewhere.</h2>
+ <div class="rackwrap"><div class="rack" id="mods"></div><aside class="side" id="side"></aside></div>
  <p class="hint">Sliders: drag or click (Shift = fine), mouse wheel, double-click to type a value. Every change plays at once; "Save" keeps it in the patch.</p>
 </section>
 <section id="cables">
@@ -199,7 +205,7 @@ const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).tri
 let MHEX=[],CT,CP,CM;  // cable colours: trigger, pitch, modulation
 function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
 function setTheme(t){document.documentElement.dataset.theme=t;localStorage.theme=t;themeCols();const b=$('themeBtn');if(b)b.textContent=t=='light'?'\u263E dark':'\u2600 light';if(C['out.mode'])render();}
-document.documentElement.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');themeCols();
+document.documentElement.dataset.theme=localStorage.theme||'light';  // paper first; dark is one click awaythemeCols();
 const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
 const usesTrig=m=>m>=2&&m<=5;
 const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
@@ -301,7 +307,9 @@ function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
  <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
  <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). The input is AC-coupled: audio only, no slow CV.</p></div>`;}
-function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('')+midiPanel()+clockPanel()+gatePanel()+mutePanel()+voctPanel(0)+voctPanel(1)+adcPanel(0)+adcPanel(1);initKnobs($('mods'));for(let i=0;i<8;i++)drawScope(i);}
+// The 8 modules are the workspace; the module's own hardware (MIDI, clock, jacks, buttons) sits in a narrow sidebar
+function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('');
+ $('side').innerHTML=clockPanel()+midiPanel()+voctPanel(0)+voctPanel(1)+gatePanel()+mutePanel()+adcPanel(0)+adcPanel(1);initKnobs($('mods'));initKnobs($('side'));for(let i=0;i<8;i++)drawScope(i);}
 // ---------------------------------------------------------------- cables (internal modulation)
 function mods(){const l=[];for(let n=1;n<=8;n++){const s=+V[`mod${n}.src`];if(s)l.push({n,src:s,cc:+V[`mod${n}.cc`],to:+V[`mod${n}.to`],param:+V[`mod${n}.param`],amount:+V[`mod${n}.amount`]});}return l;}
 const srcName=x=>x.src==1?'CC '+x.cc:C['mod.src'][x.src];
