@@ -77,7 +77,7 @@ void forEachField(patch::Settings &s, F f) {
     PortCfg &pc = s.port[i];  // v3.14 ports: jack n plays ..., module n's retrigger / cycle / level
     f(k("jack"), Field{Field::U8, &pc.jackMod, 0, JACK_NOTHING, MODULE_NAMES});
     f(k("jackout"), Field{Field::U8, &pc.jackOut, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
-    f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT, RETRIG_NAMES});
+    f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT - 1, RETRIG_NAMES});
     f(k("cycle"), Field{Field::U8, &pc.cycle, 0, 1});
     f(k("level"), Field{Field::F32, &pc.level, 0.0f, 1.0f});
     RhythmCfg &r = s.rhythm[i];  // v3.19 Euclid / Drums / Logic

@@ -172,7 +172,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  <p class="hint">Sand = gate/trigger, steel blue = pitch, plum = modulation (slider value + amount &times; source), a module's colour = it plays a jack.
  Each module has inputs <b>trig</b>, <b>retrig</b> (restart now) and <b>mod</b>, and outputs <b>out</b>, <b>inv</b> (inverted), <b>EOR</b> (end of rise) and <b>EOC</b> (end of cycle).
  EOC &rarr; trig of the next module makes a chain; EOC &rarr; its own trig makes it loop. Any output can play any CV jack.
- Click a cable to change or remove it, click a module to set it. Grey dashed = module n on its own jack n. A new module has no jack yet: it can work inside only, or drag its <b>out</b> to any CV jack.
+ Click a cable to change or remove it, click a module to set it. A new module has no cables: patch a gate, button or clock into its <b>trig</b> and its <b>out</b> to any CV jack, or only into other modules (internal). S&amp;H: every trigger holds a random voltage, or the signal you patch into its <b>in</b>.
  The first Drum pattern module has four more outputs along its bottom: patch them into the pads of Drum samples.</p>
 </section>
 <section id="patches">
@@ -268,6 +268,15 @@ document.documentElement.dataset.theme=localStorage.theme||'light';  // paper fi
 const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
 const usesTrig=m=>(m>=2&&m<=5)||m==10||m==13;  // Logic: the trigger is input A
 const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
+const NOTRIG=62;  // trigger "None": nothing plugged in (TRIG_NONE in patch.h)
+// A module is called after what it does, "LFO" or "LFO 2" when there are more of them (v3.25.1).
+// Which of the 8 slots it uses only matters inside; the jack it plays is a cable like any other.
+function mName(i){const m=val(i,'mode'),same=N8.filter(j=>val(j,'mode')==m);if(!m)return 'CV '+(i+1);return (m==M.SH?'S&H':C['out.mode'][m])+(same.length>1?' '+(same.indexOf(i)+1):'');}
+const mWhere=i=>mName(i)+(val(i,'mode')&&val(i,'jack')==i&&!val(i,'jackout')?` (CV ${i+1})`:'');
+// The trigger sources with the modules' own names: 16.. end of rise, 24.. end of cycle, 42.. high
+const trigNames=()=>C['out.gate'].map((n,t)=>{const g=t>=16&&t<24?[t-16,'end of rise']:t>=24&&t<32?[t-24,'end of cycle']:t>=42&&t<50?[t-42,'high']:0;return g&&val(g[0],'mode')?mWhere(g[0])+' '+g[1]:n;});
+const retrigNames=()=>['None',...trigNames().slice(0,NOTRIG)];
+const modSrcName=s=>s>=2&&s<=9&&val(s-2,'mode')?mWhere(s-2):s>=14&&s<=21&&val(s-14,'mode')?mWhere(s-14):C['mod.src'][s];
 // ---------------------------------------------------------------- slider widget
 // spec: {k: setting, min, max, log (true = log scale), step, f (number -> text), label, col, mul, on}
 // mul: the shown/edited value = setting x mul (sustain is stored 0..1, shown in %)
@@ -329,7 +338,7 @@ function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
   h+=rs('map',0,100,'map',fPc,100);h+=rs('fill',0,100,'fill',fPc,100);}
  if(m==M.EUC||m==M.DRUM){h+=rs('ratchet',1,4,'ratchet',v=>'x'+Math.round(v));h+=rs('chance',0,100,'chance',fPc,100);}
  if(m==M.LOGIC){const op=val(i,'op');h+=`<div class="trig" style="margin:0">logic <select onchange="setv('${K(i,'op')}',this.value).then(render)">${opts(C['out.op'],0,op)}</select></div>`;
-  if(op<=4)h+=`<div class="trig" style="margin:0">input B <select onchange="setv('${K(i,'inb')}',this.value)">${opts(C['out.gate'],0,val(i,'inb'))}</select></div>`;
+  if(op<=4)h+=`<div class="trig" style="margin:0">input B <select onchange="setv('${K(i,'inb')}',this.value)">${opts(trigNames(),0,val(i,'inb'))}</select></div>`;
   if(op==7||op==8)h+=rs('chance',0,100,'chance',fPc,100);
   if(op==9){h+=`<div class="trig" style="margin:0">compare CV <select onchange="setv('${K(i,'inb')}',this.value)">${opts([1,2,3,4,5,6,7,8].map(n=>'CV '+n),0,val(i,'inb')%8)}</select></div>`;
    h+=knob({k:K(i,'cmp_level'),min:-5,max:10,step:0.05,f:fV,label:'above',unit:'V',col:c});}}
@@ -338,9 +347,9 @@ function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
 function euclid(n,k,r,i){if(n<1||k<=0)return false;if(k>=n)return true;const j=(i+n-(r%n))%n;return (j*k)%n<k;}  // same as rhythm::euclid
 function drawSteps(i){const el=$('st'+i);if(!el)return;const m=val(i,'mode');if(m!=M.EUC){el.innerHTML='';return;}
  const n=val(i,'steps')||1,k=val(i,'hits'),r=val(i,'rotate');let h='';for(let s=0;s<n;s++)h+=`<i class="${euclid(n,k,r,s)?'on':''}"></i>`;el.innerHTML=h;}
-const MODE_HELP={11:'spreads HITS as evenly as possible over STEPS; ROTATE shifts the pattern',12:'one drum of a drum map: MAP moves between styles, FILL adds hits (EOR = accent)',13:'combines trigger A with input B, or a CV against a level',10:'a new random voltage (offset ± range) on every trigger, held until the next',4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
-function modPanel(i){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" style="--c:${c}"><div class="bar"></div>
- <div class="mh"><b>CV ${i+1}</b><i class="led" id="led${i}"></i><span class="rng">${BIP[i]?'−5..+5 V':'0..10 V'}</span></div>
+const MODE_HELP={11:'spreads HITS as evenly as possible over STEPS; ROTATE shifts the pattern',12:'one drum of a drum map: MAP moves between styles, FILL adds hits (EOR = accent)',13:'combines trigger A with input B, or a CV against a level',10:'every trigger takes a new voltage and holds it until the next: random (offset ± range), plus the signal patched into its input. Range 0 = only that signal',4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
+function modPanel(i,free){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" style="--c:${c}"><div class="bar"></div>
+ <div class="mh"><b>${free?mName(i):`CV ${i+1}`}</b><i class="led" id="led${i}"></i><span class="rng">${free?'':BIP[i]?'−5..+5 V':'0..10 V'}</span></div>
  <div class="modes">${C['out.mode'].map((n,k)=>`<span class="chip${k==m?' on':''}" style="--c:${MCOL[k]}" onclick="setMode(${i},${k})">${n}</span>`).join('')}</div>
  <canvas class="scope" id="sc${i}"></canvas>`;
  if(m==M.LFO||m==M.LFOG)h+=`<div class="row" style="margin:6px 0 0"><div class="shapes">${[0,1,2,3].map(s=>`<svg viewBox="0 0 30 20" class="${s==val(i,'shape')?'on':''}" onclick="setv('${K(i,'shape')}',${s}).then(render)"><path d="${shapePath(s,30,20,4)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`).join('')}</div>
@@ -348,16 +357,16 @@ function modPanel(i){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" sty
  if(m==M.EUC)h+=`<div class="steps" id="st${i}"></div>`;
  h+=`<div class="knobs">${modKnobs(i)}</div>`;
  if(MODE_HELP[m]!==undefined)h+=`<p class="hint small">${MODE_HELP[m]}</p>`;
- if(usesTrig(m))h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(C['out.gate'],0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
- if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${opts(C['out.retrig'],0,val(i,'retrig'))}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span>`:''}</div>`;
+ if(usesTrig(m))h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(trigNames(),0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
+ if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${opts(retrigNames(),0,val(i,'retrig'))}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span>`:''}</div>`;
  if(m!=M.OFF)h+=`<div class="knobs">${knob({k:K(i,'level'),min:0,max:100,step:1,mul:100,f:fPc,label:'level',unit:'%',col:c})}</div>`;
  const cs=mods().filter(x=>x.to==i);if(cs.length)h+=`<div class="cables">${cs.map(x=>`<div class="cab" onclick="cablePop(event,${x.n})">${srcName(x)} &rarr; ${C['mod.param'][x.param]} ${amtText(x)}</div>`).join('')}</div>`;
- const jm=val(i,'jack'),jo=val(i,'jackout'),own=jm==i&&jo==0;
+ const jm=val(i,'jack'),jo=val(i,'jackout'),own=jm==i&&jo==0;if(free)return h+'</div>';
  h+=`<div class="jack"><span class="hole"></span>JACK ${i+1}<div class="meter"><i id="mt${i}"></i></div></div>
  <div class="trig">plays <select onchange="setv('${K(i,'jack')}',this.value).then(render)">${opts(C['out.jack'],0,jm)}</select><select ${jm>7?'hidden':''} onchange="setv('${K(i,'jackout')}',this.value).then(render)">${opts(C['out.jackout'],0,jo)}</select></div>
- ${own?'':`<p class="hint small">${jm>7?'Nothing is plugged into this jack (0 V).':`This jack plays module ${jm+1} (${C['out.jackout'][jo]}).`}</p>`}</div>`;return h;}
+ ${own?'':`<p class="hint small">${jm>7?'Nothing is plugged into this jack (0 V).':`This jack plays ${mName(jm)} (${C['out.jackout'][jo]}).`}</p>`}</div>`;return h;}
 // On the rack a module belongs to its CV jack: turning it on also plugs it in again
-function setMode(i,m){const o={[K(i,'mode')]:m};if(m&&!val(i,'mode')&&val(i,'jack')==8)o[K(i,'jack')]=i;setMany(o).then(render);}
+function setMode(i,m){const o={[K(i,'mode')]:m};if(m&&!val(i,'mode')){if(val(i,'jack')==8)o[K(i,'jack')]=i;if(val(i,'gate')==NOTRIG)o[K(i,'gate')]=i;}setMany(o).then(render);}
 function midiPanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>MIDI IN</b><i class="led" id="ledMidi"></i></div>
  <div class="trig">channel <select onchange="setv('midi.channel',this.value)"><option value="0">all</option>${opts(Array.from({length:16},(_,i)=>i+1),1,+V['midi.channel'])}</select></div>
  <div class="trig">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2 (poly)'],1,+V['midi.voices'])}</select></div>
@@ -471,9 +480,9 @@ let SELM=+(localStorage.selm||0),ADV=localStorage.adv=='1';
 function cvCard(i){const m=val(i,'mode'),jm=val(i,'jack'),jo=val(i,'jackout');
  return `<div class="cell cvc${i==SELM?' sel':''}" style="--c:${MCOL[m]}" onclick="pick(${i})"><div class="top">CV ${i+1}<i class="led" id="cled${i}" style="margin-left:auto"></i></div>
   <select onclick="event.stopPropagation()" onchange="SELM=${i};setMode(${i},+this.value)">${opts(C['out.mode'],0,m)}</select>
-  <canvas class="scope" id="csc${i}"></canvas><div class="sum">${modSummary(i)}${usesTrig(m)?`<br>on ${C['out.gate'][val(i,'gate')]}`:''}</div>
+  <canvas class="scope" id="csc${i}"></canvas><div class="sum">${modSummary(i)}${usesTrig(m)?`<br>on ${trigNames()[val(i,'gate')]}`:''}</div>
   <div class="jack" style="margin-top:8px"><span class="hole"></span><div class="meter"><i id="cmt${i}"></i></div></div>
-  <div style="margin-top:4px">${BIP[i]?'&minus;5..+5 V':'0..10 V'}${jm==i&&!jo?'':jm>7?' &middot; '+(m?'internal, not on this jack':'nothing plugged in'):` &middot; module ${jm+1}${jo?' '+C['out.jackout'][jo].toLowerCase():''}`}</div></div>`;}
+  <div style="margin-top:4px">${BIP[i]?'&minus;5..+5 V':'0..10 V'}${jm==i&&!jo?'':jm>7?' &middot; '+(m?'internal, not on this jack':'nothing plugged in'):` &middot; plays ${mName(jm)}${jo?' '+C['out.jackout'][jo].toLowerCase():''}`}</div></div>`;}
 function pick(i){SELM=i;localStorage.selm=i;drawRack();}
 function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=trigUsers(11+n),ns=V[p+'notes']||[],k=+V[p+'steps'],vo=+V[n==2?'voct.b':'voct.a']==3;
  return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>SEQUENCER ${n}</b><span class="rng">${on?(n==1&&+V['seq.source']?'plays the song':k+' x '+C['seq.div'][+V[p+'div']]):'off'}</span></div>
@@ -491,7 +500,7 @@ function drawRack(){knN=0;$('rBtn').innerHTML=N8.map(btnCell).join('');$('rGate'
  ['ed','rIo','rAdv'].forEach(x=>initKnobs($(x)));N8.forEach(i=>drawScope(i,'c'));drawScope(SELM);drawSteps(SELM);drawSw3();}
 // ---------------------------------------------------------------- cables (internal modulation)
 function mods(){const l=[];for(let n=1;n<=8;n++){const s=+V[`mod${n}.src`];if(s)l.push({n,src:s,cc:+V[`mod${n}.cc`],to:+V[`mod${n}.to`],param:+V[`mod${n}.param`],amount:+V[`mod${n}.amount`]});}return l;}
-const srcName=x=>x.src==1?'CC '+x.cc:C['mod.src'][x.src];
+const srcName=x=>x.src==1?'CC '+x.cc:modSrcName(x.src);
 const PUNIT=['Hz','V','V','ms','ms','%','ms','V','V','%'],PDEF=[5,2.5,2.5,500,500,50,500,5,5,50],PMAX=[50,10,10,5000,5000,100,5000,10,10,100];
 const amtText=x=>(x.amount>0?'+':'')+(Math.abs(x.amount)>=100?Math.round(x.amount):x.amount.toFixed(2))+' '+PUNIT[x.param];
 // ---------------------------------------------------------------- the patch-cable view
@@ -526,7 +535,7 @@ const keepPos=()=>localStorage.setItem('npos',JSON.stringify(NPOS));
 function addSeq(x,y){const n=!seqShown(1)?1:!seqShown(2)?2:0;if(!n)return toast('Both sequencers are already here');NPOS['s'+n+'on']=1;
  if(x!==undefined)NPOS['s'+n]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-92,y-20))};keepPos();
  if(n==2)setv('seq2.on',1).then(render);else render();toast(`Sequencer ${n} added: drag its gate and pitch to where you want them, click it to edit the steps`);}
-async function removeSeq(n){const o={},t=11+n;N8.forEach(i=>{if(val(i,'gate')==t)o[K(i,'gate')]=i;if(val(i,'retrig')==t+1)o[K(i,'retrig')]=0;if(val(i,'inb')==t)o[K(i,'inb')]=i;if(n==1&&val(i,'mode')==M.SEQP)o[K(i,'mode')]=0;});
+async function removeSeq(n){const o={},t=11+n;N8.forEach(i=>{if(val(i,'gate')==t)o[K(i,'gate')]=NOTRIG;if(val(i,'retrig')==t+1)o[K(i,'retrig')]=0;if(val(i,'inb')==t)o[K(i,'inb')]=NOTRIG;if(n==1&&val(i,'mode')==M.SEQP)o[K(i,'mode')]=0;});
  const vk=n==2?'voct.b':'voct.a';if(+V[vk]==3)o[vk]=0;N8.forEach(i=>{const k=`pad${i+1}.trig`;if(+V[k]==t)o[k]=i;});if(n==2)o['seq2.on']=0;delete NPOS['s'+n+'on'];keepPos();if(Object.keys(o).length)await setMany(o);closePop();}
 
 const PAL=[['seq','Sequencer'],['dsq','Drum sequencer'],['smp','Drum samples'],[M.LFO,'LFO'],[M.ENV,'Envelope'],[M.LOGIC,'Logic gate'],[M.EUC,'Euclid rhythm'],[M.DRUM,'Drum pattern'],[M.SH,'Sample & hold'],[M.GATE,'Gate copy'],[M.CLK,'Clock out'],[M.FIX,'Fixed voltage'],[M.LFOG,'LFO (gated)'],[M.SEQP,'Seq pitch']];
@@ -536,15 +545,18 @@ const smpShown=()=>smpUsed()||!!NPOS.p0on;
 function addSmp(x,y){if(smpShown())return toast('The samples block is already here');NPOS.p0on=1;if(x!==undefined)NPOS.p0={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-nodeH('p0'),y-20))};
  keepPos();render();toast('Samples added: patch triggers into the pads and its output to a V/oct jack, click it to choose the sounds');}
 function toSmp(){location.hash='#rack';setTimeout(async()=>{if(!SMP)await loadSmp();$('rSmp').scrollIntoView({behavior:'smooth',block:'center'});},100);}
-async function addModule(m,x,y){let i=-1;for(let k=0;k<8;k++)if(!val(k,'mode')){i=k;break;}
+// A new module takes one of the 8 slots, but has no cables at all: no gate, no CV jack. Slots 3, 4, 7, 8
+// work in -5..+5 V (best for an LFO or S&H), 1, 2, 5, 6 in 0..10 V. From the back, so that the slots of
+// CV 1, 2.. stay free for the rack.
+async function addModule(m,x,y){const sw=m==M.LFO||m==M.LFOG||m==M.SH,i=(sw?[7,6,3,2,5,4,1,0]:[5,4,1,0,7,6,3,2]).find(k=>!val(k,'mode'))??-1;
  if(i<0)return toast('All 8 modules are in use: remove one first (click it, then Remove)');
  if(x!==undefined){NPOS['m'+i]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-92,y-20))};keepPos();}
- const o={[K(i,'mode')]:m};if(val(i,'jack')==i)o[K(i,'jack')]=8;  // a new module starts without a cable
+ const o={[K(i,'mode')]:m};if(val(i,'jack')==i)o[K(i,'jack')]=8;if(usesTrig(m))o[K(i,'gate')]=NOTRIG;if(m==M.LOGIC)o[K(i,'inb')]=NOTRIG;
  if(m==M.DRUM||m==M.EUC)o[K(i,'div')]=14;  // rhythms count in 1/16 steps
  await setMany(o);
- toast(`Module ${i+1} is now ${C['out.mode'][m]}. It is internal: drag its "out" to a CV jack or to another module`);render();}
-async function removeModule(i){const o={[K(i,'mode')]:0};N8.forEach(j=>{if(val(j,'jack')==i&&j!=i)o[K(j,'jack')]=8;});if(val(i,'jack')==8)o[K(i,'jack')]=i;
- await setMany(o);closePop();toast(`Module ${i+1} removed`);}
+ toast(`${mName(i)} added, nothing plugged in yet: `+(m==M.SH?'drag a gate, button or clock to its "trig"; its "out" goes to a CV jack or into another module':(usesTrig(m)?'drag a trigger to its "trig" and ':'drag ')+'its "out" to a CV jack or another module'));render();}
+async function removeModule(i){const nm=mName(i),o={[K(i,'mode')]:0,[K(i,'gate')]:i};mods().forEach(x=>{if(x.to==i||x.src==14+i||x.src==2+i)o[`mod${x.n}.src`]=0;});N8.forEach(j=>{if(j!=i&&[16+i,24+i,42+i].includes(val(j,'gate')))o[K(j,'gate')]=NOTRIG;});N8.forEach(j=>{if(val(j,'jack')==i&&j!=i)o[K(j,'jack')]=8;});if(val(i,'jack')==8)o[K(i,'jack')]=i;
+ await setMany(o);closePop();toast(`${nm} removed`);}
 function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';const H=1120;fitPatch(sv,H);
  // ---- the panel: top row (buttons, gate jacks)
  h+=`<rect class="panelrow" x="${COLX(0)-60}" y="6" width="${COLX(7)-COLX(0)+120}" height="170" rx="3"/><text x="${COLX(0)-50}" y="24" class="small" style="fill:var(--dim);letter-spacing:2px">BUTTONS</text><text x="${COLX(0)-50}" y="100" class="small" style="fill:var(--dim);letter-spacing:2px">GATE IN</text>`;
@@ -583,9 +595,9 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
   h+=port('ps',x+NW,yy+26,'out','pitch','out',{voct:4});}
  for(let i=0;i<8;i++){const m=val(i,'mode');if(!m)continue;used++;const {x:X1,y:yy}=nodePos('m'+i),W1=NW,rt=m==M.ENV||m==M.LFO||m==M.LFOG;
   h+=`<g class="blk mblk" data-n="m${i}"><rect class="b" x="${X1}" y="${yy}" width="${W1}" height="${nodeH('m'+i)}"/><rect x="${X1}" y="${yy}" width="${W1}" height="3" fill="${MHEX[m]}"/>
-   <text x="${X1+56}" y="${yy+24}" style="font-weight:800">MODULE ${i+1}</text><text x="${X1+150}" y="${yy+24}" style="fill:${MHEX[m]}" class="small">${C['out.mode'][m]}${+V[K(i,'cycle')]&&m==M.ENV?' &middot; cycle':''}</text>
+   <text x="${X1+56}" y="${yy+24}" style="font-weight:800">${mName(i).toUpperCase()}${+V[K(i,'cycle')]&&m==M.ENV?'<tspan class="small" style="font-weight:400;fill:var(--dim)"> cycle</tspan>':''}</text>
    <text x="${X1+56}" y="${yy+44}" class="small" style="fill:var(--dim)">${m==M.ENV?`A${Math.round(val(i,'attack_ms'))} D${Math.round(val(i,'decay_ms'))} S${Math.round(val(i,'sustain')*100)}% R${Math.round(val(i,'release_ms'))}`:modSummary(i)}</text>${modIcon(i,X1+96,yy+54,110,30)}</g>`;
-  h+=port('t'+i,X1,yy+22,'in','trigin',usesTrig(m)?'trig':'',{mod:i});h+=m==M.LOGIC?port('b'+i,X1,yy+46,'in','trigin',val(i,'op')<=4?'B':'',{mod:i,isB:1}):port('r'+i,X1,yy+46,'in','retrigin',rt?'retrig':'',{mod:i});h+=port('i'+i,X1,yy+70,'in','modin','mod',{mod:i});
+  h+=port('t'+i,X1,yy+22,'in','trigin',usesTrig(m)?'trig':'',{mod:i});h+=m==M.LOGIC?port('b'+i,X1,yy+46,'in','trigin',val(i,'op')<=4?'B':'',{mod:i,isB:1}):port('r'+i,X1,yy+46,'in','retrigin',rt?'retrig':'',{mod:i});h+=port('i'+i,X1,yy+70,'in','modin',m==M.SH?'in':'mod',{mod:i});
   h+=port('o'+i,X1+W1,yy+16,'out','mod','out',{src:14+i,from:i,jo:0,trig:42+i});h+=port('n'+i,X1+W1,yy+36,'out','sig','inv',{from:i,jo:1});
   h+=port('e'+i,X1+W1,yy+56,'out','trig','EOR',{trig:16+i,from:i,jo:2});h+=port('c'+i,X1+W1,yy+76,'out','trig','EOC',{trig:24+i,from:i,jo:3});
   if(i==drumMod())['kick','snare','closed','open'].forEach((l,k)=>{const x=X1+46+k*58;h+=`<text x="${x}" y="${yy+103}" text-anchor="middle" class="small">${l}</text>`+port('d'+k,x,yy+114,'out','trig','',{trig:50+k,down:1});});}
@@ -604,7 +616,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  let cab='';
  const JP=['o','n','e','c'];  // a jack plays one of these four module outputs
  for(let j=0;j<8;j++){const m=+V[K(j,'jack')],jo=+V[K(j,'jackout')];if(m>7||!val(m,'mode'))continue;
-  cab+=m==j&&jo==0?cable('o'+j,'j'+j,cssv('--ring'),'fixed',`jack:${j}`):cable(JP[jo]+m,'j'+j,jo>=2?CT:MHEX[val(m,'mode')],'',`jack:${j}`);}
+  cab+=cable(JP[jo]+m,'j'+j,jo>=2?CT:MHEX[val(m,'mode')],'',`jack:${j}`);}
  const trigPort=t=>Object.values(PORTS).find(p=>p.trig===t);  // 42..49 = a module's own output: a trigger while it is above 1 V
  if(smpShown()&&+V['drum.on']&&+V['drum.pads'])for(let i=0;i<8;i++)if(V[`pad${i+1}.file`]&&lane(i))cab+=cable('q'+i,'p'+i,cssv('--ring'),'fixed','');  // built in, see "plays the sample pads"
  if(smpShown())for(let i=0;i<8;i++){const src=V[`pad${i+1}.file`]&&trigPort(+V[`pad${i+1}.trig`]);if(src)cab+=cable(src.id,'p'+i,CT,'',`pad:${i}`);}
@@ -623,6 +635,7 @@ function modSummary(i){const m=val(i,'mode');
  if(m==M.FIX)return fV(val(i,'fixed'));if(m==M.CLK)return 'every '+C['out.div'][val(i,'div')];
  if(m==M.EUC)return `${val(i,'hits')} in ${val(i,'steps')}`+(val(i,'rotate')?` rot ${val(i,'rotate')}`:'');
  if(m==M.DRUM)return `${C['out.voice'][val(i,'voice')]}  fill ${Math.round(val(i,'fill')*100)}%`;
+ if(m==M.SH){const c=mods().find(x=>x.to==i&&x.param==2);return c?'holds '+srcName(c)+(val(i,'depth')?' + random':''):'random ±'+val(i,'depth').toFixed(1)+' V';}
  if(m==M.LOGIC)return C['out.op'][val(i,'op')];return MODE_HELP[m]||'';}
 function modIcon(i,x,y,w,h){const m=val(i,'mode');let d='';if(m==M.LFO||m==M.LFOG)d=shapePath(val(i,'shape'),w,h,3);else if(m==M.ENV)d=envPath(i,w,h).d;else return '';
  return `<path transform="translate(${x-40},${y})" d="${d}" stroke="${MHEX[m]}" stroke-width="2" fill="none" opacity=".8"/>`;}
@@ -660,14 +673,14 @@ async function connect(s,t,ev){
  if(s.seq==2&&!+V['seq2.on']&&!+V['seq.source'])await setv('seq2.on',1);  // using sequencer 2 turns it on (with a song, voice 2 of the song)
  if(t.kind=='gin'){await setv(t.key,s.gate+1);toast(`Gate ${s.gate+1}: ${t.key=='gatein.clock'?'every pulse moves the clock on':t.key=='gatein.reset'?'back to step 1':'the clock runs while it is high'}`);render();return;}
  if(t.kind=='jack'){const j=+t.id.slice(1);await setMany({[K(j,'jack')]:s.from,[K(j,'jackout')]:s.jo});
-  toast(`CV ${j+1} jack plays module ${s.from+1}: ${C['out.jackout'][s.jo]}`);render();return;}
- if(t.kind=='retrigin'){await setv(K(t.mod,'retrig'),s.trig+1);toast(`${C['out.gate'][s.trig]} restarts module ${t.mod+1}`);render();return;}
+  toast(`CV ${j+1} jack plays ${mName(s.from)}: ${C['out.jackout'][s.jo]}`);render();return;}
+ if(t.kind=='retrigin'){await setv(K(t.mod,'retrig'),s.trig+1);toast(`${trigNames()[s.trig]} restarts ${mName(t.mod)}`);render();return;}
  if(t.kind=='modin')return modCable(s,t,ev);
- if(t.isB){await setv(K(t.mod,'inb'),s.trig);toast(`${C['out.gate'][s.trig]} is input B of module ${t.mod+1}`);render();return;}
- if(t.kind=='padin'){await setv(`pad${t.pad+1}.trig`,s.trig);const f=V[`pad${t.pad+1}.file`];toast(`${C['pad.trig'][s.trig]} plays pad ${t.pad+1}: ${f||'click the block to choose its sound'}`);render();return;}
+ if(t.isB){await setv(K(t.mod,'inb'),s.trig);toast(`${trigNames()[s.trig]} is input B of ${mName(t.mod)}`);render();return;}
+ if(t.kind=='padin'){await setv(`pad${t.pad+1}.trig`,s.trig);const f=V[`pad${t.pad+1}.file`];toast(`${trigNames()[s.trig]} plays pad ${t.pad+1}: ${f||'click the block to choose its sound'}`);render();return;}
  if(t.kind=='trigin'){const i=t.mod,m=val(i,'mode'),o={[K(i,'gate')]:s.trig};let msg='';
-  if(!usesTrig(m)){const nm=m==M.LFO?M.LFOG:(m==M.OFF?M.ENV:M.GATE);o[K(i,'mode')]=nm;msg=` (CV ${i+1} is now ${C['out.mode'][nm]})`;}
-  await setMany(o);toast(`${C['out.gate'][s.trig]} triggers CV ${i+1}`+msg);}
+  if(!usesTrig(m)){const nm=m==M.LFO?M.LFOG:(m==M.OFF?M.ENV:M.GATE);o[K(i,'mode')]=nm;msg=` (it is now: ${C['out.mode'][nm]})`;}
+  await setMany(o);toast(`${trigNames()[s.trig]} triggers ${mName(i)}`+msg);}
  if(s.kind=='pitch'){const o={[t.voct?'voct.b':'voct.a']:s.voct};
   if(s.voct==4)N8.forEach(i=>{const k=`pad${i+1}.out`;if(+V[k]==1-t.voct)o[k]=+V[t.voct?'voct.a':'voct.b']==4?2:t.voct;});  // pads that only play on the other jack play here too
   await setMany(o);toast(`V/oct ${t.voct?'B':'A'} plays ${C['voct.a'][s.voct]}`);}
@@ -676,7 +689,8 @@ async function connect(s,t,ev){
 async function modCable(s,t,ev){let n=0;for(let k=1;k<=8;k++)if(!+V[`mod${k}.src`]){n=k;break;}
  if(!n)return toast('All 8 cables are in use: remove one first');
  const i=t.mod,m=val(i,'mode'),par=m==M.ENV?4:m==M.FIX?8:(m==M.LFO||m==M.LFOG)?0:m==M.SH?2:9;
- const o={[`mod${n}.src`]:s.src,[`mod${n}.to`]:i,[`mod${n}.param`]:par,[`mod${n}.amount`]:PDEF[par]};if(s.src==1)o[`mod${n}.cc`]=S.midi&&S.midi.cc>=0?S.midi.cc:1;
+ const o={[`mod${n}.src`]:s.src,[`mod${n}.to`]:i,[`mod${n}.param`]:par,[`mod${n}.amount`]:m==M.SH?5:PDEF[par]};if(m==M.SH&&!mods().some(x=>x.to==i))o[K(i,'depth')]=0;  // S&H: hold this signal 1:1, without the random part
+ if(s.src==1)o[`mod${n}.cc`]=S.midi&&S.midi.cc>=0?S.midi.cc:1;
  await setMany(o);SEL='mod:'+n;render();cablePop(ev,n);}
 // ---------------------------------------------------------------- pop-ups
 function pop(ev,html){const p=$('pop');p.dataset.ctl='';p.innerHTML='<span class="x" onclick="closePop()">&times;</span>'+html;p.style.display='block';
@@ -688,22 +702,23 @@ function closePop(){$('pop').style.display='none';SEL=null;render();}
 // Which CV jacks play module i: click to plug in or out (none = the module only works inside)
 function jackChips(i){const on=N8.filter(j=>val(j,'jack')==i);return `<div class="row" id="jch"><span class="hint small">plays on</span>${N8.map(j=>`<span class="chip${on.includes(j)?' on':''}" onclick="jackTog(${i},${j})">CV ${j+1}</span>`).join('')}<span class="hint small">${on.length?'':'nothing: internal'}</span></div>`;}
 async function jackTog(i,j){await setMany({[K(j,'jack')]:val(j,'jack')==i?8:i,[K(j,'jackout')]:0});const e=$('jch');if(e)e.outerHTML=jackChips(i);drawPatch();}
-let dragEnd=0;function modPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,modPanel(i).replace('style="','style="border:none;background:none;')+(val(i,'mode')?jackChips(i)+`<div class="row"><button class="bad" onclick="removeModule(${i})">Remove module ${i+1}</button></div>`:''));setTimeout(()=>{drawScope(i);drawSteps(i);},0);}
+let dragEnd=0;function modPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,modPanel(i,1).replace('style="','style="border:none;background:none;')+(val(i,'mode')?jackChips(i)+`<div class="row"><button class="bad" onclick="removeModule(${i})">Remove ${mName(i)}</button></div>`:''));setTimeout(()=>{drawScope(i);drawSteps(i);},0);}
 function seqPop(ev,n){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,`<div style="width:300px">${seqPanel(n).replace('style="','style="border:none;background:none;width:auto;')}<div class="row"><button class="bad" onclick="removeSeq(${n})">Remove sequencer ${n}</button></div></div>`);}
 function cablePop(ev,n){ev.stopPropagation&&ev.stopPropagation();const x=mods().find(m=>m.n==n);if(!x)return;
  const sp={k:`mod${n}.amount`,min:-PMAX[x.param],max:PMAX[x.param],step:PMAX[x.param]>=100?1:0.01,f:v=>(v>0?'+':'')+(Math.abs(v)>=100?Math.round(v):v.toFixed(2))+' '+PUNIT[x.param],label:'amount',col:'var(--mod)'};
  pop(ev,`<div style="min-width:250px"><b>CABLE ${n}</b>
-  <div class="row">from <b>${x.src==1?'MIDI CC':C['mod.src'][x.src]}</b>${x.src==1?` <input type="number" min="0" max="127" value="${x.cc}" onchange="setv('mod${n}.cc',this.value).then(render)" style="width:60px"> <button onclick="learn(${n})" id="lrn">learn</button>`:''}</div>
-  <div class="row">to <b>CV ${x.to+1}</b> <select onchange="setMany({'mod${n}.param':this.value,'mod${n}.amount':PDEF[this.value]}).then(()=>{render();cablePop(event,${n})})">${opts(C['mod.param'],0,x.param)}</select></div>
+  <div class="row">from <b>${x.src==1?'MIDI CC':modSrcName(x.src)}</b>${x.src==1?` <input type="number" min="0" max="127" value="${x.cc}" onchange="setv('mod${n}.cc',this.value).then(render)" style="width:60px"> <button onclick="learn(${n})" id="lrn">learn</button>`:''}</div>
+  <div class="row">to <b>${mName(x.to)}</b> <select onchange="setMany({'mod${n}.param':this.value,'mod${n}.amount':PDEF[this.value]}).then(()=>{render();cablePop(event,${n})})">${opts(C['mod.param'],0,x.param)}</select></div>
   <div style="width:320px;margin:10px 0">${knob(sp)}</div><p class="hint" style="max-width:320px">value = slider + amount &times; source. Source: CC, mod wheel, velocity 0..1; a CV = its volts / 5; bend -1..+1.</p>
   <div class="row"><button class="bad" onclick="unplug('mod',${n})">Remove cable</button></div></div>`);}
 function cableInfo(ev,t,n){if(t.startsWith('gatein.'))return pop(ev,`<b>${C[t][+V[t]]}: ${({'gatein.clock':'clock in','gatein.reset':'reset to step 1','gatein.run':'run / stop'})[t]}</b><div class="row"><button class="bad" onclick="setv('${t}',0).then(closePop)">Remove cable</button></div>`);
- const what=t=='pad'?`pad ${n+1} (${esc(V[`pad${n+1}.file`])}) plays on ${C['pad.trig'][+V[`pad${n+1}.trig`]]}`:t=='inb'?`input B of module ${n+1}: ${C['out.gate'][val(n,'inb')]}`:t=='trig'?`the trigger of CV ${n+1}: ${C['out.gate'][val(n,'gate')]}`:t=='jack'?`CV ${n+1} jack plays module ${val(n,'jack')+1}: ${C['out.jackout'][val(n,'jackout')]}`
-  :t=='retrig'?`module ${n+1} restarts on ${C['out.retrig'][val(n,'retrig')]}`:`V/oct ${n?'B':'A'}: ${C['voct.a'][+V[n?'voct.b':'voct.a']]}`;
- pop(ev,`<b>${what}</b><p class="hint">${t=='pad'?`Removing it sets the pad back to Gate ${n+1}.`:t=='inb'?'A logic module always has a B input: patch another source onto it to change it.':t=='trig'?`Removing it sets CV ${n+1} back to its own gate jack (Gate ${n+1}).`:t=='jack'?`Removing it leaves jack ${n+1} empty (0 V). The module keeps working inside.`:t=='retrig'?'Removing it: no retrigger input.':'Removing it gives the jack back to pitch hold (the tuner).'}</p>
+ const what=t=='pad'?`pad ${n+1} (${esc(V[`pad${n+1}.file`])}) plays on ${trigNames()[+V[`pad${n+1}.trig`]]}`:t=='inb'?`input B of ${mName(n)}: ${trigNames()[val(n,'inb')]}`:t=='trig'?`the trigger of ${mName(n)}: ${trigNames()[val(n,'gate')]}`:t=='jack'?`CV ${n+1} jack plays ${mName(val(n,'jack'))}: ${C['out.jackout'][val(n,'jackout')]}`
+  :t=='retrig'?`${mName(n)} restarts on ${retrigNames()[val(n,'retrig')]}`:`V/oct ${n?'B':'A'}: ${C['voct.a'][+V[n?'voct.b':'voct.a']]}`;
+ pop(ev,`<b>${what}</b><p class="hint">${t=='pad'?`Removing it sets the pad back to Gate ${n+1}.`:t=='inb'?'Removing it leaves input B empty (always low).':t=='trig'?'Removing it leaves the trigger input empty: the module waits until you patch something else into it.':t=='jack'?`Removing it leaves jack ${n+1} empty (0 V). The module keeps working inside.`:t=='retrig'?'Removing it: no retrigger input.':'Removing it gives the jack back to pitch hold (the tuner).'}</p>
   <button class="bad" onclick="unplug('${t}',${n})">Remove cable</button>`);}
-async function unplug(t,n){if(t=='mod')await setv(`mod${n}.src`,0);else if(t=='pad')await setv(`pad${n+1}.trig`,n);else if(t=='trig')await setv(K(n,'gate'),n);
- else if(t=='jack')await setMany({[K(n,'jack')]:8,[K(n,'jackout')]:0});else if(t=='retrig')await setv(K(n,'retrig'),0);else if(t=='inb'){closePop();return;}else await setv(n?'voct.b':'voct.a',0);closePop();}
+async function unplug(t,n){if(t=='mod'){const x=mods().find(c=>c.n==n),o={[`mod${n}.src`]:0};if(x&&val(x.to,'mode')==M.SH&&!val(x.to,'depth')&&mods().filter(c=>c.to==x.to).length==1)o[K(x.to,'depth')]=2.5;await setMany(o);}  // an S&H without input is random again
+ else if(t=='pad')await setv(`pad${n+1}.trig`,n);else if(t=='trig')await setv(K(n,'gate'),NOTRIG);
+ else if(t=='jack')await setMany({[K(n,'jack')]:8,[K(n,'jackout')]:0});else if(t=='retrig')await setv(K(n,'retrig'),0);else if(t=='inb')await setv(K(n,'inb'),NOTRIG);else await setv(n?'voct.b':'voct.a',0);closePop();}
 let learnN=0,learnAt=-1;function learn(n){learnN=n;learnAt=S.midi?S.midi.cc_val+1000*S.midi.cc:-1;$('lrn').textContent='move a knob…';}
 // ---------------------------------------------------------------- sequencer: a grid like a DAW piano roll
 // The rows are the notes of the chosen key + scale over two octaves (or all 12 = chromatic).

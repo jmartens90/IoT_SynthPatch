@@ -185,3 +185,15 @@ static struct V325Check {
     printf("v3.25: drum lanes ok\n");
   }
 } v325Check;
+
+// v3.25.1: a trigger input can be empty; the retrigger list keeps one None (value 0)
+static struct V3251Check {
+  V3251Check() {
+    patch::Settings s;
+    assert(patchio::set(s, "out2.gate", "62") && s.out[1].trigger == patch::TRIG_NONE);
+    assert(std::string(patch::TRIG_NAMES[patch::TRIG_NONE]) == "None");
+    assert(patchio::set(s, "out2.retrig", "62") && s.port[1].retrig == patch::TRIG_DSEQ1 + 8);
+    assert(patch::swings(patch::OutMode::SampleHold) && !patch::swings(patch::OutMode::Envelope));
+    printf("v3.25.1: empty trigger ok\n");
+  }
+} v3251Check;

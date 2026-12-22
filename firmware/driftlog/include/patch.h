@@ -63,7 +63,8 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                   TRIG_DRUM1 = 50,  // v3.24: the four parts of the first Drums module (kick, snare,
                                     // closed hat, open hat), so one module can play four pads
                   TRIG_DSEQ1 = 54,  // v3.25: the 8 lanes of the drum sequencer (drumseq.h)
-                  TRIG_COUNT = 62;
+                  TRIG_NONE = 62,   // v3.25.1: nothing plugged in, so a new module needs no gate jack
+                  TRIG_COUNT = 63;
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -77,7 +78,7 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
-    "Drum seq 7", "Drum seq 8"};
+    "Drum seq 7", "Drum seq 8", "None"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -91,7 +92,7 @@ constexpr const char *RETRIG_NAMES[] = {
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
     "Drum seq 7", "Drum seq 8"};
-static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
+static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT, "None + a name per real trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -463,6 +464,9 @@ inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter f
          (o.trigger == TRIG_CLOCK && (o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope ||
                                       o.mode == OutMode::Gate || o.mode == OutMode::Velocity ||
                                       o.mode == OutMode::SampleHold));
+}
+inline bool swings(OutMode m) {  // goes up and down around the middle of the output's range
+  return m == OutMode::Lfo || m == OutMode::LfoGated || m == OutMode::SampleHold;
 }
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||

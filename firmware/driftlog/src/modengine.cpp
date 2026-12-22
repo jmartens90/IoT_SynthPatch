@@ -171,6 +171,9 @@ class Output {
     bool lfo = cfg_.mode == OutMode::Lfo || cfg_.mode == OutMode::LfoGated;
     bool centred = lfo || cfg_.mode == OutMode::SampleHold;  // swings around a centre
     float centre = centred ? patch::outCentre(index_) + cfg_.offset : 0.0f;
+    // Sample & hold: a cable on the offset moves it all the time (that is the signal it samples),
+    // but the held voltage must stand still, so its level scales around the middle of the range.
+    if (cfg_.mode == OutMode::SampleHold) centre = patch::outCentre(index_);
     v = centre + (v - centre) * level_;
     v = v < lo ? lo : (v > hi ? hi : v);
     // The other outputs (v3.14):
@@ -637,6 +640,8 @@ static void task(void *) {
     bool srcTrig[patch::TRIG_COUNT];
     bool srcRetrig[patch::TRIG_COUNT] = {};
     float srcVel[patch::TRIG_COUNT];
+    srcTrig[patch::TRIG_NONE] = false;  // "None" never triggers
+    srcVel[patch::TRIG_NONE] = 1.0f;
     for (int g = 0; g < 8; g++) {
       srcTrig[g] = gateOnMask & (1 << g);  // the jack itself, or on / off for a Latch gate
       srcVel[g] = 1.0f;
@@ -826,6 +831,11 @@ static void task(void *) {
         case patch::JackOut::Eoc: v = outputs[m].eoc() ? patch::outMax(n) : 0; break;
         default: v = modV[m]; break;
       }
+      // v3.25.1 An LFO or S&H swings around the middle of its own slot's range (0 V or 5 V). On a jack
+      // with the other range it is moved to that jack's middle, or half of the swing would be cut off.
+      if (m < patch::NUM_OUT && cfg.port[n].jackOut <= (uint8_t)patch::JackOut::Inverted &&
+          patch::swings(cfg.out[m].mode))
+        v += patch::outCentre(n) - patch::outCentre(m);
       v = v < patch::outMin(n) ? patch::outMin(n) : v > patch::outMax(n) ? patch::outMax(n) : v;  // the jack's range
       if ((muted & (1 << n)) || calMute) v = 0;  // the module keeps running, the jack stays at 0 V
       voct::setCv(n, v);
