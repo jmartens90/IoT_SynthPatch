@@ -23,6 +23,8 @@
 
 extern const char *FW_VERSION;  // defined in main.cpp
 
+extern volatile uint32_t loopsPerSec;  // main.cpp: how often loop() ran in the last second
+
 namespace ui_task {
 
 static patch::Settings cfg;          // THE settings; the Ui edits them through a reference
@@ -246,6 +248,10 @@ static UiLive collect() {
              bs ? bs[4] : 0, bs ? bs[5] : 0, WiFi.getSleep() ? " SLEEP" : "");
     l.netInfo = b;
     l.netDiag = wifinet::diag();
+    modengine::Live ml = modengine::live();
+    char d[64];
+    snprintf(d, sizeof(d), "loop %u/s  eng %u us gap %u", (unsigned)loopsPerSec, (unsigned)ml.tickUs, (unsigned)ml.gapUs);
+    l.netDiag2 = d;
   }
   time_t now = time(nullptr);
   if (now > 1700000000) {

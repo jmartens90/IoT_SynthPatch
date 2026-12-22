@@ -40,7 +40,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.15.5";
+const char *FW_VERSION = "driftlog-3.15.6";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -348,7 +348,20 @@ static void wifiManage() {
   applied = want;
 }
 
+// How many times loop() ran in the last second (v3.15.5 diagnostics, shown on Menu > WiFi).
+// Normally thousands: when it drops to a few, something keeps the web server / OTA from running.
+volatile uint32_t loopsPerSec = 0;
+
 void loop() {
+  {
+    static uint32_t n = 0, t = 0;
+    n++;
+    if (millis() - t >= 1000) {
+      loopsPerSec = n;
+      n = 0;
+      t = millis();
+    }
+  }
   wifiManage();
   wifinet::loop();
   if (otaRestart && WiFi.isConnected()) {
