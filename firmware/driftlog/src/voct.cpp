@@ -128,7 +128,8 @@ struct Osc {
   volatile bool on = false;
   volatile uint32_t inc = 0;
   volatile int32_t centre = 0;  // DAC code for the middle of the wave
-  volatile int32_t gain = 0;    // DAC codes for a full +1.0 of the wave
+  volatile int32_t gainTarget = 0;  // DAC codes for a full +1.0 of the wave, as asked
+  int32_t gain = 0;                  // the same, but glided there sample by sample (v3.17.6)
   volatile uint8_t shape = 0;
   volatile uint8_t dac = 0;  // DAC8562 channel (0 = A, 1 = B), after the pairing swap
   float hz = 0;  // only for showing
@@ -225,6 +226,11 @@ static void IRAM_ATTR onOscTimer() {
     if (!act[ch]) continue;
     Osc &o = osc[ch];
     o.phase += o.inc * step;  // also when the write is skipped: the pitch stays exact
+    // The level (VCA envelope) only changes once per millisecond. Jumping there in one step made
+    // a click at every change: a rhythmic crackle. So glide: each sample 1/32 of the way, which
+    // reaches the new level in ~5 ms and is smooth enough to hear as a normal envelope.
+    o.gain += (o.gainTarget - o.gain) / 32;
+    if (o.gain != o.gainTarget && abs(o.gainTarget - o.gain) < 32) o.gain = o.gainTarget;
     int32_t c = o.centre + (int32_t)(((int64_t)o.gain * waveQ(o.phase, o.shape)) >> 15);
     code[ch] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : c);
   }
@@ -302,7 +308,7 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   // v3.17.3: no longer switched off while the numbers change (that gave a click on every pitch
   // or level update); a sample with half-old, half-new numbers is inaudible
   osc[ch].centre = lroundf(calA[d] * mid + calB[d]);
-  osc[ch].gain = lroundf(calA[d] * amp);
+  osc[ch].gainTarget = lroundf(calA[d] * amp);
   osc[ch].inc = (uint32_t)(hz / OSC_RATE * 4294967296.0);
   osc[ch].hz = hz;
   osc[ch].shape = shape & 3;
