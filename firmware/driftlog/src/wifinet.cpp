@@ -119,6 +119,16 @@ static void buildTryList(int found) {
   }
   std::sort(c.begin(), c.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
   for (auto &x : c) tryList.push_back(x.second);
+  // Then the saved networks the scan did NOT see (v3.14.1): a hidden network, or one the scan
+  // simply missed, is still tried before the hotspot opens. 3.10-3.14 skipped those, so a module
+  // that joined fine with WiFi.begin before could end up in the hotspot instead.
+  {
+    Lock lk;
+    for (const auto &n : nets) {
+      bool seen = std::any_of(tryList.begin(), tryList.end(), [&](const Net &t) { return t.ssid == n.ssid; });
+      if (!seen) tryList.push_back(n);
+    }
+  }
   tryIdx = 0;
 }
 
