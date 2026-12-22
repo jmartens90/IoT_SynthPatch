@@ -5,6 +5,7 @@
 
 #include "datalog.h"
 #include "tftbus.h"
+#include "voct.h"
 
 namespace storage {
 
@@ -28,6 +29,7 @@ struct MaybeLock {
 static String folderOf(const String &path) { return path.substring(0, path.lastIndexOf('/')); }
 
 bool read(const String &path, String &out) {
+  voct::Busy busy("read a patch or song");
   MaybeLock lk;
   File f = fsNow().open(path, FILE_READ);
   if (!f) return false;
@@ -37,6 +39,7 @@ bool read(const String &path, String &out) {
 }
 
 bool write(const String &path, const String &text) {
+  voct::Busy busy("write a patch or song");
   MaybeLock lk;
   fsNow().mkdir(folderOf(path));
   File f = fsNow().open(path, FILE_WRITE);
@@ -65,6 +68,7 @@ static uint32_t checksum(const uint8_t *p, size_t n) {  // FNV-1a
 }
 bool writeBlob(const char *path, const void *data, size_t len) {
   if (!onSd()) return false;
+  voct::Busy busy("settings to SD");
   const uint32_t sum = checksum((const uint8_t *)data, len);
   MaybeLock lk;
   File f = SD.open(path, FILE_WRITE);
@@ -91,6 +95,7 @@ size_t readBlob(const char *path, void *data, size_t max) {
 }
 
 std::vector<Entry> list(const char *dir) {
+  voct::Busy busy("list of patches");
   std::vector<Entry> out;
   MaybeLock lk;
   File d = fsNow().open(dir);

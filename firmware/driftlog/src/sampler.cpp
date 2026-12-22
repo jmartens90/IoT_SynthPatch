@@ -126,6 +126,7 @@ int limit() { return limitNow; }
 // ---------------------------------------------------------------- loading
 // Card -> PSRAM, 4 KB at a time: the screen shares the card's bus and gets its turn in between.
 static void readFile(Loaded &s) {
+  voct::Busy busy("load a sample");
   s.state = "not on the card";
   if (!datalog::sdPresent()) {
     s.state = "no SD card";
@@ -234,6 +235,7 @@ void loop() {
 
 // ---------------------------------------------------------------- files and the web API
 static std::vector<std::pair<std::string, uint32_t>> listFiles() {
+  voct::Busy busy("list of samples");
   std::vector<std::pair<std::string, uint32_t>> out;
   if (!datalog::sdPresent()) return out;
   tftbus::Lock lk;

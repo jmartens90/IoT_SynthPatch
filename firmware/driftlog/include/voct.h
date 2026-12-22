@@ -5,6 +5,7 @@
 //   straight:                     ch 0 -> J23 (DAC8562 A), ch 1 -> J22 (DAC8562 B)
 #pragma once
 #include <Arduino.h>
+#include "stall.h"
 
 namespace voct {
 
@@ -45,11 +46,13 @@ inline void breathe() {
 // late, the name of the work that was going on is kept for /api/status ("smp_why").
 extern const char *volatile busyWith;
 struct Busy {
-  explicit Busy(const char *what) : what(what) { busyWith = what; }
+  explicit Busy(const char *what) : what(what), t0(millis()) { busyWith = what; }
   ~Busy() {
+    if (millis() - t0 > 400) stall::note(what, millis() - t0, false);  // v3.28.3
     if (busyWith == what) busyWith = "";  // another task may have started something since
   }
   const char *what;
+  uint32_t t0;
 };
 const char *audioWhy();
 int audioLoad();                   // v3.28: how much of core 0 the sound takes, in % (the last 50 ms)

@@ -16,6 +16,8 @@
 
 #include <memory>
 
+#include "stall.h"
+
 namespace crash {
 
 // Why did the module start this time?
@@ -43,7 +45,7 @@ inline void addRoutes(WebServer &server) {
     // on the heap: 200+ bytes, and only needed here
     std::unique_ptr<esp_core_dump_summary_t> s(new esp_core_dump_summary_t());
     if (esp_core_dump_image_check() != ESP_OK || esp_core_dump_get_summary(s.get()) != ESP_OK)
-      return srv->send(200, "text/plain", t + "no crash report stored\n");
+      return srv->send(200, "text/plain", t + "no crash report stored\n" + stall::text());
     snprintf(b, sizeof(b), "\ncrashed build: %.16s\ntask: %.16s\ncause: %u  address: 0x%08x\npc: 0x%08x\n",
              (const char *)s->app_elf_sha256, s->exc_task, (unsigned)s->ex_info.exc_cause,
              (unsigned)s->ex_info.exc_vaddr, (unsigned)s->exc_pc);
@@ -54,7 +56,7 @@ inline void addRoutes(WebServer &server) {
       t += b;
     }
     if (s->exc_bt_info.corrupted) t += " (corrupted)";
-    srv->send(200, "text/plain", t + "\n");
+    srv->send(200, "text/plain", t + "\n" + stall::text());
   });
   server.on("/api/crash.bin", HTTP_GET, [] {
     size_t addr = 0, size = 0;

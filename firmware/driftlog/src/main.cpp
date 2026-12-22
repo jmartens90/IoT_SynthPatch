@@ -43,7 +43,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.28.2";
+const char *FW_VERSION = "driftlog-3.28.3";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -110,7 +110,9 @@ static void controlTask(void *) {
   bool firstRecord = true;
   Interval iv;
   web::Env env{};
+  stall::Heart heart("control", 1000);
   for (;;) {
+    heart.beat();
     vTaskDelay(pdMS_TO_TICKS(5));  // 5 ms: the quantizer reacts soon after each 50 ms reading
 
     // Quantizer: every new 50 ms reading (does nothing unless that loop is in Quantize mode)
@@ -395,6 +397,8 @@ static void wifiManage() {
 volatile uint32_t loopsPerSec = 0;
 
 void loop() {
+  static stall::Heart heart("web", 1000);
+  heart.beat();
   {
     static uint32_t n = 0, t = 0;
     n++;

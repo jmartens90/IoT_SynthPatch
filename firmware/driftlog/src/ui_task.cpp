@@ -367,7 +367,9 @@ static void task(void *) {
   bool encLong = false, encLongUsed = false, encIgnore = false;
   bool firstFrame = true;
 
+  stall::Heart heart("screen", 500);
   for (;;) {
+    heart.beat();
     vTaskDelay(pdMS_TO_TICKS(40));  // ~25 frames per second
     uint32_t now = millis();
     if (testReq) {  // wiring test: bypasses the menu and the canvas completely

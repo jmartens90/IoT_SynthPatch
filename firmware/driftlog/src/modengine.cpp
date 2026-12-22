@@ -422,6 +422,7 @@ static void task(void *) {
   int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
   TickType_t wake = xTaskGetTickCount();
+  stall::Heart heart("engine", 100);
   uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
   for (;;) {
     // Every 1 ms (FreeRTOS tick = 1 kHz on the ESP32). v3.28.2: when a tick took longer than that,
@@ -443,6 +444,7 @@ static void task(void *) {
     uint32_t gapUs = t0 - prevUs;
     prevUs = t0;
     if (gapUs > gapWorstUs) gapWorstUs = gapUs;
+    heart.beat();
     if (gapUs > 3000) lateTicks++;
     float dt = gapUs > 50000 ? 0.05f : gapUs / 1e6f;  // never jump more than 50 ms at once
 

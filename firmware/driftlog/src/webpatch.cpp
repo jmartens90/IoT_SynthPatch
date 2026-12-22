@@ -430,8 +430,12 @@ void toggleInList(bool preset, const std::string &name) {
 }
 
 static void sendSetlist() {
-  QLock lk;
-  srv->send(200, "text/plain", setlistText());
+  String text;
+  {
+    QLock lk;  // not while sending: the screen waits for this lock too, and WiFi can be slow
+    text = setlistText();
+  }
+  srv->send(200, "text/plain", text);
 }
 
 static void handleSetlist() {  // body = the whole list, in the new order
