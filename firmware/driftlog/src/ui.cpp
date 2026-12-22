@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "scale.h"
+
 #include "vcocal.h"
 
 #include <algorithm>
@@ -605,6 +607,46 @@ class ClockPage : public MenuPage {
     c.hline(0, y + 52, Canvas::W, col::LINE);
     return 55;
   }
+};
+
+// ---------------------------------------------------------------- key and scale (v3.13)
+// One key + scale for the whole module: the pitch quantizer (Pitch hold / quantize, mode
+// Quantize) pulls the VCO to the nearest note of it, and MIDI and sequencer notes can be
+// moved to it before they reach the V/oct jacks.
+class ScalePage : public MenuPage {
+ public:
+  explicit ScalePage(Ui &ui) : MenuPage("Key / scale") {
+    ScaleCfg *k = &ui.settings().scale;
+    cfg_ = k;
+    add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [k] { return (int)k->key; },
+                                 [k](int v) { k->key = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Scale", names(scale::SCALE_NAMES), [k] { return (int)k->type; },
+                                 [k](int v) { k->type = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI notes", std::vector<std::string>{"as played", "in key"},
+                                 [k] { return (int)k->snapMidi; }, [k](int v) { k->snapMidi = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Sequencer", std::vector<std::string>{"as written", "in key"},
+                                 [k] { return (int)k->snapSeq; }, [k](int v) { k->snapSeq = (uint8_t)v; }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    // The 12 notes of the octave, the ones in the scale lit, the root in the accent colour.
+    const ScaleCfg &k = *cfg_;
+    int w = (Canvas::W - 20) / 12;
+    for (int n = 0; n < 12; n++) {
+      int note = (k.key + n) % 12;
+      bool in = scale::inScale(note, k.key, k.type), root = n == 0;
+      uint16_t bg = root ? col::ACCENT : in ? col::TEXT : col::LINE;
+      c.fillRect(10 + n * w, y + 6, w - 2, 22, bg);
+      c.text(10 + n * w + (w - 2) / 2, y + 34, scale::KEY_NAMES[note], in ? col::TEXT : col::DIM, Font::Small,
+             Align::Center);
+    }
+    c.hline(0, y + 52, Canvas::W, col::LINE);
+    return 55;
+  }
+
+ private:
+  const ScaleCfg *cfg_ = nullptr;  // the live settings, so the picture follows every turn
 };
 
 // ---------------------------------------------------------------- sequencer
@@ -1587,6 +1629,12 @@ void Ui::build() {
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Sequencer", seq_));
+  {
+    Page *scalePg = make(std::make_unique<ScalePage>(*this));
+    main->add(std::make_unique<Link>("Key / scale", scalePg, [this] {
+      return std::string(scale::KEY_NAMES[s_.scale.key % 12]) + " " + scale::SCALE_NAMES[s_.scale.type % scale::COUNT];
+    }));
+  }
   main->add(std::make_unique<Link>("Tuner", tuner_));
   main->add(std::make_unique<Link>("VCO calibration", make(std::make_unique<CalPage>(*this))));
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));

@@ -314,3 +314,17 @@ The Rack tab now also shows the module's own jacks and buttons:
 - **MUTE**: the 8 mute buttons; click = the same as pressing the button (`POST /api/mute?i=1..8`). `/api/status` has `"mutes"` (bit n = output n+1 muted).
 - **V/OCT A / B**: what plays the jack (Hold, MIDI 1, MIDI 2, Seq), the live output voltage and the note its VCO plays.
 - **AUDIO IN L / R**: measured frequency, note + cents and input level. The input is AC-coupled, so it reads audio, not slow CV. `/api/status` has `"swap"` (the L/R pairing).
+
+## v3.13: own look, light mode, key and scale
+
+- **Web page style:** dark graphite panels with a coloured edge per module type, rounded chips,
+  LED-segment sliders (lit segments in the module colour, a thin bar as the handle).
+  **Light mode:** the button top right (remembered in the browser; first visit follows the OS setting).
+- **Key / scale on the module** (Menu > Key / scale, also the key and scale rows on the web Sequencer tab):
+  - the pitch quantizer (Pitch hold / quantize, mode Quantize) pulls the VCO to the nearest note
+    **of the scale** (20 ct hysteresis), not just the nearest semitone;
+  - "MIDI notes: in key" and "Sequencer: in key" move notes to the nearest scale note before they
+    reach the V/oct jacks (ties go down). Chromatic = nothing changes.
+  - 12 scales: chromatic, major, minor, dorian, phrygian, lydian, mixolydian, locrian, minor and
+    major pentatonic, blues, harmonic minor (`include/scale.h`, test: `tools/test_scale.cpp`).
+  - Saved in patches as `scale.key`, `scale.type`, `scale.midi`, `scale.seq`.

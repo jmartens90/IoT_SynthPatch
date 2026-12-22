@@ -7,6 +7,7 @@
 #include "Lfo.h"
 #include "pins.h"
 #include "sequencer.h"
+#include "scale.h"
 #include "song.h"
 #include "tempoclock.h"
 #include "tuner.h"
@@ -300,6 +301,9 @@ static void task(void *) {
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi);
     seq.tick(clk, cfg.seq, songBank.current(), cfg.play, cfg.play.keyTranspose ? keyT : 0);
 
+    // Sequencer notes in key (when that is on): a rest (0) stays a rest
+    auto seqIn = [&](uint8_t n) { return cfg.scale.snapSeq ? scale::snap(n, cfg.scale.key, cfg.scale.type) : n; };
+
     // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
     const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
     bool two = voices.voices() > 1;
@@ -410,7 +414,7 @@ static void task(void *) {
         uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
         trig = clk.pulse(patch::DIV_TICKS[d]);
       }
-      float v = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seq.note(),
+      float v = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
                                 cfg.midi.zeroNote);
       if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
       voct::setCv(i, v);
@@ -428,10 +432,11 @@ static void task(void *) {
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
       float volts;
       if (f == patch::VoctFunc::Seq) {
-        volts = (seq.note(o) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
+        volts = (seqIn(seq.note(o)) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
       } else {
         const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
-        volts = (vc.note - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
+        int n = cfg.scale.snapMidi ? scale::snap(vc.note, cfg.scale.key, cfg.scale.type) : vc.note;
+        volts = (n - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
       }
       // + the learned drift correction, + the quantizer's correction when it is on
       volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
@@ -506,6 +511,7 @@ void begin(const patch::Settings &s) {
 }
 
 void apply(const patch::Settings &s) {
+  tuner::Tuner::setScale(s.scale.key, s.scale.type);  // the quantizer follows the key too
   // Which V/oct outputs does MIDI take over / give back? Tell the drift loops.
   for (int o = 0; o < 2; o++) {
     bool midi = s.voct[o] != patch::VoctFunc::Drift;

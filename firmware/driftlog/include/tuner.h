@@ -71,6 +71,8 @@ class Tuner {
   void quickUpdate(const freq::Reading &r);  // every 50 ms reading: the quantizer
   float quantCorr();                    // for the engine when MIDI/sequencer plays the jack
   void setQuant(float speed, float amount);
+  // The key and scale the quantizer snaps to (both tuners share it). scale 0 = every semitone.
+  static void setScale(int key, int scale);
   State state();
 
   void setMode(Mode m);

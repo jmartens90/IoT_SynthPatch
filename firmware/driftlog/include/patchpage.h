@@ -19,85 +19,96 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>SynthPatch</title>
 <style>
-/* Flat greys like a DAW: no gradients or glows, colour only where it means something */
-:root{--bg:#5e5e5e;--panel:#4b4b4b;--panel2:#424242;--cell:#848484;--cell2:#7a7a7a;--line:#666;--txt:#f4f4f4;--dim:#c9c9c9;--mute:#9a9a9a;
- --hi:#d6bcff;--oct:#9792a3;--lfo:#93c3d6;--env:#e2a6c4;--gate:#a7d29c;--fix:#e6e6e6;--clk:#e2cf8e;--off:#8d8d8d;--mod:#c6b0ff;--pitch:#9db5e8}
+/* SynthPatch's own look (v3.13): dark graphite panels like a eurorack case, light mode for
+   daylight, colour only where it means something (the module type), LED-segment sliders. */
+:root{--bg:#16181b;--panel:#202328;--panel2:#191b1f;--raise:#2a2e34;--raise2:#33383f;--line:#30343b;--txt:#e7e4dd;--dim:#8d929a;
+ --hi:#4cc9c0;--lfo:#4cc9c0;--env:#e0679b;--gate:#a3d45a;--clk:#e9c74a;--pitch:#6aa0ff;--mod:#a78bfa;--fix:#cfd3da;--off:#5c6169;
+ --seg:#2c3036;--jack:#0d0e10;--ring:#7d838c;--grid:#2c3036;--cell:#24272c;--cell2:#1d2024;--root:#2d3a3a;--rootoff:#222b2b;--now:#30353c;
+ --note:#4cc9c0;--noteoff:#2f706b;--notenow:#9ff0e8;--bad:#ff8a8a;--good:#9fe38a;--shadow:#0009}
+:root[data-theme=light]{--bg:#e7e4de;--panel:#f6f4f0;--panel2:#ebe8e2;--raise:#e2dfd8;--raise2:#d7d3cb;--line:#d3cfc7;--txt:#23262b;--dim:#6b7078;
+ --hi:#11857e;--lfo:#11857e;--env:#c2407a;--gate:#5b9619;--clk:#a88200;--pitch:#2f6fe0;--mod:#7a59de;--fix:#4a4f57;--off:#a0a5ad;
+ --seg:#dedad2;--jack:#2a2c30;--ring:#9aa0a8;--grid:#d8d4cc;--cell:#e9e6e0;--cell2:#dcd8d0;--root:#cfe6e3;--rootoff:#c4d6d3;--now:#d6e0e8;
+ --note:#11857e;--noteoff:#86bdb8;--notenow:#0b5a55;--bad:#c0392b;--good:#2e7d32;--shadow:#0003}
 *{box-sizing:border-box}
-body{font:13px "Futura","Trebuchet MS",system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
-header{padding:0 18px;background:var(--panel2);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;position:sticky;top:0;z-index:20;min-height:46px}
-h1{font-size:15px;margin:0;letter-spacing:4px;font-weight:700;align-self:center}h1 span{font-weight:400;color:var(--dim)}
-h2{font-size:12px;margin:22px 0 8px;color:var(--dim);letter-spacing:1px;font-weight:600}
-nav{display:flex;gap:2px}nav a{color:var(--dim);text-decoration:none;padding:0 12px;display:flex;align-items:center;border-bottom:3px solid transparent}
-nav a.on{color:#fff;border-bottom-color:#fff}nav a:hover:not(.on){color:#fff}
+body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
+header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;position:sticky;top:0;z-index:20;min-height:48px}
+h1{font-size:14px;margin:0;letter-spacing:3px;font-weight:800;align-self:center}h1 span{font-weight:300;color:var(--hi)}
+h2{font-size:11px;margin:22px 0 8px;color:var(--dim);letter-spacing:2px;font-weight:600;text-transform:uppercase}
+nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:14px}
+nav a.on{color:var(--txt);background:var(--raise2)}nav a:hover:not(.on){color:var(--txt)}
 #pname{margin-left:auto;display:flex;gap:8px;align-items:center}
+#themeBtn{align-self:center;border-radius:14px;padding:5px 12px}
 main{padding:6px 18px 40px}
-button,select,input{background:var(--panel);color:var(--txt);border:0;border-radius:0;padding:6px 10px;font:inherit}
-button{cursor:pointer}button:hover{background:#585858}button.pri{background:#fff;color:#333;font-weight:600}button.pri:hover{background:#e8e8e8}
-button.bad{color:#ffb4b4}input{width:80px}select{cursor:pointer}
+button,select,input{background:var(--raise);color:var(--txt);border:1px solid var(--line);border-radius:6px;padding:6px 10px;font:inherit}
+button{cursor:pointer}button:hover{background:var(--raise2)}button.pri{background:var(--hi);border-color:var(--hi);color:var(--panel);font-weight:700}button.pri:hover{filter:brightness(1.1)}
+button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .hint{color:var(--dim);font-size:12px}.row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:6px 0}
-/* ---- rack */
-.rack{display:flex;flex-wrap:wrap;gap:8px}
-.mod{width:230px;background:var(--panel);padding:0 12px 12px;position:relative}
-.mod .bar{height:3px;background:var(--c);margin:0 -12px 10px}
-.mh{display:flex;align-items:center;gap:8px}.mh b{font-size:14px;letter-spacing:1px}.mh .rng{color:var(--dim);font-size:11px;margin-left:auto}
-.led{width:9px;height:9px;border-radius:50%;background:#333;display:inline-block;flex:none}
-.led.on{background:var(--c,var(--gate))}
-.modes{display:flex;flex-wrap:wrap;gap:1px;margin:10px 0;background:var(--panel2)}
-.chip{font-size:11px;padding:4px 7px;background:#5a5a5a;color:var(--txt);cursor:pointer;flex:1 1 auto;text-align:center}
-.chip:hover{background:#666}.chip.on{background:#fff;color:#333}
-.scope{width:100%;height:58px;background:var(--panel2);display:block}
-.knobs{display:flex;flex-direction:column;gap:8px;margin-top:10px}
-.sld{display:grid;grid-template-columns:56px 1fr 66px;align-items:center;gap:8px;cursor:ew-resize;touch-action:none}
-.sld .l{font-size:11px;color:var(--dim)}.sld .v{font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
-.sld .tr{position:relative;height:16px}.sld .tr::before{content:"";position:absolute;left:0;right:0;top:7px;height:2px;background:#6a6a6a}
-.sld .fill{position:absolute;top:7px;height:2px;background:var(--c,#fff)}
-.sld .th{position:absolute;top:1px;width:14px;height:14px;border-radius:50%;background:#fff;margin-left:-7px}
-.sld:hover .th{box-shadow:0 0 0 3px #ffffff33}
+/* ---- rack: each module is a panel with a coloured edge and two screws */
+.rack{display:flex;flex-wrap:wrap;gap:10px}
+.mod{width:232px;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 12px 12px 16px;position:relative;overflow:hidden}
+.mod::after{content:"";position:absolute;right:8px;top:8px;width:7px;height:7px;border-radius:50%;background:var(--raise2);box-shadow:inset 0 0 0 2px var(--line)}
+.mod .bar{position:absolute;left:0;top:0;bottom:0;width:4px;background:var(--c)}
+.mh{display:flex;align-items:center;gap:8px;padding-right:12px}.mh b{font-size:13px;letter-spacing:2px;font-weight:800}.mh .rng{color:var(--dim);font-size:11px;margin-left:auto}
+.led{width:9px;height:9px;border-radius:50%;background:var(--raise2);display:inline-block;flex:none}
+.led.on{background:var(--c,var(--gate));box-shadow:0 0 6px var(--c,var(--gate))}
+.modes{display:flex;flex-wrap:wrap;gap:3px;margin:10px 0}
+.chip{font-size:11px;padding:3px 7px;background:var(--raise);color:var(--dim);cursor:pointer;flex:1 1 auto;text-align:center;border-radius:10px}
+.chip:hover{color:var(--txt)}.chip.on{background:var(--panel2);color:var(--c,var(--hi));box-shadow:inset 0 0 0 1px var(--c,var(--hi));font-weight:700}
+.scope{width:100%;height:58px;background:var(--panel2);display:block;border-radius:4px}
+.knobs{display:flex;flex-direction:column;gap:9px;margin-top:10px}
+/* LED-segment slider: unlit segments, lit ones in the module colour, a thin bar as the handle */
+.sld{display:grid;grid-template-columns:54px 1fr 64px;align-items:center;gap:8px;cursor:ew-resize;touch-action:none}
+.sld .l{font-size:11px;color:var(--dim)}.sld .v{font:11px ui-monospace,Consolas,monospace;text-align:right}
+.sld .tr{position:relative;height:14px}
+.sld .tr::before{content:"";position:absolute;left:0;right:0;top:3px;height:8px;background:repeating-linear-gradient(90deg,var(--seg) 0 5px,transparent 5px 7px)}
+.sld .fill{position:absolute;top:3px;height:8px;background:repeating-linear-gradient(90deg,var(--c,var(--hi)) 0 5px,transparent 5px 7px)}
+.sld .th{position:absolute;top:0;width:3px;height:14px;border-radius:1px;background:var(--txt);margin-left:-1px}
+.sld:hover .th{width:5px;margin-left:-2px}
 .trig{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:11px;color:var(--dim)}.trig select{flex:1;font-size:12px;padding:4px}
-.cables{margin-top:8px;display:flex;flex-direction:column;gap:2px}
-.cab{font-size:11px;background:var(--panel2);border-left:3px solid var(--mod);padding:4px 6px;cursor:pointer}
+.cables{margin-top:8px;display:flex;flex-direction:column;gap:3px}
+.cab{font-size:11px;background:var(--panel2);border-left:3px solid var(--mod);padding:4px 6px;cursor:pointer;border-radius:3px}
 .jack{margin-top:12px;display:flex;align-items:center;gap:8px;font-size:11px;color:var(--dim)}
-.hole{width:16px;height:16px;border-radius:50%;background:#222;border:3px solid #8a8a8a;flex:none}
-.meter{flex:1;height:4px;background:var(--panel2);position:relative;overflow:hidden}.meter i{position:absolute;top:0;bottom:0;background:var(--c)}
-.shapes{display:flex;gap:1px}.shapes svg{width:30px;height:20px;background:#5a5a5a;cursor:pointer}
-.shapes svg.on{background:#fff}.shapes svg.on path{stroke:#333}
+.hole{width:16px;height:16px;border-radius:50%;background:var(--jack);border:3px solid var(--ring);flex:none}
+.meter{flex:1;height:6px;background:var(--panel2);position:relative;overflow:hidden;border-radius:3px}.meter i{position:absolute;top:0;bottom:0;background:var(--c)}
+.shapes{display:flex;gap:3px}.shapes svg{width:30px;height:20px;background:var(--raise);cursor:pointer;border-radius:4px}
+.shapes svg path{stroke:var(--dim)!important}.shapes svg.on{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--c,var(--hi))}.shapes svg.on path{stroke:var(--c,var(--hi))!important}
 .small{font-size:11px}.tog{cursor:pointer;flex:0 0 auto}
 /* ---- patch view */
-#pv{width:100%;max-width:1240px;background:var(--panel2);display:block;touch-action:none}
-.blk rect.b{fill:var(--panel)}.blk text{fill:var(--txt);font-size:12px}.blk text.t{font-weight:700;letter-spacing:2px;font-size:11px;fill:var(--dim)}
-.port{cursor:crosshair}.port circle.o{fill:#262626;stroke:#9a9a9a;stroke-width:2}.port:hover circle.o{stroke:#fff}
-.port.ok circle.o{stroke:#fff;stroke-width:3}.port text{font-size:11px;fill:var(--dim)}
+#pv{width:100%;max-width:1240px;background:var(--panel2);display:block;touch-action:none;border-radius:8px;border:1px solid var(--line)}
+.blk rect.b{fill:var(--panel);stroke:var(--line)}.blk text{fill:var(--txt);font-size:12px}.blk text.t{font-weight:800;letter-spacing:2px;font-size:11px;fill:var(--dim)}
+.port{cursor:crosshair}.port circle.o{fill:var(--jack);stroke:var(--ring);stroke-width:2}.port:hover circle.o{stroke:var(--txt)}
+.port.ok circle.o{stroke:var(--hi);stroke-width:3}.port text{font-size:11px;fill:var(--dim)}
 .cable{fill:none;stroke-width:4;stroke-linecap:round;opacity:.9;cursor:pointer}.cable:hover,.cable.sel{stroke-width:7;opacity:1}
-.cable.fixed{stroke:#777;stroke-width:2;stroke-dasharray:4 5;pointer-events:none;opacity:.7}
-.mblk{cursor:pointer}.mblk:hover rect.b{fill:#555}
-#pop{position:fixed;z-index:50;background:var(--panel);padding:14px;box-shadow:0 8px 30px #0006;display:none;min-width:250px}
+.cable.fixed{stroke:var(--ring);stroke-width:2;stroke-dasharray:4 5;pointer-events:none;opacity:.5}
+.mblk{cursor:pointer}.mblk:hover rect.b{fill:var(--raise)}
+#pop{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:14px;box-shadow:0 8px 30px var(--shadow);display:none;min-width:250px}
 #pop .x{position:absolute;right:10px;top:6px;cursor:pointer;color:var(--dim);font-size:16px}
-#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#fff;color:#333;padding:8px 16px;font-weight:600;display:none;z-index:60}
-/* ---- sequencer (a grid like a piano roll in a DAW) */
-.seqtop{background:var(--panel);padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+#toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--hi);color:var(--panel);padding:8px 16px;font-weight:700;display:none;z-index:60;border-radius:16px}
+/* ---- sequencer grid */
+.seqtop{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:10px}
 .seqtop .sld{grid-template-columns:90px 1fr 80px;max-width:none}
-.seg{display:flex;gap:1px;background:var(--panel2);flex-wrap:wrap}.seg span{flex:1;text-align:center;padding:6px 4px;background:#5a5a5a;cursor:pointer;font-size:12px}
-.seg span{white-space:nowrap}.seg span:hover{background:#666}.seg span.on{background:#fff;color:#333}
+.seg{display:flex;gap:3px;flex-wrap:wrap}.seg span{flex:1;text-align:center;padding:5px 4px;background:var(--raise);color:var(--dim);cursor:pointer;font-size:12px;border-radius:10px}
+.seg span{white-space:nowrap}.seg span:hover{color:var(--txt)}.seg span.on{background:var(--panel2);color:var(--hi);box-shadow:inset 0 0 0 1px var(--hi);font-weight:700}
 .seqrow{display:flex;gap:14px;flex-wrap:wrap;align-items:center}.seqrow>div{display:flex;align-items:center;gap:8px}.seqrow label{font-size:11px;color:var(--dim)}
-#roll2{width:100%;height:470px;display:block;margin-top:2px;cursor:pointer;touch-action:none}
+#roll2{width:100%;height:470px;display:block;margin-top:6px;cursor:pointer;touch-action:none;border-radius:8px}
 /* ---- cards */
-.cats{display:flex;gap:1px;flex-wrap:wrap;margin:6px 0 12px}
-.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:8px}
-.card{background:var(--panel);padding:12px;position:relative}
-.card.act{outline:2px solid #fff}.card h3{margin:0 0 4px;font-size:14px;font-weight:600}
-.card .cat{font-size:10px;letter-spacing:1px;color:var(--dim);text-transform:uppercase}
-.card .mini{display:flex;gap:2px;margin:8px 0}.card .mini div{flex:1;height:38px;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;border-top:3px solid var(--c)}
+.cats{display:flex;gap:3px;flex-wrap:wrap;margin:6px 0 12px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px;position:relative}
+.card.act{box-shadow:inset 0 0 0 2px var(--hi)}.card h3{margin:0 0 4px;font-size:14px;font-weight:700}
+.card .cat{font-size:10px;letter-spacing:2px;color:var(--hi);text-transform:uppercase}
+.card .mini{display:flex;gap:3px;margin:8px 0}.card .mini div{flex:1;height:38px;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;border-bottom:3px solid var(--c);border-radius:3px}
 .card .mini div svg{width:22px;height:16px}
 .card .vo{display:flex;gap:6px;font-size:11px;color:var(--dim);margin:6px 0}.card .vo b{color:var(--txt);font-weight:600}
 .card .btns{display:flex;gap:4px;flex-wrap:wrap;margin-top:10px}.card .btns select{max-width:92px;font-size:12px}
-.card p{margin:4px 0;font-size:12px;color:#e6e6e6}
-.grp-h{font-size:12px;color:var(--dim);letter-spacing:1px;margin:18px 0 6px;text-transform:uppercase}
-canvas#roll{width:100%;background:var(--panel2)}.bad{color:#ffb4b4}.ok{color:#bfe7b4}
+.card p{margin:4px 0;font-size:12px;color:var(--txt);opacity:.85}
+.grp-h{font-size:11px;color:var(--dim);letter-spacing:2px;margin:18px 0 6px;text-transform:uppercase}
+canvas#roll{width:100%;background:var(--panel2);border-radius:6px}.bad{color:var(--bad)}.ok{color:var(--good)}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#seq" id="tseq">Sequencer</a><a href="#song" id="tsong">Song</a><a href="#patches" id="tpatches">Patches</a><a href="/">Drift log</a></nav>
-<div id="pname"></div></header>
+<div id="pname"></div><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <section id="rack">
  <h2>Modules. Each one drives the CV jack with its number.</h2>
@@ -180,8 +191,12 @@ function saveAs(){location.hash='#patches';setTimeout(()=>{$('newName').value=P.
 // ---------------------------------------------------------------- modules: colours, ranges
 const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9};
 const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)'];
-const MHEX=['#8d8d8d','#93c3d6','#93c3d6','#e2a6c4','#a7d29c','#a7d29c','#a7d29c','#e6e6e6','#e2cf8e','#e2cf8e'];
-const CT='#e2cf8e',CP='#9db5e8',CM='#c6b0ff';  // cable colours: trigger, pitch, modulation
+// Canvas and SVG need real colours: read them from the theme's CSS variables (again after a theme switch)
+const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let MHEX=[],CT,CP,CM;  // cable colours: trigger, pitch, modulation
+function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
+function setTheme(t){document.documentElement.dataset.theme=t;localStorage.theme=t;themeCols();const b=$('themeBtn');if(b)b.textContent=t=='light'?'\u263E dark':'\u2600 light';if(C['out.mode'])render();}
+document.documentElement.dataset.theme=localStorage.theme||(matchMedia('(prefers-color-scheme: light)').matches?'light':'dark');themeCols();
 const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
 const usesTrig=m=>m>=2&&m<=5;
 const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
@@ -190,7 +205,7 @@ const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
 // mul: the shown/edited value = setting x mul (sustain is stored 0..1, shown in %)
 // (the function is still called knob(): it was a knob before v3.11)
 const KN={};let knN=0;
-function knob(sp){const id='kn'+(knN++);KN[id]=sp;return `<div class="sld" id="${id}" style="--c:${sp.col||'#fff'}"><span class="l">${sp.label}</span><div class="tr"><i class="fill"></i><b class="th"></b></div><span class="v"></span></div>`;}
+function knob(sp){const id='kn'+(knN++);KN[id]=sp;return `<div class="sld" id="${id}" style="--c:${sp.col||'var(--hi)'}"><span class="l">${sp.label}</span><div class="tr"><i class="fill"></i><b class="th"></b></div><span class="v"></span></div>`;}
 const toT=(sp,v)=>sp.log?Math.log(v/sp.min)/Math.log(sp.max/sp.min):(v-sp.min)/(sp.max-sp.min);
 const fromT=(sp,t)=>{t=Math.min(1,Math.max(0,t));let v=sp.log?sp.min*Math.pow(sp.max/sp.min,t):sp.min+t*(sp.max-sp.min);if(sp.step)v=Math.round(v/sp.step)*sp.step;return +v.toFixed(4);};
 function drawKnob(id){const e=$(id),sp=KN[id];if(!e)return;const v=(V[sp.k]??0)*(sp.mul||1),t=Math.min(1,Math.max(0,toT(sp,v)));
@@ -219,13 +234,13 @@ function envPath(i,w,h){const a=Math.sqrt(val(i,'attack_ms')/1000),d=Math.sqrt(v
 function drawScope(i){const c=$('sc'+i);if(!c)return;const r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;
  if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
  const g=c.getContext('2d'),W=c.width,H=c.height,m=val(i,'mode'),col=MHEX[m];g.clearRect(0,0,W,H);
- const Y=v=>H-3*dpr-(v-lo(i))/(hi(i)-lo(i))*(H-6*dpr);g.strokeStyle='#555';g.lineWidth=dpr;g.beginPath();g.moveTo(0,Y(mid(i)));g.lineTo(W,Y(mid(i)));g.stroke();
+ const Y=v=>H-3*dpr-(v-lo(i))/(hi(i)-lo(i))*(H-6*dpr);g.strokeStyle=cssv('--grid');g.lineWidth=dpr;g.beginPath();g.moveTo(0,Y(mid(i)));g.lineTo(W,Y(mid(i)));g.stroke();
  g.strokeStyle=col;g.lineWidth=2*dpr;g.beginPath();
  if(m==M.LFO||m==M.LFOG){for(let x=0;x<=W;x+=2){const v=Math.min(hi(i),Math.max(lo(i),mid(i)+val(i,'offset')+val(i,'depth')*SHAPE(val(i,'shape'),x/W)));x?g.lineTo(x,Y(v)):g.moveTo(x,Y(v));}}
  else if(m==M.ENV){const pk=val(i,'peak')||0.01,e=envPath(i,W,H);const yy=f=>Y(f*pk);g.moveTo(0,yy(0));g.lineTo(e.xa,yy(1));g.lineTo(e.xd,yy(val(i,'sustain')));g.lineTo(e.xs,yy(val(i,'sustain')));g.lineTo(W,yy(0));}
  else {const v=m==M.FIX?val(i,'fixed'):(S.cv?S.cv[i]:0);g.moveTo(0,Y(v));g.lineTo(W,Y(v));}
  g.stroke();
- if(S.cv){const v=S.cv[i];g.fillStyle='#fff';g.fillRect(W-5*dpr,Y(v)-2*dpr,5*dpr,4*dpr);}}  // the live level, on the right edge
+ if(S.cv){const v=S.cv[i];g.fillStyle=cssv('--txt');g.fillRect(W-5*dpr,Y(v)-2*dpr,5*dpr,4*dpr);}}  // the live level, on the right edge
 // ---------------------------------------------------------------- one module panel (rack and the pop-up use the same)
 function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
  if(m==M.LFO||m==M.LFOG){h+=+V[K(i,'sync')]?`<div class="trig" style="margin:0">note length <select onchange="setv('${K(i,'div')}',this.value).then(render)">${opts(C['out.div'],0,val(i,'div'))}</select></div>`
@@ -267,16 +282,16 @@ function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class
 function gatePanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>GATE IN</b><span class="rng">J2..J9</span></div>
  <div class="knobs">${[0,1,2,3,4,5,6,7].map(g=>{const use=[0,1,2,3,4,5,6,7].filter(i=>usesTrig(val(i,'mode'))&&val(i,'gate')==g).map(i=>'CV '+(i+1));
   return `<div class="trig" style="margin:0"><i class="led" id="gi${g}" style="--c:var(--gate)"></i><span style="width:48px;color:var(--txt)">Gate ${g+1}</span><span>${use.length?'&rarr; '+use.join(', '):'not used'}</span></div>`;}).join('')}</div></div>`;}
-function mutePanel(){return `<div class="mod" style="--c:#bbb"><div class="bar"></div><div class="mh"><b>MUTE</b><span class="rng">the 8 buttons</span></div>
+function mutePanel(){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>MUTE</b><span class="rng">the 8 buttons</span></div>
  <div class="seg" style="margin-top:10px">${[0,1,2,3,4,5,6,7].map(i=>`<span id="mb${i}" onclick="post('/api/mute?i=${i+1}').then(tick)">${i+1}</span>`).join('')}</div>
- <p class="hint small">White = muted: the jack stays at 0 V, the module keeps running. Same as the buttons on the module.</p></div>`;}
+ <p class="hint small">Lit = muted: the jack stays at 0 V, the module keeps running. Same as the buttons on the module.</p></div>`;}
 function voctPanel(o){const k=o?'voct.b':'voct.a';return `<div class="mod" style="--c:var(--pitch)"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
  <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,f)=>`<span class="${f==+V[k]?'on':''}" onclick="setv('${k}',${f}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq'][f]}</span>`).join('')}</div>
  <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>
  <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The sequencer (A = voice 1, B = voice 2).'][+V[k]]}</p></div>`;}
 function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>AUDIO IN ${ch?'R':'L'}</b><i class="led" id="al${ch}"></i><span class="rng">${ch?'J28':'J26'}</span></div>
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
- <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:#fff;left:0"></i></div></div>
+ <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
  <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). The input is AC-coupled: audio only, no slow CV.</p></div>`;}
 function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('')+midiPanel()+clockPanel()+gatePanel()+mutePanel()+voctPanel(0)+voctPanel(1)+adcPanel(0)+adcPanel(1);initKnobs($('mods'));for(let i=0;i<8;i++)drawScope(i);}
 // ---------------------------------------------------------------- cables (internal modulation)
@@ -291,7 +306,7 @@ const NS='http://www.w3.org/2000/svg';
 function blk(x,y,w,title,lines,col){const h=30+lines*24;return `<g class="blk"><rect class="b" x="${x}" y="${y}" width="${w}" height="${h}"/><rect x="${x}" y="${y}" width="${w}" height="3" fill="${col}"/><text class="t" x="${x+10}" y="${y+20}">${title}</text></g>`;}
 function port(id,x,y,dir,kind,label,extra){PORTS[id]=Object.assign({id,x,y,dir,kind},extra||{});
  const tx=dir=='out'?x-12:x+12,anchor=dir=='out'?'end':'start';
- return `<g class="port" data-p="${id}"><text x="${tx}" y="${y+4}" text-anchor="${anchor}">${label}</text><circle class="o" cx="${x}" cy="${y}" r="7"/><circle cx="${x}" cy="${y}" r="3" fill="#000"/><circle id="pl_${id}" cx="${x}" cy="${y}" r="2" fill="none"/></g>`;}
+ return `<g class="port" data-p="${id}"><text x="${tx}" y="${y+4}" text-anchor="${anchor}">${label}</text><circle class="o" cx="${x}" cy="${y}" r="7"/><circle cx="${x}" cy="${y}" r="3" style="fill:var(--panel2)"/><circle id="pl_${id}" cx="${x}" cy="${y}" r="2" fill="none"/></g>`;}
 function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';
  // ---- sources (left)
  const X0=20,W0=190,PX=X0+W0;let y=16;
@@ -314,18 +329,18 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  // ---- jacks (right)
  const X2=1000,W2=220;
  for(let i=0;i<8;i++){const yy=16+i*104;h+=`<g class="blk"><rect class="b" x="${X2}" y="${yy+22}" width="${W2}" height="56"/><text x="${X2+70}" y="${yy+46}" style="font-weight:800">CV ${i+1} OUT</text><text x="${X2+70}" y="${yy+64}" style="fill:var(--dim)">${BIP[i]?'−5..+5 V':'0..10 V'}</text>
-  <circle cx="${X2+36}" cy="${yy+50}" r="11" fill="#262626" stroke="#9a9a9a" stroke-width="4"/><circle id="jl${i}" cx="${X2+W2-20}" cy="${yy+50}" r="5" fill="#333"/></g>`;
+  <circle cx="${X2+36}" cy="${yy+50}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><circle id="jl${i}" cx="${X2+W2-20}" cy="${yy+50}" r="5" style="fill:var(--raise2)"/></g>`;
   PORTS['j'+i]={id:'j'+i,x:X2,y:yy+50,dir:'in',kind:'jack'};}
  const yv=16+8*104-4;h+=`<g class="blk"><rect class="b" x="${X1}" y="${yv}" width="${W1+W2+230}" height="40"/></g>`;
  [['va','V/OCT A (J23)',0],['vb','V/OCT B (J22)',1]].forEach(([id,l,o],k)=>{h+=port(id,X1+30+k*360,yv+20,'in','vin',l,{voct:o});});
  // ---- cables
  let cab='';
- for(let i=0;i<8;i++)cab+=cable('o'+i,'j'+i,'#444','fixed',null);
+ for(let i=0;i<8;i++)cab+=cable('o'+i,'j'+i,cssv('--ring'),'fixed',null);
  for(let i=0;i<8;i++){const m=val(i,'mode');if(!usesTrig(m))continue;const t=val(i,'gate');const src=Object.values(PORTS).find(p=>p.kind=='trig'&&p.trig==t);
   if(src)cab+=cable(src.id,'t'+i,CT,'',`trig:${i}`);}
  for(const x of mods()){const s=x.src==1?'mcc':x.src>=2&&x.src<=9?'o'+(x.src-2):x.src==10?'mmw':x.src==11?'mv1':x.src==12?'mv1':x.src==13?'mpb':null;if(s)cab+=cable(s,'i'+x.to,CM,'',`mod:${x.n}`);}
  [0,1].forEach(o=>{const f=+V[o?'voct.b':'voct.a'],src=Object.values(PORTS).find(p=>p.kind=='pitch'&&p.voct==f);if(src)cab+=cable(src.id,o?'vb':'va',CP,'',`voct:${o}`);});
- sv.innerHTML=h+`<g id="cabs">${cab}</g><path id="tmp" class="cable" stroke="#fff" d="" style="pointer-events:none"/>`;}
+ sv.innerHTML=h+`<g id="cabs">${cab}</g><path id="tmp" class="cable" style="stroke:var(--txt);pointer-events:none" d="" style="pointer-events:none"/>`;}
 function modSummary(i){const m=val(i,'mode');
  if(m==M.LFO||m==M.LFOG)return (+V[K(i,'sync')]?C['out.div'][val(i,'div')]:fHz(val(i,'rate')))+'  ±'+val(i,'depth').toFixed(1)+' V';
  if(m==M.ENV)return `A ${fMs(val(i,'attack_ms'))}  D ${fMs(val(i,'decay_ms'))}  S ${Math.round(val(i,'sustain')*100)}%  R ${fMs(val(i,'release_ms'))}`;
@@ -383,12 +398,15 @@ let learnN=0,learnAt=-1;function learn(n){learnN=n;learnAt=S.midi?S.midi.cc_val+
 // The rows are the notes of the chosen key + scale over two octaves (or all 12 = chromatic).
 // Key and scale only change what the grid offers; they are remembered in this browser.
 const SCALES={'Chromatic':[0,1,2,3,4,5,6,7,8,9,10,11],'Major/Ionian':[0,2,4,5,7,9,11],'Minor/Aeolian':[0,2,3,5,7,8,10],'Dorian':[0,2,3,5,7,9,10],
- 'Phrygian':[0,1,3,5,7,8,10],'Lydian':[0,2,4,6,7,9,11],'Mixolydian':[0,2,4,5,7,9,10],'Locrian':[0,1,3,5,6,8,10],'Pentatonic minor':[0,3,5,7,10]};
+ 'Phrygian':[0,1,3,5,7,8,10],'Lydian':[0,2,4,6,7,9,11],'Mixolydian':[0,2,4,5,7,9,10],'Locrian':[0,1,3,5,6,8,10],'Pentatonic minor':[0,3,5,7,10],
+ 'Pentatonic major':[0,2,4,7,9],'Blues':[0,3,5,6,7,10],'Harmonic minor':[0,2,3,5,7,8,11]};  // same order as scale.h on the module
 const KEYS=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'],NAME=n=>KEYS[n%12]+(Math.floor(n/12)-1);
-let rollKey=+(localStorage.sk||0),rollScale=localStorage.ss||'Minor/Aeolian',rollBase=+(localStorage.sb||36),rollDrag=null;
+// The grid's key + scale are the module's own (scale.key / scale.type): the quantizer, MIDI and
+// the sequencer on the module use the same one, so the grid shows what the module plays.
+let rollKey=0,rollScale='Chromatic',rollBase=+(localStorage.sb||36),rollDrag=null;
 function rollRows(){const sc=SCALES[rollScale]||SCALES.Chromatic,r=[];for(let n=rollBase;n<=rollBase+24;n++)if(sc.includes(((n-rollKey)%12+12)%12))r.push(n);return r.reverse();}
-function drawSeqTop(){knN=1000;$('seqTop').innerHTML=`
- ${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1)+' bpm',label:'Tempo',col:'#fff'})}
+function drawSeqTop(){syncScale();knN=1000;$('seqTop').innerHTML=`
+ ${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1)+' bpm',label:'Tempo',col:'var(--hi)'})}
  <div class="seg">${KEYS.map((k,i)=>`<span class="${i==rollKey?'on':''}" onclick="setKey(${i})">${k}</span>`).join('')}</div>
  <div class="seg">${Object.keys(SCALES).map(k=>`<span class="${k==rollScale?'on':''}" onclick="setScale('${k}')">${k}</span>`).join('')}</div>
  <div class="seqrow">
@@ -396,29 +414,32 @@ function drawSeqTop(){knN=1000;$('seqTop').innerHTML=`
   <div><label>step</label><select onchange="setv('seq.div',this.value)">${opts(C['seq.div'],0,+V['seq.div'])}</select></div>
   <div><label>direction</label><div class="seg">${C['seq.direction'].map((n,k)=>`<span class="${k==+V['seq.direction']?'on':''}" onclick="setv('seq.direction',${k}).then(drawSeqTop)">${n}</span>`).join('')}</div></div>
   <div><label>MIDI key transposes</label><div class="seg"><span class="${+V['seq.keytranspose']?'':'on'}" onclick="setv('seq.keytranspose',0).then(drawSeqTop)">off</span><span class="${+V['seq.keytranspose']?'on':''}" onclick="setv('seq.keytranspose',1).then(drawSeqTop)">on</span></div></div>
+  <div><label>notes in key</label><div class="seg"><span class="${+V['scale.seq']?'on':''}" onclick="setv('scale.seq',1-V['scale.seq']).then(drawSeqTop)">sequencer</span><span class="${+V['scale.midi']?'on':''}" onclick="setv('scale.midi',1-V['scale.midi']).then(drawSeqTop)">MIDI</span></div></div>
   <div><label>V/oct A</label><select onchange="setv('voct.a',this.value)">${opts(C['voct.a'],0,+V['voct.a'])}</select></div>
   <div><label>V/oct B</label><select onchange="setv('voct.b',this.value)">${opts(C['voct.a'],0,+V['voct.b'])}</select></div></div>
  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px">
-  ${knob({k:'seq.steps',min:1,max:16,step:1,f:v=>v+' steps',label:'Length',col:'#fff',on:drawRoll2})}
-  ${knob({k:'seq.gate',min:5,max:100,step:1,f:v=>v+' %',label:'Gate',col:'#fff'})}
-  ${knob({k:'seq.transpose',min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'Transpose',col:'#fff'})}</div>`;initKnobs($('seqTop'));}
-function setKey(k){rollKey=localStorage.sk=k;drawSeqTop();drawRoll2();}
-function setScale(k){rollScale=localStorage.ss=k;drawSeqTop();drawRoll2();}
+  ${knob({k:'seq.steps',min:1,max:16,step:1,f:v=>v+' steps',label:'Length',col:'var(--hi)',on:drawRoll2})}
+  ${knob({k:'seq.gate',min:5,max:100,step:1,f:v=>v+' %',label:'Gate',col:'var(--hi)'})}
+  ${knob({k:'seq.transpose',min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'Transpose',col:'var(--hi)'})}</div>`;initKnobs($('seqTop'));}
+function syncScale(){rollKey=+V['scale.key']||0;rollScale=Object.keys(SCALES)[+V['scale.type']||0]||'Chromatic';}
+function setKey(k){setv('scale.key',k).then(()=>{syncScale();drawSeqTop();drawRoll2();});}
+function setScale(k){setv('scale.type',Object.keys(SCALES).indexOf(k)).then(()=>{syncScale();drawSeqTop();drawRoll2();});}
 function rollGeo(){const c=$('roll2'),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
  const rows=rollRows(),KW=60*dpr,g=2*dpr,cw=(c.width-KW)/16,rh=c.height/rows.length;return {c,dpr,KW,cw,rh,rows,g};}
 function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('2d'),ns=V['seq.notes']||[],steps=+V['seq.steps'];
- g.fillStyle='#5e5e5e';g.fillRect(0,0,c.width,c.height);
+ const cl={};['--panel2','--cell','--cell2','--root','--rootoff','--now','--note','--noteoff','--notenow','--txt','--dim','--hi','--raise','--panel'].forEach(k=>cl[k]=cssv(k));
+ g.fillStyle=cl['--panel2'];g.fillRect(0,0,c.width,c.height);
  const now=S.seq&&S.seq.running?S.seq.step:-1;
  rows.forEach((n,r)=>{const y=r*rh,root=((n-rollKey)%12+12)%12==0;
-  g.fillStyle=root?'#9792a3':'#7d7d7d';g.fillRect(0,y+gp/2,KW-gp,rh-gp);
-  g.fillStyle='#fff';g.font=`600 ${Math.min(13,rh/dpr*0.5)*dpr}px Futura,'Trebuchet MS',system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(rollScale=='Chromatic'?NAME(n):KEYS[n%12]+(root?Math.floor(n/12)-1:''),KW/2,y+rh/2);
-  for(let s=0;s<16;s++){const x=KW+s*cw;let col=root?'#9792a3':'#848484';if(s>=steps)col=root?'#77737f':'#6c6c6c';if(s==now)col=root?'#a8a3b5':'#949494';
+  g.fillStyle=cl['--raise'];g.fillRect(0,y+gp/2,KW-gp,rh-gp);if(root){g.fillStyle=cl['--hi'];g.fillRect(0,y+gp/2,3*dpr,rh-gp);}
+  g.fillStyle=root?cl['--hi']:cl['--dim'];g.font=`${root?700:500} ${Math.min(13,rh/dpr*0.5)*dpr}px 'Segoe UI',system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(rollScale=='Chromatic'?NAME(n):KEYS[n%12]+(root?Math.floor(n/12)-1:''),KW/2,y+rh/2);
+  for(let s=0;s<16;s++){const x=KW+s*cw;let col=root?cl['--root']:cl['--cell'];if(s>=steps)col=root?cl['--rootoff']:cl['--cell2'];if(s==now)col=cl['--now'];
    g.fillStyle=col;g.fillRect(x+gp/2+(s%4==0?gp/2:0),y+gp/2,cw-gp-(s%4==0?gp/2:0),rh-gp);}});
  for(let s=0;s<16;s++){const n=ns[s];if(!n)continue;let r=rows.indexOf(n),out=r<0;
   if(out){r=0;let best=1e9;rows.forEach((m,k)=>{if(Math.abs(m-n)<best){best=Math.abs(m-n);r=k;}});}  // off-scale / out of view: nearest row, outlined
   const x=KW+s*cw+gp/2+(s%4==0?gp/2:0),y=r*rh+gp/2,w=cw-gp-(s%4==0?gp/2:0),h=rh-gp;
-  if(out){g.strokeStyle='#d6bcff';g.lineWidth=2*dpr;g.strokeRect(x+dpr,y+dpr,w-2*dpr,h-2*dpr);g.fillStyle='#fff';g.font=`${10*dpr}px system-ui`;g.textAlign='left';g.fillText(NAME(n),x+5*dpr,y+h/2);}
-  else{g.fillStyle=s>=steps?'#a99bc0':s==now?'#efe4ff':'#d6bcff';g.fillRect(x,y,w,h);g.fillStyle='#4b4b4b';g.fillRect(x+w-5*dpr,y+h*0.25,1.5*dpr,h*0.5);}}}
+  if(out){g.strokeStyle=cl['--note'];g.lineWidth=2*dpr;g.strokeRect(x+dpr,y+dpr,w-2*dpr,h-2*dpr);g.fillStyle=cl['--txt'];g.font=`${10*dpr}px system-ui`;g.textAlign='left';g.fillText(NAME(n),x+5*dpr,y+h/2);}
+  else{g.fillStyle=s>=steps?cl['--noteoff']:s==now?cl['--notenow']:cl['--note'];const rr=Math.min(5*dpr,h/3);g.beginPath();g.roundRect?g.roundRect(x,y,w,h,rr):g.rect(x,y,w,h);g.fill();g.fillStyle=cl['--panel'];g.fillRect(x+w-5*dpr,y+h*0.25,1.5*dpr,h*0.5);}}}
 function rollHit(ev){const {c,dpr,KW,cw,rh,rows}=rollGeo(),r=c.getBoundingClientRect(),x=(ev.clientX-r.left)*dpr,y=(ev.clientY-r.top)*dpr;
  const k=Math.max(0,Math.min(rows.length-1,Math.floor(y/rh)));return {s:Math.floor((x-KW)/cw),n:rows[k]};}
 function initRoll(){const c=$('roll2');
@@ -442,7 +463,7 @@ async function tick(){try{S=await (await fetch('/api/status')).json();}catch(e){
   const l=$('led'+i);if(l){l.classList.toggle('on',f>0.05);l.style.opacity=0.35+0.65*f;}
   const t=$('tl'+i);if(t)t.classList.toggle('on',!!(tr>>i&1));
   const m=$('mt'+i);if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
-  const j=$('jl'+i);if(j)j.setAttribute('fill',f>0.05?(v<0?'#ff9c9c':MHEX[val(i,'mode')]):'#333');
+  const j=$('jl'+i);if(j)j.style.fill=f>0.05?(v<0?cssv('--bad'):MHEX[val(i,'mode')]):cssv('--raise2');
   if($('rack').style.display!='none')drawScope(i);}
  for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
   const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}
@@ -462,7 +483,7 @@ function parsePatch(t){const o={};(t||'').split('\n').forEach(l=>{const i=l.inde
 function miniRack(o){let h='<div class="mini">';for(let i=1;i<=8;i++){const m=+(o[`out${i}.mode`]||0),sh=+(o[`out${i}.shape`]||0);
   const ic=m==M.LFO||m==M.LFOG?`<svg viewBox="0 0 22 16"><path d="${shapePath(sh,22,16,3)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:m==M.ENV?`<svg viewBox="0 0 22 16"><path d="M1 15L5 2L10 8L16 8L21 15" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:
    m?`<svg viewBox="0 0 22 16"><path d="M1 13L6 13L6 3L15 3L15 13L21 13" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`:'';
-  h+=`<div style="--c:${MHEX[m]}" title="CV ${i}: ${C['out.mode'][m]}">${ic}<span style="color:#888">${i}</span></div>`;}
+  h+=`<div style="--c:${MHEX[m]}" title="CV ${i}: ${C['out.mode'][m]}">${ic}<span style="color:var(--dim)">${i}</span></div>`;}
  const vn=['Hold','MIDI 1','MIDI 2','Seq'],nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
  return h+`</div><div class="vo">V/oct A <b>${vn[+(o['voct.a']||0)]}</b> B <b>${vn[+(o['voct.b']||0)]}</b>${nm?` &middot; <b>${nm}</b> cable${nm>1?'s':''}`:''}${o['seq.song']?` &middot; song <b>${o['seq.song']}</b>`:''}</div>`;}
 const CATS=['Bass','Lead','Pad','Rhythmic','Drone','Experimental','Drums','Utilities'];
@@ -536,10 +557,10 @@ function convert(){
  const txt='# SynthPatch song (from '+$('midFile').files[0].name+')\nsteps='+steps+'\ndiv='+grid+'\na='+A.join(',')+'\n'+(two?'b='+B.join(',')+'\n':'');
  $('impInfo').textContent=`${ev.length} notes, ${steps} steps (${steps/bar} bars), chords on ${poly2} steps`+(two?'':poly2?' (only one note of each chord kept)':'');
  drawRoll(steps,[A].concat(two?[B]:[]));return txt;}
-function drawRoll(steps,voices){const c=$('roll'),g=c.getContext('2d');g.fillStyle='#0b0b0b';g.fillRect(0,0,c.width,c.height);
+function drawRoll(steps,voices){const c=$('roll'),g=c.getContext('2d');g.fillStyle=cssv('--panel2');g.fillRect(0,0,c.width,c.height);
  const all=voices.flat().filter(x=>x).map(x=>x&127);if(!all.length)return;const lo=Math.min(...all)-1,hi=Math.max(...all)+1,w=c.width/steps,h=c.height/(hi-lo+1);
- const col=['#d6bcff','#9db5e8'];voices.forEach((Vv,k)=>{g.fillStyle=col[k];Vv.forEach((x,i)=>{if(!x)return;g.fillRect(i*w,(hi-(x&127))*h,Math.max(1,Vv[i+1]>128?w+0.5:w-1),Math.max(2,h-1));});});
- g.strokeStyle='#333';for(let i=0;i<steps;i+=16){g.beginPath();g.moveTo(i*w,0);g.lineTo(i*w,c.height);g.stroke();}}
+ const col=[cssv('--note'),cssv('--pitch')];voices.forEach((Vv,k)=>{g.fillStyle=col[k];Vv.forEach((x,i)=>{if(!x)return;g.fillRect(i*w,(hi-(x&127))*h,Math.max(1,Vv[i+1]>128?w+0.5:w-1),Math.max(2,h-1));});});
+ g.strokeStyle=cssv('--grid');for(let i=0;i<steps;i+=16){g.beginPath();g.moveTo(i*w,0);g.lineTo(i*w,c.height);g.stroke();}}
 function songFromText(t){const o={};t.split('\n').forEach(l=>{const i=l.indexOf('=');if(i>0&&l[0]!='#')o[l.slice(0,i)]=l.slice(i+1)});
  return {steps:+o.steps||0,voices:[o.a,o.b].filter(Boolean).map(s=>s.split(',').map(Number))};}
 async function showSong(){const t=await (await fetch('/api/song')).text(),s=songFromText(t);if(s.steps)drawRoll(s.steps,s.voices);else drawRoll(1,[[0]]);}
@@ -570,8 +591,7 @@ function render(){const t=(location.hash||'#rack').slice(1);if(t=='cables')drawP
 async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();presets();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab'))closePop();});
-document.body.insertAdjacentHTML('beforeend','<svg width="0" height="0" style="position:absolute"><defs><radialGradient id="kg" cx="40%" cy="35%"><stop offset="0" stop-color="#5a5f68"/><stop offset="1" stop-color="#1d1f23"/></radialGradient></defs></svg>');
-(async()=>{C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();tick();setInterval(tick,300);})();
+(async()=>{setTheme(document.documentElement.dataset.theme);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();tick();setInterval(tick,300);})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage

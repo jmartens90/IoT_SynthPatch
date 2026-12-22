@@ -157,6 +157,7 @@ static void applyPatchText(const String &text) {
   s.seq = d.seq;
   s.play = d.play;
   memcpy(s.mods, d.mods, sizeof(s.mods));
+  s.scale = d.scale;
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
   patchio::fromText(s, text.c_str());
@@ -228,6 +229,7 @@ static void handleNew() {
   s.seq = d.seq;
   s.play = d.play;
   memcpy(s.mods, d.mods, sizeof(s.mods));
+  s.scale = d.scale;
   ui_task::requestPatch(s);
   active = "";
   modified = true;

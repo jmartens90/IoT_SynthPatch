@@ -25,6 +25,7 @@
 #include <string>
 
 #include "patch.h"
+#include "scale.h"
 
 namespace patchio {
 
@@ -78,6 +79,10 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.keytranspose", Field{Field::U8, &s.play.keyTranspose, 0, 1});
   f("seq.transpose", Field{Field::I8, &s.play.transpose, -24, 24});
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
+  f("scale.key", Field{Field::U8, &s.scale.key, 0, 11, scale::KEY_NAMES});
+  f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
+  f("scale.midi", Field{Field::U8, &s.scale.snapMidi, 0, 1});
+  f("scale.seq", Field{Field::U8, &s.scale.snapSeq, 0, 1});
   for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
     ModRoute &m = s.mods[i];
     auto k = [&](const char *name) {

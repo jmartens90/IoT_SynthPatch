@@ -301,6 +301,7 @@ static void task(void *) {
       cfg.seq = w.seq;
       cfg.play = w.play;
       memcpy(cfg.mods, w.mods, sizeof(cfg.mods));
+      cfg.scale = w.scale;
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
     }
     panel::State ps = modengine::live().panel;

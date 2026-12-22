@@ -111,6 +111,16 @@ struct ModRoute {
   float amount = 0;  // in the parameter's unit, may be negative
 };
 
+// Key and scale (v3.13). The pitch quantizer pulls the VCO to the nearest note OF THIS SCALE,
+// and MIDI / sequencer notes can be snapped to it before they reach the V/oct jacks.
+// Names and masks: scale.h. scale 0 = chromatic (every note, nothing changes).
+struct ScaleCfg {
+  uint8_t key = 0;       // 0 = C .. 11 = B
+  uint8_t type = 0;      // index into scale::SCALE_NAMES
+  uint8_t snapMidi = 1;  // 1 = MIDI notes are moved to the nearest scale note
+  uint8_t snapSeq = 1;   // 1 = sequencer / song notes too
+};
+
 struct ClockCfg {
   ClockSrc source;
   uint8_t pad[3];
@@ -159,7 +169,8 @@ struct Settings {
   uint8_t trimDir[2];  // VCO calibration, per oscillator: what a clockwise turn of the
                        // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
   PlayCfg play;        // v3.7 (see PlayCfg)
-  ModRoute mods[NUM_MODS];  // v3.10, internal cables. New settings go below this, at the END.
+  ModRoute mods[NUM_MODS];  // v3.10, internal cables
+  ScaleCfg scale;           // v3.13, quantizing in key. New settings go below this, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -183,6 +194,7 @@ struct Settings {
     out[3].rate = 0.25f;
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
     for (auto &m : mods) m = ModRoute{};  // no internal cables
+    scale = ScaleCfg{};                    // chromatic
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
     wifi = WifiMode::On;

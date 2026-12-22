@@ -1,5 +1,7 @@
 #include "tuner.h"
 
+#include "scale.h"
+
 #include <Preferences.h>
 
 #include <algorithm>
@@ -184,6 +186,9 @@ void Tuner::notSettled() {
   restartCheck();  // nor the response check
 }
 
+// Shared by both tuners; written by the UI task, read in quickUpdate (an int is written in one go).
+static volatile int qKey = 0, qScale = 0;
+
 void Tuner::quickUpdate(const freq::Reading &r) {
   Guard lk;
   if (s_.mode != Mode::Quantize || paused_) {
@@ -195,9 +200,12 @@ void Tuner::quickUpdate(const freq::Reading &r) {
   // The pitch the oscillator would have WITHOUT our correction, in cents from A4.
   // (The 50 ms gate that just ended ran with the correction we have now.)
   float cents = 1200.0f * log2f(r.hz / 440.0f) - s_.qCorrV * 1200.0f;
-  // Nearest semitone, with hysteresis: only switch notes once we're 60 cents away,
-  // so a pitch right between two notes doesn't flip back and forth.
-  if (qNote_ == INT32_MIN || fabsf(cents - qNote_ * 100.0f) > 60.0f) qNote_ = (int)lroundf(cents / 100.0f);
+  // Nearest note of the scale (scale.h), with hysteresis: only switch when another scale note
+  // is 20 cents closer than the one we have, so a pitch right between two notes doesn't flip
+  // back and forth. qNote_ counts semitones from A4; scale.h works in MIDI notes (A4 = 69).
+  float semis = cents / 100.0f + 69.0f;
+  int k = qKey, sc = qScale;
+  qNote_ = (qNote_ == INT32_MIN ? scale::nearest(semis, k, sc) : scale::nearestHyst(semis, qNote_ + 69, k, sc, 0.2f)) - 69;
   float err = cents - qNote_ * 100.0f;          // + = sharp
   float want = -err * s_.qAmount / 1200.0f;     // volts that would cancel (amount of) it
   s_.qCorrV += (want - s_.qCorrV) * s_.qSpeed;  // move there, speed = fraction per reading
@@ -211,6 +219,11 @@ void Tuner::quickUpdate(const freq::Reading &r) {
 float Tuner::quantCorr() {
   Guard lk;
   return s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f;
+}
+
+void Tuner::setScale(int key, int sc) {
+  qKey = key;
+  qScale = sc;
 }
 
 void Tuner::setQuant(float speed, float amount) {

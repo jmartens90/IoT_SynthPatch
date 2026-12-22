@@ -249,11 +249,22 @@ int main(int argc, char **argv) {
   ui.home();
   ui.menu();
   ui.turn(-20);
-  ui.turn(8);  // QR code
+  ui.turn(9);  // QR code (Key / scale was added above it in 3.13)
   ui.press();
   ui.draw(c, l);
   save(c, dir + "17_qr.ppm");
+  // Key / scale page (3.13), A minor pentatonic
+  ui.settings().scale.key = 9;
+  ui.settings().scale.type = 8;
+  ui.home();
+  ui.menu();
+  ui.turn(-20);
+  ui.turn(3);  // Key / scale
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "21_scale.ppm");
   ui.back();
+  ui.turn(6);   // back on the QR code line, as before
   ui.turn(-1);  // WiFi
   ui.press();
   l.hotspot = true;
