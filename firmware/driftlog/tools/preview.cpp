@@ -34,6 +34,7 @@ class FakeHost : public UiHost {
   bool muted(int) override { return false; }
   std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
   void samplePlay(int) override {}
+  void drumRecord() override {}
   void screenOff() override {}
   // a made-up 29x29 "QR code" (finder squares + noise): only the layout matters here
   bool qr(const std::string &t, std::vector<uint8_t> &m, int &n) override {

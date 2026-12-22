@@ -169,3 +169,19 @@ static struct V322Check {
     printf("v3.22: %d settings survive copyPatchPart, two sequencers run apart\n", n);
   }
 } v322Check;
+
+// v3.25: drum lanes as text, and the settings of older firmware stay where they were
+static struct V325Check {
+  V325Check() {
+    patch::Settings s;
+    assert(patchio::set(s, "drum.3", "x--- x-|x"));
+    assert(s.drum.hit[2][0] == 0b01010001 && patchio::toText(s).find("drum.3=x---x-x\n") != std::string::npos);
+    std::string all(70, 'x');  // too long: only the 64 that exist
+    assert(patchio::set(s, "drum.8", all) && patchio::toText(s).find("drum.8=" + std::string(64, 'x') + "\n") != std::string::npos);
+    assert(patchio::toJson(s).find("\"drum.3\":\"x---x-x\"") != std::string::npos);
+    assert(patchio::set(s, "drum.3", "") && s.drum.hit[2][0] == 0);
+    assert(patchio::set(s, "pad1.trig", "61") && s.pads[0].trigger == patch::TRIG_DSEQ1 + 7);
+    assert(offsetof(patch::Settings, drum) == offsetof(patch::Settings, pads) + sizeof(s.pads));
+    printf("v3.25: drum lanes ok\n");
+  }
+} v325Check;

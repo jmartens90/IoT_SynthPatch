@@ -7,6 +7,7 @@
 
 #include "Envelope.h"  // from firmware/synthpatch/lib/engine (Jokke's C++ lesson classes)
 #include "Lfo.h"
+#include "drumseq.h"
 #include "freq.h"
 #include "pins.h"
 #include "sequencer.h"
@@ -294,6 +295,10 @@ static uint8_t mutes = 0;
 static int ledOverride = -1;
 static int selectReq = -1;  // v3.23: a "Select its CV" press the screen has not handled yet, 0-7
 static bool selectByButton = false;
+static uint8_t recReq = 0;  // v3.25: 1 = Record was pressed (web page, menu), 2 = cancel
+static patch::DrumSeqCfg recorded;  // a finished recording, until takeDrums()
+static bool recordedNew = false;
+static volatile uint32_t drumTakeCount = 0;
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
@@ -362,6 +367,9 @@ static void task(void *) {
   static VoiceAllocator voices;
   static MidiParser parser;
   static TempoClock clk;
+  static DrumSeq drums;        // v3.25
+  uint8_t prevDrumOut = 0;
+  bool recWas = false;  // it was armed or recording at the last tick
   static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
   float lastBpmSetting = -1;
   uint32_t seenVersion = 0;
@@ -408,7 +416,10 @@ static void task(void *) {
     // 1. new settings from the menu?
     if (pendingVersion != seenVersion) {
       Lock lk;
+      const patch::DrumSeqCfg mine = cfg.drum;
       cfg = pending;
+      // While it records (or the ui task has not fetched the result yet) the engine has the newest pattern
+      if (drums.state() == DrumSeq::Rec::Recording || recordedNew) cfg.drum = mine;
       padsNew = true;
       seenVersion = pendingVersion;
       for (int i = 0; i < patch::NUM_OUT; i++) {
@@ -445,6 +456,8 @@ static void task(void *) {
     const uint16_t down16 = pressed | (ps.gates & ~prevGates) << 8;
     uint8_t muteMask = 0;            // buttons that mute
     uint16_t on16 = 0;
+    uint8_t padHits = 0;   // v3.25: sample pads played by a "Drum pad" button or gate
+    bool recPress = false;
     int btnTranspose = 0;  // semitones added by the Transpose controls that are on now
     for (int k = 0; k < 16; k++) {
       using F = patch::BtnFunc;
@@ -502,6 +515,13 @@ static void task(void *) {
             selectByButton = !isGate;
           }
           break;
+        case F::DrumPad:
+          if (down) padHits |= 1 << cv;
+          break;
+        case F::Record:
+          if (down) recPress = true;
+          on = drums.state() != DrumSeq::Rec::Idle;
+          break;
         default: break;  // Gate, None: only the trigger
       }
       if (on) on16 |= bit;
@@ -556,6 +576,38 @@ static void task(void *) {
       prevGates = ps.gates;
     }
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
+    // v3.25 drum sequencer: Record, then one step of the pattern
+    {
+      uint8_t req;
+      {
+        Lock lk;
+        req = recReq;
+        recReq = 0;
+      }
+      if (req == 2) {
+        drums.cancel();
+      } else if (req == 1 || recPress) {
+        if (!clk.running() && !clk.external() && !cfg.gatein.run) {  // a stopped clock: start it, bar 1 is the downbeat
+          clk.resetPos();
+          clk.setRunning(true);
+        }
+        drums.toggleRecord(clk, cfg.drum);
+      }
+    }
+    const DrumSeq::Rec recBefore = drums.state();
+    const uint8_t drumOut = drums.tick(clk, cfg.drum);
+    if (recBefore != DrumSeq::Rec::Idle) recWas = true;
+    const bool recDone = drums.takeDone();
+    if (recWas && drums.state() == DrumSeq::Rec::Idle) {
+      recWas = false;
+      // Nothing was recorded: read the settings again, a change made meanwhile was held back
+      if (!recDone) seenVersion--;
+    }
+    if (recDone) {
+      Lock lk;
+      recorded = cfg.drum;
+      recordedNew = true;
+    }
     patch::PlayCfg play = cfg.play;
     // The Transpose buttons move both sequencers and the MIDI voices (below). int8_t is wide
     // enough for the setting, not for the sum of 8 buttons, so they go in through keyT.
@@ -654,6 +706,11 @@ static void task(void *) {
     for (int p = 0; p < rhythm::VOICES; p++) {
       srcTrig[patch::TRIG_DRUM1 + p] = prevDrums & (1 << p);
       srcVel[patch::TRIG_DRUM1 + p] = 1.0f;
+    }
+
+    for (int p = 0; p < patch::NUM_PADS; p++) {  // v3.25 the drum sequencer's lanes
+      srcTrig[patch::TRIG_DSEQ1 + p] = drumOut >> p & 1;
+      srcVel[patch::TRIG_DSEQ1 + p] = 1.0f;
     }
 
     // 5. outputs
@@ -828,9 +885,16 @@ static void task(void *) {
     for (int p = 0; p < patch::NUM_PADS; p++) {
       const uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
       const bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
-      if (cfg.pads[p].file[0] && ((high && !padWas[p]) || srcRetrig[t])) sampler::trigger(p, srcVel[t]);
+      const bool own = (high && !padWas[p]) || srcRetrig[t];
       padWas[p] = high;
+      const bool btn = padHits >> p & 1;                                              // a "Drum pad" button
+      const bool seqHit = cfg.drum.pads && ((drumOut & ~prevDrumOut) >> p & 1);  // v3.25, the pattern
+      if (cfg.pads[p].file[0] && (own || btn || seqHit)) sampler::trigger(p, own ? srcVel[t] : 1.0f);
+      // Record what a person plays: gates, MIDI, buttons and audio, not other rhythm modules
+      const bool live = t <= patch::TRIG_MIDI_ANY || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1);
+      if (btn || (own && live && cfg.pads[p].file[0])) drums.hit(p, clk, cfg.drum);
     }
+    prevDrumOut = drumOut;
 
     // 7. LEDs: mute state, or the tuner meter
     int ov;
@@ -893,6 +957,9 @@ static void task(void *) {
     l.beat = clk.pulse(24);
     l.seqStep = seq.step();
     l.seqStep2 = two2 ? seqB.step() : -1;
+    l.drumStep = drums.step();
+    l.rec = (uint8_t)drums.state();
+    l.recBeat = drums.beats(clk);
     l.seqNote = seq.note();
     l.seqGate = seq.gate();
     {
@@ -935,6 +1002,28 @@ void apply(const patch::Settings &s) {
     }
   }
 }
+
+void drumRecord() {
+  Lock lk;
+  recReq = 1;
+}
+
+void drumRecordCancel() {
+  Lock lk;
+  recReq = 2;
+  recordedNew = false;  // it belonged to the patch that is leaving
+}
+
+bool takeDrums(patch::DrumSeqCfg &out) {
+  Lock lk;
+  if (!recordedNew) return false;
+  out = recorded;
+  recordedNew = false;
+  drumTakeCount++;
+  return true;
+}
+
+uint32_t drumTakes() { return drumTakeCount; }
 
 Live live() {
   Lock lk;

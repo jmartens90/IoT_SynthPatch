@@ -44,7 +44,7 @@ inline std::string cleanName(const std::string &in) {
 
 // Where one setting lives and what it may hold.
 struct Field {
-  enum Type : uint8_t { U8, I8, F32, Ms, Notes, Text } type;  // Ms: stored in seconds, written in ms
+  enum Type : uint8_t { U8, I8, F32, Ms, Notes, Text, Steps } type;  // Ms: stored in seconds, written in ms. Steps: "x---x-x-"
   void *ptr;        // points INTO the Settings struct
   float min, max;   // allowed range (U8: index range, F32: value range, Text: max = size of the char array)
   const char *const *names = nullptr;  // for choices: the text for each index (for the web page)
@@ -118,6 +118,17 @@ void forEachField(patch::Settings &s, F f) {
   f("seq2.direction", Field{Field::U8, &q2.direction, 0, 3, SEQ_DIR_NAMES});
   f("seq2.transpose", Field{Field::I8, &q2.transpose, -24, 24});
   f("seq2.notes", Field{Field::Notes, q2.s.note, 0, 127});
+  DrumSeqCfg &d = s.drum;  // v3.25 drum sequencer: "drum.1" ... "drum.8" are the lanes, x = a hit
+  f("drum.on", Field{Field::U8, &d.on, 0, 1});
+  f("drum.steps", Field{Field::U8, &d.steps, 1, DRUM_STEPS});
+  f("drum.div", Field{Field::U8, &d.div, 0, DIV_COUNT - 1, DIV_NAMES});
+  f("drum.pads", Field{Field::U8, &d.pads, 0, 1});
+  f("drum.recbeats", Field{Field::U8, &d.recBeats, 0, 64});
+  f("drum.recnew", Field{Field::U8, &d.recNew, 0, 1, REC_MODE_NAMES});
+  for (int i = 0; i < NUM_PADS; i++) {
+    snprintf(key, sizeof(key), "drum.%d", i + 1);
+    f(key, Field{Field::Steps, d.hit[i], 0, 1});
+  }
   f("scale.key", Field{Field::U8, &s.scale.key, 0, 11, scale::KEY_NAMES});
   f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
   f("scale.midi", Field{Field::U8, &s.scale.snapMidi, 0, 1});
@@ -169,6 +180,17 @@ inline std::string valueText(const Field &fd) {
   char b[16];
   switch (fd.type) {
     case Field::Text: return (const char *)fd.ptr;
+    case Field::Steps: {  // up to the last hit: a lane without hits is empty text
+      std::string out, gap;
+      for (int i = 0; i < patch::DRUM_STEPS; i++) {
+        gap += ((uint8_t *)fd.ptr)[i >> 3] >> (i & 7) & 1 ? 'x' : '-';
+        if (gap.back() == 'x') {
+          out += gap;
+          gap.clear();
+        }
+      }
+      return out;
+    }
     case Field::U8: return std::to_string(*(uint8_t *)fd.ptr);
     case Field::I8: return std::to_string(*(int8_t *)fd.ptr);
     case Field::F32: snprintf(b, sizeof(b), "%g", *(float *)fd.ptr); return b;
@@ -193,6 +215,19 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
     char *end = nullptr;
     if (fd.type == Field::Text) {  // only letters, digits, space, - and _: safe as a file name
       snprintf((char *)fd.ptr, (size_t)fd.max, "%s", cleanName(value).c_str());
+      ok = true;
+      return;
+    }
+    if (fd.type == Field::Steps) {  // x = hit, - or . = none; spaces and | are only for the eye
+      uint8_t *bits = (uint8_t *)fd.ptr;
+      for (int i = 0; i < patch::DRUM_STEPS / 8; i++) bits[i] = 0;
+      int i = 0;
+      for (char ch : value) {
+        if (ch == ' ' || ch == '|') continue;
+        if (i >= patch::DRUM_STEPS) break;
+        if (ch == 'x' || ch == 'X') bits[i >> 3] |= 1 << (i & 7);
+        i++;
+      }
       ok = true;
       return;
     }
@@ -280,7 +315,7 @@ inline std::string toJson(patch::Settings &s) {
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
     out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"
-                                                : fd.type == Field::Text ? "\"" + v + "\""
+                                                : fd.type == Field::Text || fd.type == Field::Steps ? "\"" + v + "\""
                                                                          : v);
   });
   return out + "}";

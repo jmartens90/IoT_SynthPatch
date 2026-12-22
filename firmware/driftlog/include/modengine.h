@@ -52,6 +52,9 @@ struct Live {
   bool beat;                  // high for the first half of every quarter note
   int seqStep;                // sequencer step now (0..15)
   int seqStep2;               // sequencer 2, -1 = it is off
+  int drumStep;               // drum sequencer step, -1 = not playing
+  uint8_t rec;                // drum recording: 0 = no, 1 = waits for the downbeat, 2 = records
+  int recBeat;                // beats until it starts, or beats recorded
   uint8_t seqNote;
   bool seqGate;
 };
@@ -73,6 +76,12 @@ void setLedOverride(int mask);
 void setCalMute(bool on);
 // v3.23: the CV (0-7) whose "Select its CV" button or gate was pressed since the last call, else -1
 int takeSelect(bool &byButton);
+// v3.25 drum recording. The pattern is recorded inside the engine; when it is done, the ui task
+// takes it from here into the settings (true = there was one).
+void drumRecord();        // the same as the Record button
+void drumRecordCancel();  // another patch is coming
+bool takeDrums(patch::DrumSeqCfg &out);
+uint32_t drumTakes();     // counts recordings, so the web page knows when to fetch the new pattern
 int takePatchStep();  // v3.20: +n / -n Next / Previous patch presses since the last call (then 0)
 
 }  // namespace modengine

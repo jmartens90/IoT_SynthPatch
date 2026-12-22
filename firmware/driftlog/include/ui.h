@@ -45,6 +45,9 @@ struct UiLive {
   bool clockExt = false, clockRunning = true, beat = false;
   int seqStep = 0;          // sequencer
   int seqStep2 = -1;        // sequencer 2, -1 = off
+  int drumStep = -1;        // v3.25 drum sequencer, -1 = not playing
+  uint8_t rec = 0;          // drum recording: 1 = waits for the downbeat, 2 = records
+  int recBeat = 0;          // beats until it starts / beats recorded
   uint8_t seqNote = 36;
   bool seqGate = false;
 
@@ -107,6 +110,7 @@ class UiHost {
   virtual bool muted(int out) = 0;
   virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
   virtual void samplePlay(int pad) = 0;                // try a pad, 0..7
+  virtual void drumRecord() = 0;                       // v3.25: the drum Record button
   virtual void screenOff() = 0;
   // QR code of `text`: size x size modules, mods[y * size + x] = 1 for a dark square
   virtual bool qr(const std::string &text, std::vector<uint8_t> &mods, int &size) = 0;

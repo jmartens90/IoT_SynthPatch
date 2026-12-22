@@ -21,5 +21,6 @@ std::vector<Entry> entries();
 // own order. Empty = they step through all patches. Kept in flash (NVS "app"/"setlist").
 void toggleInList(bool preset, const std::string &name);  // add at the end, or take out
 void requestLoad(bool preset, int index, const std::string &name);
+void markModified();       // the patch changed outside this file (a drum recording)
 std::string activeName();  // "" = none, " *" at the end = changed since
 }

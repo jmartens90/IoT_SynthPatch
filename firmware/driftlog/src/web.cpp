@@ -344,6 +344,7 @@ static void handleStatus() {
   j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
        ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
        ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
+  j += ",\"rec\":" + String(modengine::live().rec) + ",\"drum_takes\":" + String(modengine::drumTakes());  // v3.25
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);

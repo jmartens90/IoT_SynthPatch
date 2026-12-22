@@ -133,6 +133,7 @@ class FirmwareHost : public UiHost {
   bool muted(int out) override { return modengine::live().mutes >> out & 1; }
   std::vector<std::string> sampleFiles() override { return sampler::files(); }
   void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
+  void drumRecord() override { modengine::drumRecord(); }
   void screenOff() override { setScreen(false); }
 
   // QR code with the encoder built into ESP-IDF (qrcodegen). It hands the result to a callback,
@@ -227,6 +228,9 @@ static UiLive collect() {
   l.beat = m.beat;
   l.seqStep = m.seqStep;
   l.seqStep2 = m.seqStep2;
+  l.drumStep = m.drumStep;
+  l.rec = m.rec;
+  l.recBeat = m.recBeat;
   l.seqNote = m.seqNote;
   l.seqGate = m.seqGate;
 
@@ -356,6 +360,16 @@ static void task(void *) {
       portEXIT_CRITICAL(&webPatchMux);
       patch::copyPatchPart(cfg, w, true);
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
+    }
+    {  // v3.25: a drum recording just ended: it becomes part of the patch
+      patch::DrumSeqCfg d;
+      if (modengine::takeDrums(d)) {
+        d.recBeats = cfg.drum.recBeats;  // may have changed meanwhile
+        d.recNew = cfg.drum.recNew;
+        cfg.drum = d;
+        webpatch::markModified();
+        host.settingsChanged(cfg);
+      }
     }
     panel::State ps = modengine::live().panel;
 

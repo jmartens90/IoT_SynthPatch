@@ -62,7 +62,8 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                                     // Drums, Clock or Logic module can trigger a sample or an envelope
                   TRIG_DRUM1 = 50,  // v3.24: the four parts of the first Drums module (kick, snare,
                                     // closed hat, open hat), so one module can play four pads
-                  TRIG_COUNT = 54;
+                  TRIG_DSEQ1 = 54,  // v3.25: the 8 lanes of the drum sequencer (drumseq.h)
+                  TRIG_COUNT = 62;
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -74,7 +75,9 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
     "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
     "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
-    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat"};
+    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
+    "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
+    "Drum seq 7", "Drum seq 8"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -85,7 +88,9 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
     "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
     "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
-    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat"};
+    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
+    "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
+    "Drum seq 7", "Drum seq 8"};
 static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
@@ -267,11 +272,13 @@ constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "
 enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, Transpose, NextPatch, PrevPatch,
                                TransposeLatch,  // v3.22
                                Select, None,    // v3.23
+                               DrumPad, Record, // v3.25: plays sample pad n / the drum record button
                                COUNT };
 constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
                                           "Seq reset",      "Seq run / stop",    "Tap tempo",
                                           "Transpose (held)", "Next patch",      "Previous patch",
-                                          "Transpose (on / off)", "Select its CV", "Trigger only"};
+                                          "Transpose (on / off)", "Select its CV", "Trigger only",
+                                          "Drum pad", "Record drums"};
 static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
 struct ButtonCfg {
   BtnFunc func = BtnFunc::Select;
@@ -304,6 +311,20 @@ struct Seq2Cfg {
   SeqCfg s{16, DIV_DEFAULT, 50, 0, {48, 0, 0, 51, 0, 0, 55, 0, 48, 0, 0, 58, 0, 0, 55, 0}};
 };
 
+// v3.25: the drum sequencer (drumseq.h): 8 lanes, one per sample pad, of up to 64 steps.
+constexpr int DRUM_STEPS = 64;
+constexpr const char *REC_MODE_NAMES[] = {"Add to the pattern", "Start a new pattern"};
+struct DrumSeqCfg {
+  uint8_t on = 0;
+  uint8_t steps = 16;    // 1..64
+  uint8_t div = 14;      // step length (DIV_TICKS index), 14 = 1/16
+  uint8_t pads = 1;      // 1 = lane n plays sample pad n. 0 = the lanes are only trigger sources
+  uint8_t recBeats = 8;  // how long Record records, in beats. 0 = until you press it again
+  uint8_t recNew = 0;    // REC_MODE_NAMES
+  uint8_t pad[2] = {0, 0};
+  uint8_t hit[NUM_PADS][DRUM_STEPS / 8] = {};  // one bit per step
+};
+
 struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
@@ -327,7 +348,8 @@ struct Settings {
   ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do
   Seq2Cfg seq2;               // v3.22, second sequencer
   ButtonCfg gateFn[NUM_OUT];  // v3.23, what the gate inputs do besides triggering
-  SampleCfg pads[NUM_PADS];   // v3.23, drum samples. New settings go below, at the END.
+  SampleCfg pads[NUM_PADS];   // v3.23, drum samples
+  DrumSeqCfg drum;            // v3.25, drum sequencer. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -360,6 +382,7 @@ struct Settings {
       g = ButtonCfg{};
       g.func = BtnFunc::None;
     }
+    drum = DrumSeqCfg{};
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
       pads[i].trigger = (uint8_t)i;
@@ -401,6 +424,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.seq = from.seq;
   to.play = from.play;
   to.seq2 = from.seq2;
+  to.drum = from.drum;
   to.scale = from.scale;
   to.gatein = from.gatein;
 }

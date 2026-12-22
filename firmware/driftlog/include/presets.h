@@ -163,6 +163,18 @@ constexpr Preset LIST[] = {
      "out5.mode=3\nout5.gate=13\nout5.attack_ms=3\nout5.decay_ms=180\nout5.sustain=0.3\nout5.release_ms=100\n"
      "pad1.file=Kick\npad1.trig=42\npad2.file=Snare\npad2.trig=43\npad3.file=Hat closed\npad3.trig=44\npad3.level=0.5\n"
      "pad4.file=Hat open\npad4.trig=45\npad4.level=0.5\n"},
+    {"Drum Recorder",
+     "Play your own beat and record it. Buttons 1-7 play the drums (GATE 1-7 do the same), button 8 = "
+     "record: it waits for the next downbeat, records 8 beats and then loops them. Press record again to "
+     "add more. The kick is there already as a count. Uses the starter kit (Samples on the Rack tab).",
+     "V/oct A -> mixer. Set SW3 to -5..+5 V. Nothing else is needed.",
+     "voct.a=4\nclock.source=1\nclock.bpm=100\n"
+     "btn1.func=12\nbtn2.func=12\nbtn3.func=12\nbtn4.func=12\nbtn5.func=12\nbtn6.func=12\nbtn7.func=12\nbtn8.func=13\n"
+     "drum.on=1\ndrum.steps=32\ndrum.div=14\ndrum.recbeats=8\n"
+     "drum.1=x---x---x---x---x---x---x---x---\n"
+     "pad1.file=Kick\npad1.trig=0\npad2.file=Snare\npad2.trig=1\npad3.file=Hat closed\npad3.trig=2\npad3.level=0.5\n"
+     "pad4.file=Hat open\npad4.trig=3\npad4.level=0.5\npad5.file=Clap\npad5.trig=4\npad6.file=Tom\npad6.trig=5\n"
+     "pad7.file=Rim\npad7.trig=6\npad7.level=0.5\npad8.file=Cowbell\npad8.trig=7\npad8.level=0.35\n"},
     {"Drum Kit Player",
      "A complete drum kit from the SD card, played inside the module: ONE drum map module plays kick, snare and "
      "both hats, two Euclidean rhythms play rim and cowbell. No CV jack is used, so all eight stay free. "
@@ -272,8 +284,8 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {
     "Bass", "Lead", "Lead", "Drone", "Lead", "Utilities", "Bass", "Experimental", "Rhythmic", "Pad",
-    "Drums", "Experimental", "Drums", "Drums", "Drums", "Drums", "Rhythmic", "Experimental", "Drums",
-    "Lead", "Pad", "Experimental", "Utilities", "Experimental"};
+    "Drums", "Experimental", "Drums", "Drums", "Drums", "Drums", "Drums", "Rhythmic", "Experimental",
+    "Drums", "Lead", "Pad", "Experimental", "Utilities", "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets

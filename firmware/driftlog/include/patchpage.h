@@ -125,6 +125,10 @@ h3.lnk,.lnk{cursor:pointer}
 .seg span{white-space:nowrap}.seg span:hover{color:var(--txt)}.seg span.on{background:var(--panel2);color:var(--hi);box-shadow:inset 0 0 0 1px var(--hi);font-weight:700}
 .seqrow{display:flex;gap:14px;flex-wrap:wrap;align-items:center}.seqrow>div{display:flex;align-items:center;gap:8px}.seqrow label{font-size:11px;color:var(--dim)}
 #roll2{width:100%;height:470px;display:block;margin-top:6px;cursor:pointer;touch-action:none;border-radius:3px}
+/* ---- drum sequencer grid */
+.dgrid{display:grid;gap:3px;margin-top:12px;touch-action:none;user-select:none}.dgrid .nm{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;align-self:center;padding-right:8px}
+.dgrid i{height:26px;border-radius:2px;background:var(--raise2);cursor:pointer}.dgrid i.b{background:var(--raise)}.dgrid i.on{background:var(--pitch)}.dgrid i:hover{outline:1px solid var(--txt)}
+#recBtn.rec{background:var(--bad);color:#fff;border-color:var(--bad)}
 /* ---- cards */
 .cats{display:flex;gap:3px;flex-wrap:wrap;margin:6px 0 12px}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:10px}
@@ -201,6 +205,8 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
   <button onclick="randomize()">random (in key)</button><button onclick="clearSeq()">all rests</button></div>
  <p class="hint" id="seqInfo"></p>
 </div>
+<div id="drums"><div class="seqtop" id="drTop"></div><div class="pscroll"><div class="dgrid" id="drGrid"></div></div>
+ <p class="hint">Click a cell to put a hit there, drag to paint. Record: press it (here or on the module), it waits for the next downbeat, then what you play on the buttons, gates or MIDI lands on the nearest step. The grid shows a recording when it is finished.</p></div>
 <div id="song">
  <h2>Song (long sequence)</h2>
  <div class="row">Sequencer plays <select id="sSrc"></select> Gate <input id="sGate2" type="number" min="5" max="100">%
@@ -418,6 +424,7 @@ function drawSmp(){const e=$('rSmp');if(!e||$('rack').style.display=='none')retu
  <div class="pscroll"><div class="r8">${N8.map(padCell).join('')}</div></div>
  <div class="row" style="margin-top:8px"><button onclick="$('smpF').click()">Add sound files</button><input type="file" id="smpF" accept="audio/*" multiple style="display:none" onchange="upFiles(this.files)">
   <button onclick="starterKit()">Make a starter kit</button>
+  <button class="pri" onclick="openSeq(4)">Drum sequencer</button>
   ${n?`<select id="smpDel"><option value="">delete a file&hellip;</option>${SMP.files.map(x=>`<option>${esc(x.name)}</option>`).join('')}</select><button class="bad" onclick="delSmp($('smpDel').value)">Delete</button>`:''}
   <span class="hint" id="smpInfo">${SMP?(SMP.sd?`${n} file${n==1?'':'s'} on the card, ${SMP.free_kb} KB memory free`:'<span style="color:var(--bad)">no SD card in the module</span>'):'reading the card&hellip;'}</span></div>
  <p class="hint small">Any sound file your browser can play works: it is made mono, 20 kHz and at most 4 seconds long before it goes to the card. A starter kit is 8 drum sounds made by this page.</p>`;
@@ -507,11 +514,11 @@ const WS={x0:260,y0:200,x1:1230,y1:880};  // the free space for modules (x1 foll
 function fitPatch(sv,H){const w=sv.clientWidth||1240,h=Math.max(780,innerHeight-60);PW=Math.max(1240,Math.round(w*H/h));WS.x1=PW-10;}
 let NPOS=JSON.parse(localStorage.getItem('npos')||'{}');
 const NW=260;  // module width in the editor
-const defPos=i=>({x:WS.x0+20+(i%3)*Math.floor((WS.x1-WS.x0)/3),y:WS.y0+10+Math.floor(i/3)*140});
+const defPos=i=>i=='q'?{x:WS.x0+20,y:WS.y0+290}:({x:WS.x0+20+(i%3)*Math.floor((WS.x1-WS.x0)/3),y:WS.y0+10+Math.floor(i/3)*140});
 // A position saved on a wider window is pulled back inside this one
-const nodePos=id=>{const p=NPOS[id]||defPos(id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
+const nodePos=id=>{const p=NPOS[id]||defPos(id[0]=='q'?'q':id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
 const drumMod=()=>N8.findIndex(i=>val(i,'mode')==M.DRUM);  // the first Drums module also has an output per drum
-const nodeH=id=>id[0]=='p'?232:id=='m'+drumMod()?128:92;
+const nodeH=id=>id[0]=='p'||id[0]=='q'?232:id=='m'+drumMod()?128:92;
 // The two sequencers are blocks in the editor too: shown when something uses them, or when added
 const seqUsed=n=>trigUsers(11+n).length>0||(+V[n==2?'voct.b':'voct.a']==3)||(n==2&&!!+V['seq2.on'])||N8.some(i=>V[`pad${i+1}.file`]&&+V[`pad${i+1}.trig`]==11+n)||(n==1&&N8.some(i=>val(i,'mode')==M.SEQP));
 const seqShown=n=>seqUsed(n)||!!NPOS['s'+n+'on'];
@@ -522,8 +529,8 @@ function addSeq(x,y){const n=!seqShown(1)?1:!seqShown(2)?2:0;if(!n)return toast(
 async function removeSeq(n){const o={},t=11+n;N8.forEach(i=>{if(val(i,'gate')==t)o[K(i,'gate')]=i;if(val(i,'retrig')==t+1)o[K(i,'retrig')]=0;if(val(i,'inb')==t)o[K(i,'inb')]=i;if(n==1&&val(i,'mode')==M.SEQP)o[K(i,'mode')]=0;});
  const vk=n==2?'voct.b':'voct.a';if(+V[vk]==3)o[vk]=0;N8.forEach(i=>{const k=`pad${i+1}.trig`;if(+V[k]==t)o[k]=i;});if(n==2)o['seq2.on']=0;delete NPOS['s'+n+'on'];keepPos();if(Object.keys(o).length)await setMany(o);closePop();}
 
-const PAL=[['seq','Sequencer'],['smp','Drum samples'],[M.LFO,'LFO'],[M.ENV,'Envelope'],[M.LOGIC,'Logic gate'],[M.EUC,'Euclid rhythm'],[M.DRUM,'Drum pattern'],[M.SH,'Sample & hold'],[M.GATE,'Gate copy'],[M.CLK,'Clock out'],[M.FIX,'Fixed voltage'],[M.LFOG,'LFO (gated)'],[M.SEQP,'Seq pitch']];
-function drawPalette(){const p=$('palette');if(!p)return;p.innerHTML=PAL.map(([m,l])=>`<span draggable="true" style="--c:${m=='seq'?'var(--clk)':m=='smp'?'var(--pitch)':MHEX[m]}" data-m="${m}" onclick="${m=='seq'?'addSeq()':m=='smp'?'addSmp()':`addModule(${m})`}">+ ${l}</span>`).join('');
+const PAL=[['seq','Sequencer'],['dsq','Drum sequencer'],['smp','Drum samples'],[M.LFO,'LFO'],[M.ENV,'Envelope'],[M.LOGIC,'Logic gate'],[M.EUC,'Euclid rhythm'],[M.DRUM,'Drum pattern'],[M.SH,'Sample & hold'],[M.GATE,'Gate copy'],[M.CLK,'Clock out'],[M.FIX,'Fixed voltage'],[M.LFOG,'LFO (gated)'],[M.SEQP,'Seq pitch']];
+function drawPalette(){const p=$('palette');if(!p)return;p.innerHTML=PAL.map(([m,l])=>`<span draggable="true" style="--c:${m=='seq'||m=='dsq'?'var(--clk)':m=='smp'?'var(--pitch)':MHEX[m]}" data-m="${m}" onclick="${m=='seq'?'addSeq()':m=='dsq'?'addDrums()':m=='smp'?'addSmp()':`addModule(${m})`}">+ ${l}</span>`).join('');
  p.querySelectorAll('span').forEach(e=>e.addEventListener('dragstart',ev=>ev.dataTransfer.setData('text/plain',e.dataset.m)));}
 const smpShown=()=>smpUsed()||!!NPOS.p0on;
 function addSmp(x,y){if(smpShown())return toast('The samples block is already here');NPOS.p0on=1;if(x!==undefined)NPOS.p0={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-nodeH('p0'),y-20))};
@@ -566,6 +573,10 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
    <text x="${x+16}" y="${yy+24}" style="font-weight:800">SEQUENCER ${n}</text><text x="${x+16}" y="${yy+44}" class="small" style="fill:var(--dim)">${off?'off: follows sequencer 1':song?'plays the song':`${k} steps, ${C['seq.div'][+V[p+'div']]}`}</text>
    ${Array.from({length:k},(_,s)=>`<rect x="${x+16+s*11}" y="${yy+84-(ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2)}" width="9" height="${ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2}" style="fill:${ns[s]?'var(--clk)':'var(--ring)'}"/>`).join('')}</g>`;
   h+=port('s'+n+'g',x+NW,yy+26,'out','trig','gate',{trig:11+n,seq:n});h+=port('s'+n+'p',x+NW,yy+62,'out','pitch','pitch',{voct:3,seq:n});}
+ if(dseqUsed()){used++;const {x,y:yy}=nodePos('q0'),n=+V['drum.steps'],w=150/n;
+  h+=`<g class="blk mblk" data-n="q0"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="232"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv('--clk')}"/><text x="${x+16}" y="${yy+24}" style="font-weight:800">DRUM SEQUENCER</text>${+V['drum.on']?'':`<text x="${x+NW-16}" y="${yy+24}" text-anchor="end" class="small" style="fill:var(--dim)">off</text>`}
+   ${N8.map(l=>`<rect x="${x+16}" y="${yy+52+l*24}" width="150" height="1" style="fill:var(--line)"/>`+Array.from({length:n},(_,s)=>dHit(l,s)?`<rect x="${x+16+s*w}" y="${yy+40+l*24}" width="${Math.max(1.5,w-1)}" height="12" style="fill:var(--clk)"/>`:'').join('')).join('')}</g>`;
+  for(let l=0;l<8;l++)h+=port('q'+l,x+NW,yy+46+l*24,'out','trig',esc(padName(l)).slice(0,10),{trig:54+l});}
  if(smpShown()){used++;const {x,y:yy}=nodePos('p0'),c=cssv('--pitch');
   h+=`<g class="blk mblk" data-n="p0"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="${nodeH('p0')}"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${c}"/><text x="${x+16}" y="${yy+24}" style="font-weight:800">SAMPLES</text></g>`;
   for(let i=0;i<8;i++)h+=port('p'+i,x,yy+46+i*24,'in','padin',`${i+1}  ${esc(V[`pad${i+1}.file`]||'(empty)')}`,{pad:i});
@@ -595,6 +606,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  for(let j=0;j<8;j++){const m=+V[K(j,'jack')],jo=+V[K(j,'jackout')];if(m>7||!val(m,'mode'))continue;
   cab+=m==j&&jo==0?cable('o'+j,'j'+j,cssv('--ring'),'fixed',`jack:${j}`):cable(JP[jo]+m,'j'+j,jo>=2?CT:MHEX[val(m,'mode')],'',`jack:${j}`);}
  const trigPort=t=>Object.values(PORTS).find(p=>p.trig===t);  // 42..49 = a module's own output: a trigger while it is above 1 V
+ if(smpShown()&&+V['drum.on']&&+V['drum.pads'])for(let i=0;i<8;i++)if(V[`pad${i+1}.file`]&&lane(i))cab+=cable('q'+i,'p'+i,cssv('--ring'),'fixed','');  // built in, see "plays the sample pads"
  if(smpShown())for(let i=0;i<8;i++){const src=V[`pad${i+1}.file`]&&trigPort(+V[`pad${i+1}.trig`]);if(src)cab+=cable(src.id,'p'+i,CT,'',`pad:${i}`);}
  for(let i=0;i<8;i++){const r=val(i,'retrig');if(!r||!val(i,'mode'))continue;const src=trigPort(r-1);if(src)cab+=cable(src.id,'r'+i,CT,'',`retrig:${i}`);}
  for(let i=0;i<8;i++){const m=val(i,'mode');if(!usesTrig(m))continue;const src=trigPort(val(i,'gate'));if(src)cab+=cable(src.id,'t'+i,CT,'',`trig:${i}`);
@@ -626,7 +638,7 @@ const fits=(s,t)=>(s.trig!==undefined&&(t.kind=='padin'||((t.kind=='trigin'||t.k
 let NDRAG=null;  // a module being moved: {i, dx, dy, moved}
 function initPatch(){const sv=$('pv');drawPalette();
  sv.addEventListener('dragover',ev=>ev.preventDefault());
- sv.addEventListener('drop',ev=>{ev.preventDefault();const d=ev.dataTransfer.getData('text/plain'),q=svgPt(ev);if(d=='seq')return addSeq(q.x,q.y);if(d=='smp')return addSmp(q.x,q.y);const m=+d;if(!m)return;addModule(m,q.x,q.y);});
+ sv.addEventListener('drop',ev=>{ev.preventDefault();const d=ev.dataTransfer.getData('text/plain'),q=svgPt(ev);if(d=='seq')return addSeq(q.x,q.y);if(d=='smp')return addSmp(q.x,q.y);if(d=='dsq')return addDrums(q.x,q.y);const m=+d;if(!m)return;addModule(m,q.x,q.y);});
  sv.addEventListener('pointerdown',ev=>{const q=svgPt(ev);let p=null,bd=14;  // the nearest output port (a cable may lie on top of it)
   for(const t of Object.values(PORTS)){if(t.dir!='out')continue;const d=Math.hypot(t.x-q.x,t.y-q.y);if(d<bd){bd=d;p=t;}}
   if(!p){const g=ev.target.closest('.mblk');if(!g)return;const i=g.dataset.n,pos=nodePos(i);
@@ -638,7 +650,7 @@ function initPatch(){const sv=$('pv');drawPalette();
   if(!DRAG)return;const q=svgPt(ev),p=DRAG,dx=Math.max(40,Math.abs(q.x-p.x)*.45);
   $('tmp').setAttribute('d',`M${p.x} ${p.y}C${p.x+dx} ${p.y+30} ${q.x-dx} ${q.y+30} ${q.x} ${q.y}`);
   $('tmp').setAttribute('stroke',p.kind=='trig'?CT:p.kind=='pitch'?CP:CM);});
- sv.addEventListener('pointerup',ev=>{if(NDRAG){const n=NDRAG;NDRAG=null;if(n.moved){keepPos();dragEnd=Date.now();}else if(n.i[0]=='p')toSmp();else if(n.i[0]=='s')seqPop(ev,+n.i[1]);else modPop(ev,+n.i.slice(1));return;}
+ sv.addEventListener('pointerup',ev=>{if(NDRAG){const n=NDRAG;NDRAG=null;if(n.moved){keepPos();dragEnd=Date.now();}else if(n.i[0]=='p')toSmp();else if(n.i[0]=='q')openSeq(4);else if(n.i[0]=='s')seqPop(ev,+n.i[1]);else modPop(ev,+n.i.slice(1));return;}
   if(!DRAG)return;const s=DRAG;DRAG=null;$('tmp').setAttribute('d','');sv.querySelectorAll('.port.ok').forEach(e=>e.classList.remove('ok'));
   const q=svgPt(ev);let best=null,bd=22;for(const t of Object.values(PORTS)){if(t.dir!='in'||!fits(s,t))continue;const d=Math.hypot(t.x-q.x,t.y-q.y);if(d<bd){bd=d;best=t;}}
   dragEnd=Date.now();if(best)connect(s,best,ev);});
@@ -762,8 +774,40 @@ function clearSeq(){sendNotes(V[Q('notes')].map(()=>0));}
 let SEQWIN=0;  // 0 = closed, 1 / 2 = that sequencer, 3 = song
 function openSeq(n){SEQWIN=n;if(n<3)SQ=n;closePopQuiet();$('seqdlg').style.display='block';drawSeqWin();}
 function closeSeq(){SEQWIN=0;$('seqdlg').style.display='none';render();}
-function drawSeqWin(){if(!SEQWIN)return;$('seqTabs').innerHTML=['Sequencer 1','Sequencer 2','Song / MIDI file'].map((t,k)=>`<span class="${k+1==SEQWIN?'on':''}" onclick="openSeq(${k+1})">${t}</span>`).join('');
- $('seq').style.display=SEQWIN<3?'':'none';$('song').style.display=SEQWIN==3?'':'none';if(SEQWIN<3){drawSeqTop();fitRoll();drawRoll2();}else{drawSongCtl();showSong();}}
+function drawSeqWin(){if(!SEQWIN)return;$('seqTabs').innerHTML=['Sequencer 1','Sequencer 2','Song / MIDI file','Drum sequencer'].map((t,k)=>`<span class="${k+1==SEQWIN?'on':''}" onclick="openSeq(${k+1})">${t}</span>`).join('');
+ $('seq').style.display=SEQWIN<3?'':'none';$('song').style.display=SEQWIN==3?'':'none';$('drums').style.display=SEQWIN==4?'':'none';if(SEQWIN==4)return drawDrums();if(SEQWIN<3){drawSeqTop();fitRoll();drawRoll2();}else{drawSongCtl();showSong();}}
+// ---- the drum sequencer (v3.25): 8 lanes of 'x' and '-' (drum.1 .. drum.8), one per sample pad
+let REC=[0,0,-1],recT=0,DP=null;  // REC = state, beat, number of takes; DP = painting: {l, on}
+const lane=l=>V['drum.'+(l+1)]||'',dHit=(l,s)=>lane(l)[s]=='x',padName=l=>V[`pad${l+1}.file`]||'pad '+(l+1);
+const dseqUsed=()=>+V['drum.on']||N8.some(l=>trigUsers(54+l).length||padUsers(54+l).length);
+function drawDrums(){const n=+V['drum.steps'],rb=+V['drum.recbeats'],pb=N8.filter(b=>+V[`btn${b+1}.func`]==13),sel=(a,k)=>a.map(([v,t])=>`<span class="${+V[k]==v?'on':''}" onclick="setv('${k}',${v}).then(drawDrums)">${t}</span>`).join('');
+ $('drTop').innerHTML=`<div class="seqrow"><button id="recBtn" onclick="recPress()"></button>
+  <div><label>for</label><div class="seg">${sel([[0,'until I stop'],[4,'4 beats'],[8,'8'],[16,'16'],[32,'32']],'drum.recbeats')}</div></div>
+  <div><label>recording</label><div class="seg">${sel([[0,'adds to the pattern'],[1,'starts a new one']],'drum.recnew')}</div></div></div>
+ <div class="seqrow"><div class="seg">${sel([[0,'Off'],[1,'On']],'drum.on')}</div>
+  <div><label>length</label><div class="seg">${sel([[16,'1 bar'],[32,'2'],[48,'3'],[64,'4']],'drum.steps')}</div></div>
+  <div><label>steps of</label><select onchange="setv('drum.div',this.value).then(drawDrums)">${opts(C['drum.div'],0,+V['drum.div'])}</select></div>
+  <div><label>plays the sample pads</label><div class="seg">${sel([[1,'yes'],[0,'no, triggers only']],'drum.pads')}</div></div>
+  <span style="flex:1"></span><button onclick="drumClear()">Clear</button></div>
+ <div class="seqrow"><button onclick="drumButtons()">Panel buttons 1-7 = drums, 8 = record</button><span class="hint">${pb.length?'Record is on button '+pb.map(b=>b+1).join(', '):'No panel button records yet'}</span></div>`;
+ const g=$('drGrid');g.style.gridTemplateColumns=`110px repeat(${n},minmax(14px,1fr))`;
+ g.innerHTML=N8.map(l=>`<span class="nm">${esc(padName(l))}</span>`+Array.from({length:n},(_,s)=>`<i data-l="${l}" data-s="${s}" class="${(s>>2)%2?'b':''}${dHit(l,s)?' on':''}"></i>`).join('')).join('');recShow();}
+function dPut(l,s,on){const a=lane(l).padEnd(64,'-').split('');a[s]=on?'x':'-';const o={};queueSet('drum.'+(l+1),a.join('').replace(/-+$/,''));
+ if(on&&!+V['drum.on']){queueSet('drum.on',1);setTimeout(drawDrums,0);}const e=$('drGrid').querySelector(`i[data-l="${l}"][data-s="${s}"]`);if(e)e.classList.toggle('on',on);}
+function initDrums(){const g=$('drGrid'),at=ev=>{const e=document.elementFromPoint(ev.clientX,ev.clientY);return e&&e.dataset.l!==undefined&&g.contains(e)?[+e.dataset.l,+e.dataset.s]:null;};
+ g.addEventListener('pointerdown',ev=>{const c=at(ev);if(!c)return;ev.preventDefault();DP={l:c[0],on:!dHit(...c)};dPut(...c,DP.on);});
+ g.addEventListener('pointermove',ev=>{const c=DP&&at(ev);if(c&&c[0]==DP.l&&dHit(...c)!=DP.on)dPut(...c,DP.on);});addEventListener('pointerup',()=>DP=null);}
+async function drumClear(){const o={};N8.forEach(l=>o['drum.'+(l+1)]='');await setMany(o);drawDrums();}
+async function drumButtons(){const o={};N8.forEach(b=>o[`btn${b+1}.func`]=b<7?12:13);await setMany(o);drawDrums();toast('Buttons 1-7 play the pads, button 8 records');}
+// Recording: only while it runs the page asks how far it is, once a second, with a tiny question
+function recShow(){const b=$('recBtn');if(!b)return;b.classList.toggle('rec',REC[0]>0);b.textContent=REC[0]==1?'Waiting for the downbeat (press = cancel)':REC[0]==2?`Recording, beat ${REC[1]+1} (press = stop)`:'Record';}
+async function recPress(){if(await post('/api/drumrec')){clearTimeout(recT);recT=setTimeout(recPoll,150);}}
+async function recPoll(){let r;try{r=(await (await fetch('/api/drumrec')).text()).split(' ').map(Number);}catch(e){r=REC;}
+ await recTake(r[2]);REC=r;recShow();clearTimeout(recT);if(REC[0])recT=setTimeout(recPoll,1000);}
+async function recTake(n){if(REC[2]>=0&&n!=REC[2]){REC[2]=n;P=await (await fetch('/api/patch')).json();V=P.values;head();render();toast('Recorded');}REC[2]=n;}
+// the block in the patch cables
+async function addDrums(x,y){if(x!==undefined){NPOS.q0={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-232,y-20))};keepPos();}
+ if(dseqUsed())return toast('The drum sequencer is already here');await setv('drum.on',1);render();toast('Drum sequencer added: it plays the sample pads, click it to edit the steps or to record');}
 const onSeq2=o=>{if(SQ==2&&!+V['seq2.on'])o['seq2.on']=1;return o;};  // using sequencer 2 turns it on
 async function seqPitch(){const k=SQ==2?'voct.b':'voct.a';await setMany(+V[k]==3?{[k]:0}:onSeq2({[k]:3}));drawSeqTop();}
 async function seqTrig(i){const m=val(i,'mode'),t=11+SQ;if(usesTrig(m)&&val(i,'gate')==t)await setv(K(i,'gate'),i);  // off = its own gate jack again
@@ -787,7 +831,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
   for(const m of [$('mt'+i),$('cmt'+i)])if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
   const j=$('jl'+i);if(j)j.style.fill=f>0.05?(v<0?cssv('--bad'):MHEX[val(i,'mode')]):cssv('--raise2');
   if($('rack').style.display!='none'){drawScope(i);drawScope(i,'c');}}
- drawSw3();
+ drawSw3();if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
  for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
   const pd=$('pd'+g);if(pd)pd.classList.toggle('on',!!((S.smp||0)>>g&1));
   const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}
@@ -965,7 +1009,7 @@ function render(){const t=(location.hash||'#rack').slice(1);if(t=='rack'||t=='')
 async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();drawList();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab,.ctl'))closePop();});
-(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();
+(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage

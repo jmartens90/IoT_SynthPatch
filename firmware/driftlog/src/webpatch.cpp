@@ -160,7 +160,10 @@ static void handleSave() {
 // gate functions are up to the caller).
 static void resetPatchPart(patch::Settings &s) { patch::copyPatchPart(s, patch::Settings(), false); }
 
+void markModified() { modified = true; }
+
 static void applyPatchText(const String &text) {
+  modengine::drumRecordCancel();
   patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
@@ -232,6 +235,7 @@ static void handleLoad() {
 static void handleNew() {
   patch::Settings s = ui_task::settingsForEdit();
   resetPatchPart(s);
+  modengine::drumRecordCancel();
   ui_task::requestPatch(s);
   active = "";
   modified = true;
@@ -548,6 +552,16 @@ void begin(WebServer &server) {
       qStep += d < 0 ? -1 : 1;
     }
     srv->send(200, "text/plain", "ok");  // loaded a moment later, by loop()
+  });
+  // v3.25 drum recording. POST = the Record button. GET = "state beat takes": state 0 = no, 1 = waits
+  // for the downbeat, 2 = records; takes counts up when a new pattern is ready. Tiny on purpose.
+  server.on("/api/drumrec", HTTP_POST, [] {
+    modengine::drumRecord();
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/drumrec", HTTP_GET, [] {
+    modengine::Live l = modengine::live();
+    srv->send(200, "text/plain", String(l.rec) + " " + String(l.recBeat) + " " + String(modengine::drumTakes()));
   });
   server.on("/api/mute", HTTP_POST, [] {  // the same as pressing that mute button
     int i = srv->arg("i").toInt();

@@ -203,6 +203,11 @@ void Ui::titleBar(Canvas &c, const std::string &title, const UiLive &l) {
 // One output at a time, big. Turn = the next output (CV1..CV8, then V/oct A and B),
 // push = its settings. Each CV output has its own gate (GATE n above CV n), so the gate
 // is shown and set together with the output.
+// v3.25: "REC in 3" while the drum recorder waits for the downbeat, "REC 5" = the 5th beat
+static std::string recText(const UiLive &l) {
+  return l.rec == 1 ? "REC in " + std::to_string(l.recBeat) : "REC " + std::to_string(l.recBeat + 1);
+}
+
 class HomePage : public Page {
  public:
   static constexpr int ITEMS = NUM_OUT + 2;  // 8 CV outs + 2 V/oct outs
@@ -258,7 +263,8 @@ class HomePage : public Page {
     c.clear(col::BG);
     // Position dots along the top: which of the 10 you are looking at.
     for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
-    if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
+    if (l.rec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
+    else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
     if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_], ui.settings().rhythm[sel_]);
     else {
@@ -882,6 +888,55 @@ class Seq2Page : public MenuPage {
 
  private:
   const Seq2Cfg *cfg_;
+};
+
+// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. Single steps are
+// easier to click on the web page (Rack > Drum sequencer).
+class DrumPage : public MenuPage {
+ public:
+  explicit DrumPage(Ui &ui) : MenuPage("Drum sequencer") {
+    DrumSeqCfg *d = &ui.settings().drum;
+    cfg_ = d;
+    auto num = [](uint8_t *v) { return [v] { return (float)*v; }; };
+    auto setNum = [](uint8_t *v) { return [v](float x) { *v = (uint8_t)x; }; };
+    add(std::make_unique<Action>("Record / stop", [](Ui &u) { u.host().drumRecord(); }));
+    add(std::make_unique<Choice>("Drum sequencer", std::vector<std::string>{"Off", "On"}, [d] { return (int)d->on; },
+                                 [d](int v) { d->on = (uint8_t)v; }));
+    add(std::make_unique<Number>("Record beats", num(&d->recBeats), setNum(&d->recBeats), 0, 64, 4,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Action>("  0 = until you stop it", [](Ui &) {}));
+    add(std::make_unique<Choice>("Recording", std::vector<std::string>{"adds", "starts new"},
+                                 [d] { return (int)d->recNew; }, [d](int v) { d->recNew = (uint8_t)v; }));
+    add(std::make_unique<Number>("Steps", num(&d->steps), setNum(&d->steps), 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
+    add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [d] { return (int)d->div; },
+                                 [d](int v) { d->div = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Plays the pads", std::vector<std::string>{"No", "Yes"}, [d] { return (int)d->pads; },
+                                 [d](int v) { d->pads = (uint8_t)v; }));
+    add(std::make_unique<Action>("Clear the pattern", [d](Ui &u) {
+      for (auto &lane : d->hit)
+        for (auto &b : lane) b = 0;
+      u.changed();
+    }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    const int n = cfg_->steps < 1 ? 1 : cfg_->steps, w = (Canvas::W - 12) / n;
+    for (int s = 0; s < n; s++) {
+      if (s == l.drumStep) c.fillRect(6 + s * w, y + 2, w - 1, 40, col::LINE);
+      for (int k = 0; k < NUM_PADS; k++) {
+        const bool on = cfg_->hit[k][s >> 3] >> (s & 7) & 1;
+        if (on) c.fillRect(6 + s * w, y + 3 + k * 5, w > 2 ? w - 1 : 1, 4, s == l.drumStep ? col::ACCENT : col::TEXT);
+        else if (s % 4 == 0) c.fillRect(6 + s * w, y + 5 + k * 5, 1, 1, col::DIM);
+      }
+    }
+    if (l.rec) c.text(Canvas::W / 2, y + 45, recText(l), col::BAD, Font::Small, Align::Center);
+    c.hline(0, y + 62, Canvas::W, col::LINE);
+    return 65;
+  }
+
+ private:
+  const DrumSeqCfg *cfg_;
 };
 
 // ---------------------------------------------------------------- VCO calibration
@@ -1964,6 +2019,8 @@ void Ui::build() {
   main->add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                    [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
   main->add(std::make_unique<Link>("Samples", samples_));
+  main->add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
+                                   [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
   {
     Page *scalePg = make(std::make_unique<ScalePage>(*this));
     main->add(std::make_unique<Link>("Key / scale", scalePg, [this] {
