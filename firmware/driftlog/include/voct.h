@@ -24,17 +24,17 @@ constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, tr
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);
 float cvMax(int i);
-// v3.23: audio on a V/oct channel, for the drum samples. A task asks the render function for
-// blocks of samples and a timer interrupt (core 1) plays them out of a ring buffer, AUDIO_RATE
-// samples a second, straight to the DAC8562. Both sleep while nothing plays.
+// Audio on a V/oct channel, for the drum samples. v3.24: hardware (DMA) plays the whole DAC bus
+// while a channel is for audio; a task refills a ring of 9.6 ms with what the render function gives.
 constexpr uint32_t AUDIO_RATE = 20000;
 using AudioRender = bool (*)(float *a, float *b, int n);  // fills n samples (-1..+1) per channel; false = silence
 void audioBegin(AudioRender fn);   // once, at start-up
 void audioOn(int ch, bool on);     // true: the jack is for audio; false: back to setVolts()
 bool audioIsOn(int ch);
-void audioWake();                  // something starts to play: ask the render function again
-bool audioPlaying();
-uint32_t audioUnderruns();         // samples the task was too late for, since boot (should stay 0)
+bool audioPlaying();               // something sounds now: a bad moment to write the flash
+uint32_t audioUnderruns();         // times the task was too late, since boot (should stay 0)
+uint32_t audioRate();              // samples per second that really go out: 20000, or 0 = off
+bool audioFailed();                // the hardware did not start
 void audioHalt();                  // off until the restart: used before a firmware update
 // Mute LEDs DS4..DS11 (bit 0 = above CV1 ... bit 7 = above CV8)
 void setLeds(uint8_t mask);

@@ -69,6 +69,11 @@ static void load() {
   }
 }
 
+// Is this a good moment to save a change that is `age` ms old? Not within 3 s (you may still be
+// turning the knob), and v3.24: not while a sample sounds, as writing the flash interrupts it.
+// After 5 minutes of non-stop sound it is saved anyway.
+static bool flashOk(uint32_t age) { return age > (voct::audioPlaying() ? 300000u : 3000u); }
+
 static void save() {
   Preferences p;
   if (p.begin("app", false)) {
@@ -439,7 +444,7 @@ static void task(void *) {
     }
 
     // --- save settings 3 s after the last change
-    if (dirty && now - dirtyMs > 3000) save();
+    if (dirty && flashOk(now - dirtyMs)) save();
 
     // --- the mute buttons are remembered too (an LFO you muted stays muted after a
     //     power cycle or a firmware update), also saved 3 s after the last press
@@ -453,7 +458,7 @@ static void task(void *) {
         mutesInit = true;
       } else if (m != savedMutes) {
         if (!mutesChangedMs) mutesChangedMs = now;
-        if (now - mutesChangedMs > 3000) {
+        if (flashOk(now - mutesChangedMs)) {
           Preferences p;
           if (p.begin("app", false)) {
             p.putUChar("mutes", m);

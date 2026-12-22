@@ -163,6 +163,20 @@ constexpr Preset LIST[] = {
      "out5.mode=3\nout5.gate=13\nout5.attack_ms=3\nout5.decay_ms=180\nout5.sustain=0.3\nout5.release_ms=100\n"
      "pad1.file=Kick\npad1.trig=42\npad2.file=Snare\npad2.trig=43\npad3.file=Hat closed\npad3.trig=44\npad3.level=0.5\n"
      "pad4.file=Hat open\npad4.trig=45\npad4.level=0.5\n"},
+    {"Drum Kit Player",
+     "A complete drum kit from the SD card, played inside the module: ONE drum map module plays kick, snare and "
+     "both hats, two Euclidean rhythms play rim and cowbell. No CV jack is used, so all eight stay free. "
+     "Button 1 = start / stop, button 2 = tap the tempo, button 8 = next patch. Turn FILL and MAP of module 1 "
+     "for other beats. Uses the starter kit (Samples on the Rack tab).",
+     "V/oct A -> mixer. Set SW3 to -5..+5 V. Nothing else is needed. GATE 5 and 6 add a clap and a tom.",
+     "voct.a=4\nclock.source=1\nclock.bpm=116\n"
+     "btn1.func=4\nbtn2.func=5\nbtn8.func=7\n"
+     "out1.mode=12\nout1.jack=8\nout1.voice=0\nout1.div=14\nout1.map=0.25\nout1.fill=0.55\n"
+     "out2.mode=11\nout2.jack=8\nout2.div=14\nout2.steps=16\nout2.hits=5\nout2.rotate=2\n"
+     "out3.mode=11\nout3.jack=8\nout3.div=14\nout3.steps=12\nout3.hits=3\nout3.rotate=1\nout3.chance=0.7\n"
+     "pad1.file=Kick\npad1.trig=50\npad2.file=Snare\npad2.trig=51\npad3.file=Hat closed\npad3.trig=52\npad3.level=0.5\n"
+     "pad4.file=Hat open\npad4.trig=53\npad4.level=0.5\npad5.file=Clap\npad5.trig=4\npad6.file=Tom\npad6.trig=5\n"
+     "pad7.file=Rim\npad7.trig=43\npad7.level=0.5\npad8.file=Cowbell\npad8.trig=44\npad8.level=0.35\n"},
     {"Drum Machine",
      "Four drum triggers from the built-in drum map on CV 1-4: kick, snare, closed hat and open hat. "
      "MAP moves between five styles (four on the floor, breakbeat, half-time, electro, broken), FILL adds "
@@ -256,11 +270,10 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 // The category of each preset (same order as LIST), for the cards on the Patches tab.
 // Saved patches carry theirs in the file: a line "meta.category=Bass".
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
-constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
-                                    "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
-                                    "Drums",        "Drums",        "Drums",    "Rhythmic", "Experimental",
-                                    "Drums",        "Lead",         "Pad",      "Experimental", "Utilities",
-                                    "Experimental"};
+constexpr const char *CATEGORY[] = {
+    "Bass", "Lead", "Lead", "Drone", "Lead", "Utilities", "Bass", "Experimental", "Rhythmic", "Pad",
+    "Drums", "Experimental", "Drums", "Drums", "Drums", "Drums", "Rhythmic", "Experimental", "Drums",
+    "Lead", "Pad", "Experimental", "Utilities", "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets

@@ -341,7 +341,8 @@ static void handleStatus() {
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
-  j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns());  // v3.23, bit n = pad n sounds
+  j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
+       ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);

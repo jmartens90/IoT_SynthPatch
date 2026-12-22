@@ -43,7 +43,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.23";
+const char *FW_VERSION = "driftlog-3.24";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -120,6 +120,8 @@ static void controlTask(void *) {
       lastQuickSeq[ch] = q.seq;
       tuner::tuners[ch].quickUpdate(q);
     }
+
+    datalog::poll();
 
     for (int ch = 0; ch < 2; ch++) {
       freq::Reading r = freq::latest(ch);

@@ -60,7 +60,6 @@ void trigger(int pad, float vel) {
   if (!voct::audioIsOn(0) && !voct::audioIsOn(1)) return;  // no jack plays samples
   velocity[pad] = vel;
   fired |= 1u << pad;
-  voct::audioWake();
 }
 
 bool render(float *a, float *b, int n) {

@@ -2,31 +2,34 @@
 
 #include <Preferences.h>
 #include <SPI.h>
-#include <esp_ipc.h>
-#include <soc/gpio_struct.h>
-#include <soc/spi_struct.h>
-#include <xtensa/core-macros.h>
+#include <esp_heap_caps.h>
+#include <esp_rom_gpio.h>
+#include <hal/dma_types.h>
+#include <hal/gdma_ll.h>
+#include <hal/lcd_ll.h>
+#include <driver/periph_ctrl.h>
+#include <esp_private/gdma.h>
+#include <soc/gpio_sig_map.h>
+#include <soc/lcd_cam_struct.h>
 
+#include "dacstream.h"
 #include "pins.h"
 
 namespace voct {
 
 static SPIClass bus(HSPI);
-// The CV bus is used by the control task (drift loop -> V/oct) and the 1 kHz modulation task
+// The DAC bus is used by the control task (drift loop -> V/oct) and the 1 kHz modulation task
 // (CV outs, MIDI pitch, LEDs). One lock, taken around every SPI frame.
+// v3.24: while a jack is set to Samples, `streaming` is true and nobody uses SPI: the values
+// below are picked up by the stream (see "audio" further down).
 static SemaphoreHandle_t busMtx = nullptr;
-static void taskBusEnter();
-static void taskBusLeave();
+static volatile bool streaming = false;
 struct BusLock {
-  BusLock() {
-    xSemaphoreTake(busMtx, portMAX_DELAY);
-    taskBusEnter();  // keeps the audio interrupt off the bus (see below)
-  }
-  ~BusLock() {
-    taskBusLeave();
-    xSemaphoreGive(busMtx);
-  }
+  BusLock() { xSemaphoreTake(busMtx, portMAX_DELAY); }
+  ~BusLock() { xSemaphoreGive(busMtx); }
 };
+static volatile uint16_t voctCode[2] = {0, 0};  // the last code per DAC8562 channel
+static volatile uint8_t ledMask = 0;
 static bool bi = false;
 static bool swap_ = true;  // V/oct pairing, see voct.h
 // The DAC8562 channel (0 = A = J23, 1 = B = J22) for a V/oct channel (0 = with in L, 1 = with in R)
@@ -36,14 +39,14 @@ struct Cal {
   float a, b;
 };
 static Cal cvCal[8];
-static int16_t lastCode[8];
+static volatile int16_t lastCode[8];
 static float lastV[2] = {0, 0};
 // code = a * V + b on the 0..10 V scale. Nominal: DAC 0..5 V (16 bit), x2 on the analog board.
 // If the bring-up firmware's `cal` was run, its V/oct A/B lines are used instead.
 static float calA[2] = {65536.0f / 10.0f, 65536.0f / 10.0f}, calB[2] = {0, 0};
 
+// The three functions below send one frame over SPI. Call them with the BusLock taken.
 static void dac8562(uint8_t cmd, uint16_t data) {
-  BusLock lk;
   bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE1));
   digitalWrite(PIN_CS_DAC_VOCT, LOW);
   bus.transfer(cmd);
@@ -52,13 +55,32 @@ static void dac8562(uint8_t cmd, uint16_t data) {
   bus.endTransaction();
 }
 
-static void dac124(int cs, uint8_t ch, uint16_t code) {
-  BusLock lk;
+static void sendCv(int i) {  // CV i: even jacks are on IC7, odd ones on IC11
+  const int cs = (i & 1) ? PIN_CS_DAC_LFO2 : PIN_CS_DAC_LFO1;
   bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE1));
   digitalWrite(cs, LOW);
-  bus.transfer16(((ch & 3) << 14) | (1 << 12) | (code & 0x0FFF));
+  bus.transfer16(dacstream::dac124Frame(i / 2, lastCode[i]));
   digitalWrite(cs, HIGH);
   bus.endTransaction();
+}
+
+// TLC5916 mute LEDs. It has no chip select: every DAC frame also shifts through it, but its
+// outputs only change on a pulse on LE. So shift our 8 bits and pulse LE in one locked step.
+static void sendLeds() {
+  bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
+  bus.transfer(ledMask);  // OUT7 first ... OUT0 last (bit 0 = DS4 = mute LED 1)
+  digitalWrite(PIN_TLC_LE, HIGH);
+  delayMicroseconds(1);
+  digitalWrite(PIN_TLC_LE, LOW);
+  bus.endTransaction();
+  digitalWrite(PIN_TLC_OE, LOW);  // outputs on (after the first valid latch)
+}
+
+// Write + update channel d of the V/oct DAC: now over SPI, or with the next slot of the stream
+static void writeVoct(int d, uint16_t code) {
+  voctCode[d] = code;
+  BusLock lk;
+  if (!streaming) dac8562(0x18 | d, code);
 }
 
 void begin() {
@@ -100,6 +122,7 @@ void begin() {
   // 8 CV outs: 0 V.
   for (int i = 0; i < 8; i++) setCv(i, 0.0f);
 
+  // Nobody else runs yet, so no BusLock needed here
   dac8562(0x28, 0x0001);  // reset
   delay(1);
   dac8562(0x20, 0x0003);  // power up A and B
@@ -110,130 +133,43 @@ void begin() {
   setVolts(1, 0);
 }
 
-// ---------------------------------------------------------------- audio on the V/oct jacks (v3.23)
-// Drum samples (sampler.cpp) come out of the 16-bit DAC. Two parts work together:
-//   1. the task "synth" (core 0) asks sampler::render() for blocks of 32 samples. It may use
-//      floats and take its time: a ring buffer of 128 samples (6 ms) is ahead of the output.
-//   2. the timer interrupt (core 1, 20,000 times a second) only takes the next sample out of
-//      the ring and writes it to the DAC8562 through the SPI registers (10 MHz). It is tiny, so
-//      nothing can delay it much, and it never uses floats (not allowed in an interrupt).
-// Both only run while something plays. Between two hits the timer is off, so the web page, the
-// screen and the CV outputs have the whole module to themselves. That is the big difference with
-// the oscillator of v3.17..3.22, which used this path all the time.
-//   - if a task is using the SPI bus just then, the sample waits and that task writes it when
-//     it lets go (BusLock), unless it is already out of date
+// ---------------------------------------------------------------- audio on the V/oct jacks (v3.24)
+// While a jack is set to Samples, the whole DAC bus is played by hardware (why and how the bytes
+// look: dacstream.h). The LCD port sends a ring of 12 blocks x 16 samples = 9.6 ms from memory to
+// the bus pins, round and round, without the processor. All we have to do is keep refilling the
+// blocks that were sent. So a busy moment of up to ~9 ms is no problem, and a CV jump can no
+// longer push a sample aside: both have their own place in every slot.
+//
+// The task "synth" (core 0, above the network task) does the refilling, once per millisecond.
 namespace {
-constexpr int BLOCK = 32;    // samples made at once
-constexpr int RING = 128;    // samples in the ring (a power of 2)
+using namespace dacstream;
+constexpr int BLOCK = 16, BLOCKS = 12;  // samples per block, blocks in the ring
+constexpr int BLOCK_BYTES = BLOCK * SLOT_BYTES;
+constexpr uint32_t RING_US = 1000000ull * BLOCK * BLOCKS / AUDIO_RATE;
+static_assert(AUDIO_RATE == SLOT_RATE, "one sample per slot");
+static_assert(BLOCK_BYTES <= DMA_DESCRIPTOR_BUFFER_MAX_SIZE_4B_ALIGNED, "one DMA descriptor per block");
+
 struct Jack {
   volatile bool on = false;   // this jack plays samples
   volatile uint8_t dac = 0;   // DAC8562 channel (0 = A, 1 = B), after the pairing swap
 };
 Jack jacks[2];
-uint32_t ring[RING];          // one frame = code A (low 16 bits) + code B (high 16 bits)
-volatile uint32_t wr = 0, rd = 0;
-uint32_t lastFrame = 0;
 AudioRender renderFn = nullptr;
 TaskHandle_t synthTask = nullptr;
-hw_timer_t *audioTimer = nullptr;
-volatile spi_dev_t *spiDev = nullptr;  // the bus's registers
-uint32_t div10 = 0;                    // SPI clock register value for 10 MHz
-volatile uint32_t underruns = 0;
-volatile bool timerRunning = false;
-volatile bool halted = false;          // set for a firmware update: stays off until the restart
-volatile int taskBus = 0, isrBus = 0;  // who is using the SPI bus (see BusLock)
-// a sample the interrupt could not write because a task had the bus (bit 16 = waiting)
-volatile uint32_t pend[2] = {0, 0};
-volatile uint32_t pendTick[2] = {0, 0};  // which timer tick that sample belongs to
-volatile uint32_t tickN = 0;
+uint32_t *ringMem = nullptr;             // BLOCKS x BLOCK slots, internal RAM (31 KB)
+dma_descriptor_t *desc = nullptr;        // one per block, linked in a circle
+gdma_channel_handle_t dmaChan = nullptr;
+int dmaId = 0;
+int nextBlock = 0;                       // the next block to fill
+int16_t sentCv[8];                       // the codes the CV DACs got, as far as the ring is filled
+int cvTurn = 0;
+uint32_t startEof = 0;                   // the DMA's "last block sent" from before the start
+volatile bool halted = false;            // a firmware update is coming: silence until the restart
+volatile bool failed = false;            // the hardware did not start: no samples, CVs over SPI
+volatile uint32_t underruns = 0, slotRate = 0;
+volatile uint32_t soundMs = 0;           // millis() of the last block with sound
+const int STREAM_PINS[5] = {PIN_BUS_SCLK, PIN_BUS_MOSI, PIN_CS_DAC_VOCT, PIN_CS_DAC_LFO1, PIN_CS_DAC_LFO2};  // bit 0..4
 }  // namespace
-static void IRAM_ATTR spiFrame(uint32_t w);
-static void IRAM_ATTR dacModeForAudio();
-
-// A task's BusLock also says "I'm on the bus" so the interrupt keeps its hands off, and waits
-// for an interrupt that is already halfway through its frame (at most a few microseconds).
-static void taskBusEnter() {
-  taskBus = 1;
-  __sync_synchronize();
-  while (isrBus) {
-  }
-}
-static void taskBusLeave() {
-  bool modeSet = false;
-  for (int ch = 0; ch < 2; ch++) {
-    uint32_t p = __atomic_exchange_n(&pend[ch], 0u, __ATOMIC_SEQ_CST);
-    if (!(p & 0x10000)) continue;
-    if (tickN - pendTick[ch] > 1) continue;  // out of date: the next sample is already due
-    if (!modeSet) {
-      dacModeForAudio();
-      modeSet = true;
-    }
-    GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;
-    spiFrame(((uint32_t)(0x18 | jacks[ch].dac) << 16) | (p & 0xFFFF));
-    GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;
-  }
-  __sync_synchronize();
-  taskBus = 0;
-}
-
-static void IRAM_ATTR dacModeForAudio() {
-  spiDev->clock.val = div10;
-  spiDev->misc.ck_idle_edge = 0;  // SPI mode 1, like the DAC8562 wants
-  spiDev->user.ck_out_edge = 1;
-}
-
-static void IRAM_ATTR spiFrame(uint32_t w) {
-  // the same steps as Arduino's spiTransferBitsNL, without its checks: 24 bits, MSB first
-  spiDev->ms_dlen.ms_data_bitlen = 23;  // ESP32-S3: one length register for both directions
-  spiDev->data_buf[0] = ((w >> 16) & 0xFF) | (w & 0xFF00) | ((w & 0xFF) << 16);  // byte order
-  spiDev->cmd.update = 1;
-  while (spiDev->cmd.update) {
-  }
-  spiDev->cmd.usr = 1;
-  while (spiDev->cmd.usr) {
-  }
-}
-
-static void IRAM_ATTR onAudioTimer() {
-  tickN++;
-  uint32_t frame = lastFrame;
-  if (rd != wr) {
-    frame = ring[rd & (RING - 1)];
-    rd++;
-    lastFrame = frame;
-    if (wr - rd == RING / 2) {  // half empty: wake the synth task for more
-      BaseType_t woke = pdFALSE;
-      vTaskNotifyGiveFromISR(synthTask, &woke);
-      if (woke) portYIELD_FROM_ISR();
-    }
-  } else {
-    underruns++;  // the task fell behind: hold the last sample
-  }
-  bool act[2] = {jacks[0].on, jacks[1].on};
-  uint16_t code[2] = {(uint16_t)frame, (uint16_t)(frame >> 16)};
-  // claim the bus, unless a task has it
-  isrBus = 1;
-  __sync_synchronize();
-  if (taskBus) {
-    isrBus = 0;
-    for (int ch = 0; ch < 2; ch++)
-      if (act[ch]) {
-        pendTick[ch] = tickN;
-        pend[ch] = 0x10000u | code[ch];  // the task writes it when it is done
-      }
-  } else {
-    dacModeForAudio();
-    for (int ch = 0; ch < 2; ch++) {
-      if (!act[ch]) continue;
-      GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;  // chip select low
-      spiFrame(((uint32_t)(0x18 | jacks[ch].dac) << 16) | code[ch]);  // write + update DAC A or B
-      GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;  // high: the DAC takes the value
-      pend[ch] = 0;
-    }
-    __sync_synchronize();
-    isrBus = 0;
-  }
-}
 
 // -1..+1 -> DAC code. The middle of the wave is 5 V on the 0..10 V scale: 0 V at the jack when
 // SW3 is at -5..+5 V (the switch subtracts 5 V after the DAC), +5 V when it is at 0..10 V.
@@ -242,90 +178,192 @@ static uint16_t audioCode(int dac, float x) {
   return (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : (int32_t)(c + 0.5f));
 }
 
-static void makeBlock(const float *a, const float *b) {
-  const float *in[2] = {a, b};
-  uint16_t codes[2][BLOCK];
-  for (int ch = 0; ch < 2; ch++) {
-    int d = jacks[ch].dac;
-    for (int i = 0; i < BLOCK; i++) codes[ch][i] = audioCode(d, in[ch][i]);
+static void fillBlock(int k) {
+  float x[2][BLOCK] = {};
+  if (!halted && renderFn(x[0], x[1], BLOCK)) soundMs = millis() | 1;
+  uint16_t code[2][BLOCK];
+  for (int d = 0; d < 2; d++) {
+    int from = -1;  // which jack plays samples on this DAC channel
+    for (int ch = 0; ch < 2; ch++)
+      if (jacks[ch].on && jacks[ch].dac == d) from = ch;
+    for (int i = 0; i < BLOCK; i++) code[d][i] = from >= 0 ? audioCode(d, x[from][i]) : voctCode[d];
   }
-  for (int i = 0; i < BLOCK; i++) ring[(wr + i) & (RING - 1)] = codes[0][i] | ((uint32_t)codes[1][i] << 16);
-  __sync_synchronize();  // the samples must be in the ring before `wr` says so
-  wr += BLOCK;
-}
-
-// The synth task: sleeps until audioWake(), then keeps the ring full until all is silent again.
-static void synthLoop(void *) {
-  float a[BLOCK], b[BLOCK];
-  for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    if (halted || !(jacks[0].on || jacks[1].on) || !renderFn(a, b, BLOCK)) continue;  // nothing to play
-    rd = wr = 0;  // the timer is off now, so nobody else looks at these
-    makeBlock(a, b);
-    int silent = 0;  // samples of silence made since the last sound
-    while (!halted && silent <= RING) {  // until the ring holds nothing but silence
-      while (wr - rd <= RING - BLOCK) {
-        silent = renderFn(a, b, BLOCK) ? 0 : silent + BLOCK;
-        makeBlock(a, b);
-      }
-      if (!timerRunning) {
-        timerWrite(audioTimer, 0);
-        timerRunning = true;
-        timerAlarmEnable(audioTimer);
-      }
-      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3));  // until the ring is half empty
+  uint32_t *w = ringMem + k * BLOCK * SLOT_WORDS;
+  for (int i = 0; i < BLOCK; i++, w += SLOT_WORDS) {
+    int cv = -1;  // the next CV output that has to change, if any
+    for (int t = 0; t < 8 && cv < 0; t++) {
+      cvTurn = (cvTurn + 1) & 7;
+      if (sentCv[cvTurn] != lastCode[cvTurn]) cv = cvTurn;
     }
-    timerAlarmDisable(audioTimer);
-    vTaskDelay(1);  // an interrupt that was already on its way is done after this
-    timerRunning = false;
-    xTaskNotifyGive(synthTask);  // a hit in the last few microseconds: look once more
+    uint16_t frame = 0;
+    if (cv >= 0) {
+      sentCv[cv] = lastCode[cv];
+      frame = dac124Frame(cv / 2, sentCv[cv]);
+    }
+    putSlot(w, dac8562Frame(0, code[0][i]), dac8562Frame(1, code[1][i]), cv < 0 ? -1 : cv & 1, frame);
   }
 }
 
-// runs on core 1 (through esp_ipc), so the timer interrupt is placed on core 1. On core 0 the
-// screen task kept delaying it: rhythmic plops that stopped with the screen off (3.17.7).
-static void startTimerOnCore1(void *) {
-  audioTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
-  // IRAM flag = the interrupt keeps running while the flash is being written (log, settings);
-  // level 3 = the highest level a C function may use
-  timerAttachInterruptFlag(audioTimer, &onAudioTimer, false, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
-  timerAlarmWrite(audioTimer, 1000000 / AUDIO_RATE, true);
+// The block the DMA is sending now: the one after the last block it finished. -1 = not started yet
+static int playingBlock() {
+  uint32_t eof = gdma_ll_tx_get_eof_desc_addr(&GDMA, dmaId);
+  if (eof == startEof) return -1;
+  startEof = 0;
+  int k = (int)((eof - (uint32_t)desc) / sizeof(dma_descriptor_t));
+  return k >= 0 && k < BLOCKS ? (k + 1) % BLOCKS : -1;
+}
+
+static bool streamSetup() {  // once, at the first use: memory, the DMA channel, the LCD port
+  ringMem = (uint32_t *)heap_caps_malloc(BLOCKS * BLOCK_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  desc = (dma_descriptor_t *)heap_caps_calloc(BLOCKS, sizeof(dma_descriptor_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  if (!ringMem || !desc) return false;
+  for (int k = 0; k < BLOCKS; k++) {
+    desc[k].dw0.size = desc[k].dw0.length = BLOCK_BYTES;
+    desc[k].dw0.suc_eof = 1;  // so the DMA notes the address of every block it finishes
+    desc[k].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
+    desc[k].buffer = ringMem + k * BLOCK * SLOT_WORDS;
+    desc[k].next = &desc[(k + 1) % BLOCKS];
+  }
+  gdma_channel_alloc_config_t cfg = {};
+  cfg.direction = GDMA_CHANNEL_DIRECTION_TX;
+  if (gdma_new_channel(&cfg, &dmaChan) != ESP_OK) return false;
+  gdma_trigger_t trig = {};
+  trig.periph = GDMA_TRIG_PERIPH_LCD;
+  trig.instance_id = SOC_GDMA_TRIG_PERIPH_LCD0;
+  gdma_strategy_config_t strat = {};  // don't check or change the descriptors: they go round forever
+  if (gdma_connect(dmaChan, trig) != ESP_OK || gdma_apply_strategy(dmaChan, &strat) != ESP_OK ||
+      gdma_get_channel_id(dmaChan, &dmaId) != ESP_OK)
+    return false;
+
+  periph_module_enable(PERIPH_LCD_CAM_MODULE);
+  periph_module_reset(PERIPH_LCD_CAM_MODULE);
+  lcd_ll_enable_clock(&LCD_CAM, true);
+  lcd_ll_select_clk_src(&LCD_CAM, LCD_CLK_SRC_PLL160M);
+  lcd_ll_set_group_clock_coeff(&LCD_CAM, 25, 1, 0);  // 160 MHz / 25 = 6.4 MHz
+  lcd_ll_set_pixel_clock_prescale(&LCD_CAM, 2);      // / 2 = 3.2 MHz = one byte
+  static_assert(160000000 / 25 / 2 == BYTE_RATE, "clock dividers");
+  lcd_ll_enable_rgb_mode(&LCD_CAM, false);
+  lcd_ll_enable_rgb_yuv_convert(&LCD_CAM, false);
+  lcd_ll_enable_auto_next_frame(&LCD_CAM, false);
+  lcd_ll_set_data_width(&LCD_CAM, 8);
+  lcd_ll_reverse_bit_order(&LCD_CAM, false);
+  lcd_ll_swap_byte_order(&LCD_CAM, 8, false);
+  lcd_ll_set_data_delay_ticks(&LCD_CAM, 0);
+  lcd_ll_set_blank_cycles(&LCD_CAM, 0, 0);
+  lcd_ll_set_phase_cycles(&LCD_CAM, 0, 1, 1);  // no command, 1 dummy byte, then data ...
+  lcd_ll_enable_output_always_on(&LCD_CAM, true);  // ... for as long as we don't stop it
+  return true;
+}
+
+static void streamStart() {
+  BusLock lk;  // SPI is quiet from here
+  for (int i = 0; i < 8; i++) sentCv[i] = lastCode[i];
+  for (int k = 0; k < BLOCKS; k++) fillBlock(k);
+  nextBlock = 0;  // the ring is full
+  gdma_reset(dmaChan);
+  lcd_ll_reset(&LCD_CAM);
+  lcd_ll_fifo_reset(&LCD_CAM);
+  startEof = gdma_ll_tx_get_eof_desc_addr(&GDMA, dmaId);
+  gdma_start(dmaChan, (intptr_t)&desc[0]);
+  delayMicroseconds(20);  // the DMA fills the port's little buffer first
+  lcd_ll_start(&LCD_CAM);
+  delayMicroseconds(20);
+  // Now hand over the pins: clock and data first, the select lines last. A chip that is selected
+  // halfway a frame gets too few bits and ignores it.
+  for (int i = 0; i < 5; i++) esp_rom_gpio_connect_out_signal(STREAM_PINS[i], LCD_DATA_OUT0_IDX + i, false, false);
+  streaming = true;
+}
+
+static void streamStop() {
+  BusLock lk;
+  if (!streaming) return;
+  for (int i = 4; i >= 2; i--) {  // the select lines first: back to digitalWrite(), which holds them high
+    digitalWrite(STREAM_PINS[i], HIGH);
+    esp_rom_gpio_connect_out_signal(STREAM_PINS[i], SIG_GPIO_OUT_IDX, false, false);
+  }
+  spiAttachSCK(bus.bus(), PIN_BUS_SCLK);
+  spiAttachMOSI(bus.bus(), PIN_BUS_MOSI);
+  lcd_ll_stop(&LCD_CAM);
+  gdma_stop(dmaChan);
+  streaming = false;
+  // what the stream had not sent yet
+  for (int i = 0; i < 8; i++) sendCv(i);
+  for (int d = 0; d < 2; d++) dac8562(0x18 | d, voctCode[d]);
+  sendLeds();
+}
+
+static void synthLoop(void *) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // until audioOn() starts the stream
+    uint32_t startUs = micros(), lastUs = startUs, rateUs = startUs, blocks = 0;
+    bool moved = false;
+    while (streaming) {
+      const uint32_t now = micros();
+      const int p = playingBlock();
+      if (p < 0) {
+        if (!moved && now - startUs > 50000) {  // 50 ms and not one block sent
+          failed = true;
+          streamStop();
+          break;
+        }
+      } else {
+        moved = true;
+        if (now - lastUs > RING_US - 1000) underruns++;  // too late: old sound went out again
+        for (int n = blocksToFill(nextBlock, p, BLOCKS); n > 0; n--, blocks++) {
+          fillBlock(nextBlock);
+          nextBlock = (nextBlock + 1) % BLOCKS;
+        }
+        if (now - rateUs >= 1000000) {  // how many samples a second really go out
+          slotRate = (uint32_t)((uint64_t)blocks * BLOCK * 1000000 / (now - rateUs));
+          rateUs = now;
+          blocks = 0;
+        }
+      }
+      lastUs = now;
+      vTaskDelay(1);
+    }
+    slotRate = 0;
+  }
 }
 
 void audioHalt() {
   halted = true;
-  jacks[0].on = jacks[1].on = false;
-  pend[0] = pend[1] = 0;
-  if (audioTimer) timerAlarmDisable(audioTimer);
+  if (streaming) delay(20);  // the ring holds only silence now, and goes round by itself
 }
 
 void audioBegin(AudioRender fn) { renderFn = fn; }
 
 static void centre(int ch) {  // the jack at rest: the middle of the wave
   jacks[ch].dac = dacCh(ch);
-  dac8562(0x18 | jacks[ch].dac, audioCode(jacks[ch].dac, 0));
+  writeVoct(jacks[ch].dac, audioCode(jacks[ch].dac, 0));
 }
 
+// Only called by the engine task
 void audioOn(int ch, bool on) {
   ch &= 1;
   if (halted || !renderFn || on == jacks[ch].on) return;
-  if (on && !audioTimer) {  // first use: the SPI registers, the timer and the synth task
-    spiDev = *(volatile spi_dev_t **)bus.bus();  // first member of Arduino's spi_t
-    div10 = spiFrequencyToClockDiv(10000000);
-    esp_ipc_call_blocking(1, startTimerOnCore1, nullptr);
-    if (!audioTimer) return;
-    xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 4, &synthTask, 0);
-  }
   if (on) centre(ch);
   jacks[ch].on = on;
-  if (!on) pend[ch] = 0;  // a waiting sample must not overwrite the normal V/oct voltage
-}
-void audioWake() {
-  if (synthTask) xTaskNotifyGive(synthTask);
+  if (failed) return;
+  if (on && !streaming) {
+    if (!synthTask) {
+      if (!streamSetup() ||
+          xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 19, &synthTask, 0) != pdPASS) {
+        failed = true;
+        return;
+      }
+    }
+    streamStart();
+    xTaskNotifyGive(synthTask);
+  } else if (!on && !jacks[0].on && !jacks[1].on) {
+    streamStop();
+  }
 }
 bool audioIsOn(int ch) { return jacks[ch & 1].on; }
-bool audioPlaying() { return timerRunning; }
+bool audioPlaying() { return streaming && soundMs && millis() - soundMs < 20; }
 uint32_t audioUnderruns() { return underruns; }
+uint32_t audioRate() { return slotRate; }
+bool audioFailed() { return failed; }
 
 void setVolts(int ch, float v) {
   ch &= 1;
@@ -335,7 +373,7 @@ void setVolts(int ch, float v) {
   float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
   int d = dacCh(ch);
   long code = lroundf(calA[d] * scale + calB[d]);  // the calibration belongs to the jack
-  dac8562(0x18 | d, (uint16_t)constrain(code, 0L, 65535L));  // write + update DAC A or B
+  writeVoct(d, (uint16_t)constrain(code, 0L, 65535L));
 }
 
 float volts(int ch) { return lastV[ch & 1]; }
@@ -378,32 +416,17 @@ void setCv(int i, float v) {
   v = constrain(v, cvMin(i), cvMax(i));
   long code = constrain(lroundf(cvCal[i].a * v + cvCal[i].b), 0L, 4095L);
   if (code == lastCode[i]) return;  // unchanged: save the bus time
-  // v3.17.4: while audio plays, every CV frame on the shared bus can be heard as a tiny
-  // click on the audio. So small changes (LFOs, slow envelopes) are written at most every 4 ms;
-  // big jumps (gates, envelope attacks) still go out at once.
-  if (timerRunning) {
-    static uint32_t lastMs[8];
-    uint32_t now = millis();
-    if (now - lastMs[i] < 4 && abs(code - lastCode[i]) < 200) return;
-    lastMs[i] = now;
-  }
   lastCode[i] = code;
-  dac124((i & 1) ? PIN_CS_DAC_LFO2 : PIN_CS_DAC_LFO1, i / 2, code);
+  BusLock lk;
+  if (!streaming) sendCv(i);  // else the stream sends it: all 8 can change within half a millisecond
 }
 float cvMin(int i) { return CV_BIPOLAR[i & 7] ? -5.0f : 0.0f; }
 float cvMax(int i) { return CV_BIPOLAR[i & 7] ? 5.0f : 10.0f; }
 
-// TLC5916 mute LEDs. It has no chip select: every DAC frame also shifts through it, but its
-// outputs only change on a pulse on LE. So shift our 8 bits and pulse LE in one locked step.
 void setLeds(uint8_t mask) {
+  ledMask = mask;
   BusLock lk;
-  bus.beginTransaction(SPISettings(4000000, MSBFIRST, SPI_MODE0));
-  bus.transfer(mask);  // OUT7 first ... OUT0 last (bit 0 = DS4 = mute LED 1)
-  digitalWrite(PIN_TLC_LE, HIGH);
-  delayMicroseconds(1);
-  digitalWrite(PIN_TLC_LE, LOW);
-  bus.endTransaction();
-  digitalWrite(PIN_TLC_OE, LOW);  // outputs on (after the first valid latch)
+  if (!streaming) sendLeds();  // while samples are on the LEDs wait: their latch would fall in a frame
 }
 
 }  // namespace voct

@@ -11,10 +11,12 @@
 
 #include "pins.h"
 #include "tftbus.h"
+#include "voct.h"
 
 namespace datalog {
 
-static constexpr int BUF = 4;                    // 4 x 15 s = write once a minute
+static constexpr int BUF = 24;                   // room for 6 minutes
+static constexpr int WRITE_AT = 4;               // 4 x 15 s = write once a minute, or a bit later ...
 static constexpr size_t KEEP_FREE = 300 * 1024;  // trim old days below this
 static Record buf[BUF];
 static int nBuf = 0;
@@ -214,9 +216,13 @@ void add(const Record &r) {
   lock();
   if (nBuf < BUF) buf[nBuf++] = r;
   nTotal++;
-  bool full = nBuf >= BUF;
   unlock();
-  if (full) flush();
+}
+
+void poll() {
+  // ... because writing the flash stops both processor cores for up to ~45 ms, longer than the
+  // sound that is ready in advance. So wait for a silent moment; only a full buffer can't wait.
+  if (nBuf >= BUF || (nBuf >= WRITE_AT && !voct::audioPlaying())) flush();
 }
 
 void flush() {

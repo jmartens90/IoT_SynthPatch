@@ -48,6 +48,7 @@ static_assert(sizeof(Record) == 32, "record layout changed: old logs would not r
 
 bool begin();                       // mount LittleFS (formats it on first use) + try SD
 void add(const Record &r);
+void poll();  // call often: writes the records to the flash at a good moment
 void flush();                       // write the RAM buffer now (before OTA / reboot)
 bool sdPresent();
 uint32_t recordCount();             // records written since boot

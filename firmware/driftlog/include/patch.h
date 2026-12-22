@@ -60,7 +60,9 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                   TRIG_AUDIO_R = 33, TRIG_BTN1 = 34,  // v3.20: the 8 panel buttons
                   TRIG_HIGH1 = 42,  // v3.23: "CV n high" = module n's output is above 1 V, so a
                                     // Drums, Clock or Logic module can trigger a sample or an envelope
-                  TRIG_COUNT = 50;
+                  TRIG_DRUM1 = 50,  // v3.24: the four parts of the first Drums module (kick, snare,
+                                    // closed hat, open hat), so one module can play four pads
+                  TRIG_COUNT = 54;
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -71,7 +73,8 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
     "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
-    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high"};
+    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
+    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -81,7 +84,9 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
     "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
-    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high"};
+    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
+    "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat"};
+static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -180,7 +185,9 @@ struct ModRoute {
 enum class JackOut : uint8_t { Main, Inverted, Eor, Eoc, COUNT };
 constexpr const char *JACK_OUT_NAMES[] = {"Main", "Inverted", "End of rise", "End of cycle"};
 constexpr const char *MODULE_NAMES[] = {"Module 1", "Module 2", "Module 3", "Module 4",
-                                        "Module 5", "Module 6", "Module 7", "Module 8"};
+                                        "Module 5", "Module 6", "Module 7", "Module 8", "Nothing"};
+// v3.24: "Nothing" = no cable in the jack: it stays at 0 V, and module n only works inside
+constexpr uint8_t JACK_NOTHING = 8;
 struct PortCfg {
   uint8_t jackMod = 0;  // jack n plays this module (set to n in defaults)
   uint8_t jackOut = 0;  // ... this output of it (JackOut)

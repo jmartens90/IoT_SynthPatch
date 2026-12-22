@@ -85,6 +85,7 @@ class Output {
       lastCount_ = n;
     }
     float v = 0;
+    drums_ = 0;
     switch (cfg_.mode) {
       case OutMode::Off:
         v = 0;
@@ -144,6 +145,14 @@ class Output {
         bool hit = cfg_.mode == OutMode::Euclid ? rhythm::euclid(r.steps, r.hits, r.rotate, step)
                                                  : rhythm::drumHit(r.voice, r.map, r.fill, step);
         gate_ = clk.running() && player_.tick(st, clk.phase(div), hit, r.chance, r.ratchet, random01());
+        // v3.24: the other parts of the drum map too, for the "Drums ..." trigger sources. Our own
+        // part is copied, so that a hit that CHANCE left out is left out everywhere.
+        for (int p = 0; cfg_.mode == OutMode::Drums && p < rhythm::VOICES; p++) {
+          bool on = p == r.voice ? gate_
+                                 : clk.running() && kit_[p].tick(st, clk.phase(div), rhythm::drumHit(p, r.map, r.fill, step),
+                                                                 r.chance, r.ratchet, random01());
+          if (on) drums_ |= 1 << p;
+        }
         accent_ = cfg_.mode == OutMode::Drums && player_.fired() && rhythm::drumAccent(r.voice, r.map, step);
         v = gate_ ? hi : 0;
         break;
@@ -213,6 +222,7 @@ class Output {
   float inverted() const { return inv_; }
   bool eor() const { return eor_; }
   bool eoc() const { return eoc_; }
+  uint8_t drums() const { return drums_; }  // Drums: bit per part
 
   // Internal cables: the engine hands over the values after modulation (knob + amount x source).
   // setParam goes through a name lookup, so it is only called when a value really moved.
@@ -258,6 +268,8 @@ class Output {
   // v3.19 rhythm / logic
   patch::RhythmCfg rcfg_{};
   rhythm::StepPlayer player_;
+  rhythm::StepPlayer kit_[rhythm::VOICES];  // Drums: one per part
+  uint8_t drums_ = 0;                       // Drums: which parts are high now (bit = part)
   rhythm::Logic logic_;
   uint32_t base_ = 0;
   bool gate_ = false, accent_ = false;
@@ -371,6 +383,7 @@ static void task(void *) {
   int lastCc = -1;          // the CC that moved last ("learn" on the web page)
   float prevCv[patch::NUM_OUT] = {};
   float prevMod[patch::NUM_OUT] = {};               // last tick's main output per module
+  uint8_t prevDrums = 0;  // the parts of the first Drums module
   bool prevEor[patch::NUM_OUT] = {}, prevEoc[patch::NUM_OUT] = {};
   bool hadMod[patch::NUM_OUT] = {};  // last tick's jack voltages: a CV can modulate another CV
   bool padsNew = false;
@@ -637,6 +650,12 @@ static void task(void *) {
       srcVel[patch::TRIG_EOR1 + k] = srcVel[patch::TRIG_EOC1 + k] = srcVel[patch::TRIG_HIGH1 + k] = 1.0f;
     }
 
+    // v3.24 the four parts of the first Drums module (also from the last tick)
+    for (int p = 0; p < rhythm::VOICES; p++) {
+      srcTrig[patch::TRIG_DRUM1 + p] = prevDrums & (1 << p);
+      srcVel[patch::TRIG_DRUM1 + p] = 1.0f;
+    }
+
     // 5. outputs
     uint8_t muted;
     {
@@ -742,9 +761,9 @@ static void task(void *) {
     secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
     for (int n = 0; n < patch::NUM_OUT; n++) {
-      int m = cfg.port[n].jackMod < patch::NUM_OUT ? cfg.port[n].jackMod : n;
-      float v;
-      switch ((patch::JackOut)cfg.port[n].jackOut) {
+      const int m = cfg.port[n].jackMod;
+      float v = 0;
+      if (m < patch::NUM_OUT) switch ((patch::JackOut)cfg.port[n].jackOut) {
         case patch::JackOut::Inverted: v = outputs[m].inverted(); break;
         case patch::JackOut::Eor: v = outputs[m].eor() ? patch::outMax(n) : 0; break;  // a gate: 10 V or +5 V
         case patch::JackOut::Eoc: v = outputs[m].eoc() ? patch::outMax(n) : 0; break;
@@ -755,6 +774,13 @@ static void task(void *) {
       voct::setCv(n, v);
       prevCv[n] = v;
       l.cv[n] = v;
+    }
+    prevDrums = 0;
+    for (int k = 0; k < patch::NUM_OUT; k++) {
+      if (cfg.out[k].mode == patch::OutMode::Drums) {
+        prevDrums = outputs[k].drums();
+        break;
+      }
     }
     for (int k = 0; k < patch::NUM_OUT; k++) {
       prevMod[k] = modV[k];

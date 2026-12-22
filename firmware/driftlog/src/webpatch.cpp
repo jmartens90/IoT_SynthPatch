@@ -33,6 +33,7 @@
 #include "presets.h"
 #include "storage.h"
 #include "ui_task.h"
+#include "voct.h"
 
 namespace webpatch {
 
@@ -485,7 +486,7 @@ static void loadEntry(bool preset, int index, const String &name) {
 
 void loop() {
   if (!qMtx) return;
-  if (rememberMs && millis() - rememberMs > 5000) rememberNow();
+  if (rememberMs && millis() - rememberMs > (voct::audioPlaying() ? 300000u : 5000u)) rememberNow();  // not during a sample
   int kind, index;
   String name;
   {

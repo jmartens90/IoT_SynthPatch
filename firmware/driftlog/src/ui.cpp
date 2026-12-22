@@ -552,7 +552,11 @@ class OutputPage : public MenuPage {
     };
     using S = Number::Scale;
     add(std::make_unique<Choice>("Mode", names(OUT_MODE_NAMES), [o] { return (int)o->mode; },
-                                 [o](int v) { o->mode = (OutMode)v; }));
+                                 [o, jk = &s.port[i], i](int v) {
+                                   // switched on here = you want it on this jack: plug it in again
+                                   if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
+                                   o->mode = (OutMode)v;
+                                 }));
     // The gate that starts it: GATE n by default (the jack above), or a MIDI voice.
     add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
                                  [o](int v) { o->trigger = (uint8_t)v; }))
