@@ -27,11 +27,13 @@ enum class OutMode : uint8_t {
   Fixed,     // a fixed voltage
   Clock,     // clock pulses at the output's note length (div), 50 % duty
   SeqPitch,  // the sequencer's note at 1 V/oct (12-bit DAC: ~3 cent steps)
+  SampleHold,  // v3.16: a new random voltage (offset +- depth) on every trigger, held until the next
   COUNT
 };
 constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
-                                          "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ"};
+                                          "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
+                                          "S&H random"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H"};
 
 // Note lengths, in MIDI clock ticks (24 ticks = one quarter note).
 // "." = dotted (1.5x), "T" = triplet (2/3x). Longest first.
@@ -51,14 +53,17 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // Maths or a Doepfer A-140): an envelope can start the next one when it finishes (a chain),
 // or an LFO can trigger an envelope once per cycle.
 constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
-                  TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_EOR1 = 16, TRIG_EOC1 = 24, TRIG_COUNT = 32;
+                  TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_EOR1 = 16, TRIG_EOC1 = 24, TRIG_AUDIO_L = 32,
+                  TRIG_AUDIO_R = 33, TRIG_COUNT = 34;
+// v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
+// (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
     "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
     "MIDI voice 2", "MIDI any", "Clock", "Sequencer", "Seq voice 2", "V/oct A", "V/oct B",
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
-    "CV 8 end of cycle"};
+    "CV 8 end of cycle", "Audio in L", "Audio in R"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -66,7 +71,7 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
-    "CV 8 end of cycle"};
+    "CV 8 end of cycle", "Audio in L", "Audio in R"};
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -113,12 +118,15 @@ constexpr int NUM_MODS = 8;
 // CV 1..8 = the voltage on that JACK; Module 1..8 = that module's main output (v3.14, also
 // when it plays no jack or a different one).
 enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend,
-                              Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8, COUNT };
+                              Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8,
+                              AudioL, AudioR,  // v3.16: envelope follower of an audio input, 0..1 (10 Vpp = 1)
+                              COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
                                          "Mod wheel", "Velocity 1", "Velocity 2", "Pitch bend",
                                          "Module 1", "Module 2", "Module 3", "Module 4",
-                                         "Module 5", "Module 6", "Module 7", "Module 8"};
+                                         "Module 5", "Module 6", "Module 7", "Module 8",
+                                         "Audio L level", "Audio R level"};
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
                                            "Sustain", "Release", "Peak", "Fixed V", "Level"};
@@ -157,6 +165,24 @@ struct ScaleCfg {
   uint8_t type = 0;      // index into scale::SCALE_NAMES
   uint8_t snapMidi = 1;  // 1 = MIDI notes are moved to the nearest scale note
   uint8_t snapSeq = 1;   // 1 = sequencer / song notes too
+};
+
+// What the gate inputs do besides triggering modules (v3.16). Each one names a gate jack:
+// 0 = not used, 1..8 = GATE 1..8. A gate can do several jobs at once.
+//   clock: every pulse moves the master clock on by `div` (a 1/16 by default), so a clock
+//          from another module drives the sequencer, clocked LFOs and the clock outputs.
+//          No pulse for 2 s: the internal clock takes over at the last tempo.
+//   reset: back to step 1 (the clock position goes to 0)
+//   run:   the clock (and so the sequencer) only runs while this gate is high
+// audioThr: the level where the "Audio in" triggers switch on (volts peak-to-peak; off at half).
+constexpr const char *GATE_SEL_NAMES[] = {"Off", "Gate 1", "Gate 2", "Gate 3", "Gate 4",
+                                          "Gate 5", "Gate 6", "Gate 7", "Gate 8"};
+struct GateInCfg {
+  uint8_t clock = 0;
+  uint8_t div = 14;  // DIV_TICKS index of one pulse: 14 = 1/16
+  uint8_t reset = 0;
+  uint8_t run = 0;
+  float audioThr = 1.0f;
 };
 
 struct ClockCfg {
@@ -209,7 +235,8 @@ struct Settings {
   PlayCfg play;        // v3.7 (see PlayCfg)
   ModRoute mods[NUM_MODS];  // v3.10, internal cables
   ScaleCfg scale;           // v3.13, quantizing in key
-  PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing. New settings go below, at the END.
+  PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
+  GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -234,6 +261,7 @@ struct Settings {
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
     for (auto &m : mods) m = ModRoute{};  // no internal cables
     scale = ScaleCfg{};                    // chromatic
+    gatein = GateInCfg{};                  // gates only trigger modules
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;
@@ -279,10 +307,12 @@ inline bool autoSeqEnvelopes(Settings &s, const VoctFunc before[2]) {
 inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter for this output?
   return o.mode == OutMode::Clock || ((o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) && o.sync) ||
          (o.trigger == TRIG_CLOCK && (o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope ||
-                                      o.mode == OutMode::Gate || o.mode == OutMode::Velocity));
+                                      o.mode == OutMode::Gate || o.mode == OutMode::Velocity ||
+                                      o.mode == OutMode::SampleHold));
 }
 inline bool usesTrigger(OutMode m) {
-  return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity;
+  return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||
+         m == OutMode::SampleHold;
 }
 
 }  // namespace patch

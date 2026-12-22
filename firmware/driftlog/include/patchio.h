@@ -89,6 +89,12 @@ void forEachField(patch::Settings &s, F f) {
   f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
   f("scale.midi", Field{Field::U8, &s.scale.snapMidi, 0, 1});
   f("scale.seq", Field{Field::U8, &s.scale.snapSeq, 0, 1});
+  // v3.16 gate inputs as clock / reset / run, and the audio-in trigger level
+  f("gatein.clock", Field{Field::U8, &s.gatein.clock, 0, 8, GATE_SEL_NAMES});
+  f("gatein.div", Field{Field::U8, &s.gatein.div, 0, DIV_COUNT - 1, DIV_NAMES});
+  f("gatein.reset", Field{Field::U8, &s.gatein.reset, 0, 8, GATE_SEL_NAMES});
+  f("gatein.run", Field{Field::U8, &s.gatein.run, 0, 8, GATE_SEL_NAMES});
+  f("audio.threshold", Field{Field::F32, &s.gatein.audioThr, 0.05f, 10.0f});
   for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
     ModRoute &m = s.mods[i];
     auto k = [&](const char *name) {

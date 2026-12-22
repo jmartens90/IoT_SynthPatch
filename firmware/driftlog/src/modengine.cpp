@@ -5,6 +5,7 @@
 
 #include "Envelope.h"  // from firmware/synthpatch/lib/engine (Jokke's C++ lesson classes)
 #include "Lfo.h"
+#include "freq.h"
 #include "pins.h"
 #include "sequencer.h"
 #include "scale.h"
@@ -122,12 +123,19 @@ class Output {
       case OutMode::SeqPitch:
         v = (seqNote - (int)zeroNote) / 12.0f;  // 1 V per octave
         break;
+      case OutMode::SampleHold:
+        // Sample & hold of noise: every trigger picks a new voltage between offset - depth and
+        // offset + depth around the jack's centre, and holds it until the next trigger.
+        if (rising || restart) sh_ = cfg_.offset + mod_.depth * (2.0f * random01() - 1.0f);
+        v = patch::outCentre(index_) + sh_;
+        break;
       default:
         break;
     }
     // Level (a VCA in the module): an LFO shrinks towards its centre, everything else towards 0 V.
     bool lfo = cfg_.mode == OutMode::Lfo || cfg_.mode == OutMode::LfoGated;
-    float centre = lfo ? patch::outCentre(index_) + cfg_.offset : 0.0f;
+    bool centred = lfo || cfg_.mode == OutMode::SampleHold;  // swings around a centre
+    float centre = centred ? patch::outCentre(index_) + cfg_.offset : 0.0f;
     v = centre + (v - centre) * level_;
     v = v < lo ? lo : (v > hi ? hi : v);
     // The other outputs (v3.14):
@@ -156,7 +164,8 @@ class Output {
       lastStage_ = st;
       eoc_ = ranEnv_ && st == synth::Envelope::Stage::Idle;
     } else {
-      inv_ = (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch) ? -v : hi * level_ - v;
+      inv_ = centred ? 2 * centre - v
+             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch) ? -v : hi * level_ - v;
       eor_ = trig;
       eoc_ = ran_ && !trig;
     }
@@ -212,6 +221,16 @@ class Output {
   // the other outputs, worked out in tick()
   float inv_ = 0, lastPhase_ = 0, pulseMs_ = 0;
   bool eor_ = false, eoc_ = false, ran_ = false, ranEnv_ = false;
+  // Sample & hold: the held voltage and a small random number generator (xorshift32:
+  // three shifts and XORs give a new, well-mixed 32-bit number every call)
+  float sh_ = 0;
+  uint32_t rng_ = 0x9E3779B9u;
+  float random01() {
+    rng_ ^= rng_ << 13;
+    rng_ ^= rng_ >> 17;
+    rng_ ^= rng_ << 5;
+    return (rng_ >> 8) * (1.0f / 16777216.0f);  // 0..1
+  }
   synth::Envelope::Stage lastStage_ = synth::Envelope::Stage::Idle;
   float syncHz_ = 0;
   uint32_t lastCount_ = 0;
@@ -296,6 +315,10 @@ static void task(void *) {
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
   uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
+  uint8_t prevGates = 0;          // v3.16: for the clock / reset edges of the gate inputs
+  float audioLvl[2] = {0, 0};     // v3.16: audio in L / R level, 0..1 (10 Vpp = 1)
+  bool audioGate[2] = {false, false};
+  uint32_t audioReadMs = 0;
   bool ledsValid = false;
   uint8_t modWheel = 0;
   float bend = 0;
@@ -383,7 +406,20 @@ static void task(void *) {
 
     secMark(2);
     // 3b. clock and sequencer
-    clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi);
+    // v3.16 gate inputs: clock pulses, reset and run (see GateInCfg in patch.h)
+    {
+      auto gateOn = [&](uint8_t sel) { return sel >= 1 && sel <= 8 && (ps.gates & (1 << (sel - 1))); };
+      auto gateRose = [&](uint8_t sel) {
+        return sel >= 1 && sel <= 8 && (ps.gates & ~prevGates & (1 << (sel - 1)));
+      };
+      const auto &gi = cfg.gatein;
+      if (gateRose(gi.reset)) clk.resetPos();
+      if (gateRose(gi.clock))
+        clk.gateTick(millis(), patch::DIV_TICKS[gi.div < patch::DIV_COUNT ? gi.div : 14]);
+      if (gi.run) clk.setRunning(gateOn(gi.run));
+      prevGates = ps.gates;
+    }
+    clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
     seq.tick(clk, cfg.seq, songBank.current(), cfg.play, cfg.play.keyTranspose ? keyT : 0);
 
     // Sequencer notes in key (when that is on): a rest (0) stays a rest
@@ -429,6 +465,23 @@ static void task(void *) {
       srcRetrig[patch::TRIG_VOCTA + o] = srcRetrig[from];
       srcVel[patch::TRIG_VOCTA + o] = srcVel[from];
     }
+    // v3.16 audio inputs: level (an envelope follower) and a threshold gate with hysteresis.
+    // The pitch counter measures the peak-to-peak level every 50 ms; read it every 10 ms.
+    if (millis() - audioReadMs >= 10) {
+      audioReadMs = millis();
+      for (int c = 0; c < 2; c++) {
+        freq::Reading r = freq::latestQuick(c);
+        float lv = r.vpp / 10.0f;
+        audioLvl[c] = lv < 0 ? 0 : lv > 1 ? 1 : lv;
+        float thr = cfg.gatein.audioThr;
+        if (!audioGate[c] && r.vpp > thr) audioGate[c] = true;
+        else if (audioGate[c] && r.vpp < thr * 0.5f) audioGate[c] = false;
+      }
+    }
+    for (int c = 0; c < 2; c++) {
+      srcTrig[patch::TRIG_AUDIO_L + c] = audioGate[c];
+      srcVel[patch::TRIG_AUDIO_L + c] = audioLvl[c];
+    }
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
     // The EOR / EOC gates of the modules (from the last tick: 1 ms later, nobody hears that,
@@ -464,6 +517,8 @@ static void task(void *) {
         else if (m.src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
         else if (m.src == patch::ModSrc::Bend) s = bend;
         else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
+        else if (m.src == patch::ModSrc::AudioL) s = audioLvl[0];
+        else if (m.src == patch::ModSrc::AudioR) s = audioLvl[1];
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];

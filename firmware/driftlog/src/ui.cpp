@@ -42,7 +42,8 @@ static void dot(Canvas &c, int x, int y, int state, uint16_t on = col::GOOD) {
 static uint16_t modeColour(OutMode m) {
   switch (m) {
     case OutMode::Lfo:
-    case OutMode::LfoGated: return col::LFO;
+    case OutMode::LfoGated:
+    case OutMode::SampleHold: return col::LFO;
     case OutMode::Envelope: return col::ENV;
     case OutMode::Gate:
     case OutMode::Velocity:
@@ -505,10 +506,12 @@ class OutputPage : public MenuPage {
     // Note length: the clock output's speed, a synced LFO's cycle, or the Clock trigger.
     add(std::make_unique<Choice>("Note length", names(DIV_NAMES), [o] { return (int)o->div; },
                                  [o](int v) { o->div = (uint8_t)v; }))->showIf([o] { return usesDiv(*o); });
+    // Depth and offset: the LFO's swing, or the range of a sample & hold (offset +- depth)
+    auto swing = is({OutMode::Lfo, OutMode::LfoGated, OutMode::SampleHold});
     add(std::make_unique<Number>("Depth (peak)", [o] { return o->depth; }, [o](float v) { o->depth = v; }, 0.0f, 5.0f,
-                                 0.1f, S::Linear, "V", 1))->showIf(lfo);
+                                 0.1f, S::Linear, "V", 1))->showIf(swing);
     add(std::make_unique<Number>("Offset", [o] { return o->offset; }, [o](float v) { o->offset = v; }, -5.0f, 5.0f,
-                                 0.1f, S::Linear, "V", 1))->showIf(lfo);
+                                 0.1f, S::Linear, "V", 1))->showIf(swing);
     auto env = is({OutMode::Envelope});
     add(std::make_unique<Number>("Attack", [o] { return o->attack * 1000; }, [o](float v) { o->attack = v / 1000; },
                                  1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);  // stored in s, shown in ms
@@ -608,13 +611,26 @@ class ClockPage : public MenuPage {
                                  [k](int v) { k->source = (ClockSrc)v; }));
     add(std::make_unique<Number>("Tempo", [k] { return k->bpm; }, [k](float v) { k->bpm = v; }, 20, 300, 1,
                                  Number::Scale::Linear, "BPM", 0));
+    // v3.16: the gate inputs as clock, reset and run (a gate can still trigger modules too)
+    GateInCfg *g = &ui.settings().gatein;
+    add(std::make_unique<Choice>("Clock in", names(GATE_SEL_NAMES), [g] { return (int)g->clock; },
+                                 [g](int v) { g->clock = (uint8_t)v; }));
+    add(std::make_unique<Choice>("One pulse is", names(DIV_NAMES), [g] { return (int)g->div; },
+                                 [g](int v) { g->div = (uint8_t)v; }))->showIf([g] { return g->clock != 0; });
+    add(std::make_unique<Choice>("Reset in", names(GATE_SEL_NAMES), [g] { return (int)g->reset; },
+                                 [g](int v) { g->reset = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Run in", names(GATE_SEL_NAMES), [g] { return (int)g->run; },
+                                 [g](int v) { g->run = (uint8_t)v; }));
+    // The level where the "Audio in L / R" triggers switch on
+    add(std::make_unique<Number>("Audio trig level", [g] { return g->audioThr; }, [g](float v) { g->audioThr = v; },
+                                 0.05f, 10.0f, 0.05f, Number::Scale::Linear, "Vpp", 2));
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
     // Big tempo, where it comes from, and a dot that blinks on every quarter note.
     c.text(10, y + 6, fmt("%.1f", l.bpm), col::TEXT, Font::Big);
-    c.text(Canvas::W - 30, y + 18, !l.clockRunning ? "stopped" : l.clockExt ? "MIDI" : "internal",
+    c.text(Canvas::W - 30, y + 18, !l.clockRunning ? "stopped" : l.clockExt ? "external" : "internal",
            l.clockExt ? col::MIDI : col::DIM, Font::Small, Align::Right);
     c.fillCircle(Canvas::W - 14, y + 26, 6, l.beat ? col::ACCENT : col::LINE);
     c.hline(0, y + 52, Canvas::W, col::LINE);

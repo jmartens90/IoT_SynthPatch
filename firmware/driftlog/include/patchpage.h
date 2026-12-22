@@ -123,7 +123,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </section>
 <section id="cables">
  <h2>Patch cables. Drag from an output (right side of a block) to an input.</h2>
- <svg id="pv" viewBox="0 0 1240 900"></svg>
+ <svg id="pv" viewBox="0 0 1240 1000"></svg>
  <p class="hint">Sand = gate/trigger, steel blue = pitch, plum = modulation (slider value + amount &times; source), a module's colour = it plays a jack.
  Each module has inputs <b>trig</b>, <b>retrig</b> (restart now) and <b>mod</b>, and outputs <b>out</b>, <b>inv</b> (inverted), <b>EOR</b> (end of rise) and <b>EOC</b> (end of cycle).
  EOC &rarr; trig of the next module makes a chain; EOC &rarr; its own trig makes it loop. Any output can play any CV jack.
@@ -198,16 +198,16 @@ function head(){$('pname').innerHTML=(P.name?`<span>patch <b>${P.name}</b></span
  ` <button onclick="saveAs()">Save as&hellip;</button>`;}
 function saveAs(){location.hash='#patches';setTimeout(()=>{$('newName').value=P.name||'';$('newName').focus();},50);}
 // ---------------------------------------------------------------- modules: colours, ranges
-const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9};
-const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)'];
+const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9,SH:10};
+const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)','var(--lfo)'];
 // Canvas and SVG need real colours: read them from the theme's CSS variables (again after a theme switch)
 const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 let MHEX=[],CT,CP,CM;  // cable colours: trigger, pitch, modulation
-function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
+function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk','--lfo'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
 function setTheme(t){document.documentElement.dataset.theme=t;localStorage.theme=t;themeCols();const b=$('themeBtn');if(b)b.textContent=t=='light'?'\u263E dark':'\u2600 light';if(C['out.mode'])render();}
 document.documentElement.dataset.theme=localStorage.theme||'light';  // paper first; dark is one click awaythemeCols();
 const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
-const usesTrig=m=>m>=2&&m<=5;
+const usesTrig=m=>(m>=2&&m<=5)||m==10;
 const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
 // ---------------------------------------------------------------- slider widget
 // spec: {k: setting, min, max, log (true = log scale), step, f (number -> text), label, col, mul, on}
@@ -260,10 +260,12 @@ function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
   h+=knob({k:K(i,'sustain'),min:0,max:100,step:1,mul:100,f:fPc,label:'sustain',unit:'%',col:c,on:()=>drawScope(i)});
   h+=knob({k:K(i,'release_ms'),min:1,max:10000,log:1,step:1,f:fMs,label:'release',unit:'ms',col:c,on:()=>drawScope(i)});
   h+=knob({k:K(i,'peak'),min:0,max:hi(i),step:0.05,f:v=>v.toFixed(1)+' V',label:'peak',unit:'V',col:c,on:()=>drawScope(i)});}
+ if(m==M.SH){h+=knob({k:K(i,'depth'),min:0,max:5,step:0.01,f:v=>'±'+v.toFixed(2)+' V',label:'range',unit:'V',col:c,on:()=>drawScope(i)});
+  h+=knob({k:K(i,'offset'),min:-5,max:5,step:0.01,f:fV,label:'offset',unit:'V',col:c,on:()=>drawScope(i)});}
  if(m==M.FIX)h+=knob({k:K(i,'fixed'),min:lo(i),max:hi(i),step:0.01,f:fV,label:'voltage',unit:'V',col:c,on:()=>drawScope(i)});
  if(m==M.CLK)h+=`<div class="trig" style="margin:0">every <select onchange="setv('${K(i,'div')}',this.value)">${opts(C['out.div'],0,val(i,'div'))}</select></div>`;
  return h;}
-const MODE_HELP={4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
+const MODE_HELP={10:'a new random voltage (offset ± range) on every trigger, held until the next',4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
 function modPanel(i){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" style="--c:${c}"><div class="bar"></div>
  <div class="mh"><b>CV ${i+1}</b><i class="led" id="led${i}"></i><span class="rng">${BIP[i]?'−5..+5 V':'0..10 V'}</span></div>
  <div class="modes">${C['out.mode'].map((n,k)=>`<span class="chip${k==m?' on':''}" style="--c:${MCOL[k]}" onclick="setMode(${i},${k})">${n}</span>`).join('')}</div>
@@ -291,6 +293,8 @@ function midiPanel(){return `<div class="mod" style="--c:var(--gate)"><div class
 function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>CLOCK</b><i class="led" id="ledClk" style="--c:var(--clk)"></i></div>
  <div class="modes">${C['clock.source'].map((n,k)=>`<span class="chip${k==+V['clock.source']?' on':''}" onclick="setv('clock.source',${k}).then(render)">${n}</span>`).join('')}</div>
  <div class="knobs">${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1),label:'bpm',col:'var(--clk)'})}</div>
+ ${[['gatein.clock','clock in'],['gatein.reset','reset in'],['gatein.run','run in']].map(([k,l])=>`<div class="trig">${l} <select onchange="setv('${k}',this.value).then(render)">${opts(C[k],0,+V[k])}</select></div>`).join('')}
+ ${+V['gatein.clock']?`<div class="trig">one pulse = <select onchange="setv('gatein.div',this.value)">${opts(C['gatein.div'],0,+V['gatein.div'])}</select></div>`:''}
  <p class="hint small" id="clkInfo"></p></div>`;}
 // ---- the hardware: gate inputs, mute buttons, V/oct jacks, audio inputs (ADC)
 function gatePanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>GATE IN</b><span class="rng">J2..J9</span></div>
@@ -306,7 +310,8 @@ function voctPanel(o){const k=o?'voct.b':'voct.a';return `<div class="mod" style
 function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>AUDIO IN ${ch?'R':'L'}</b><i class="led" id="al${ch}"></i><span class="rng">${ch?'J28':'J26'}</span></div>
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
  <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
- <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). The input is AC-coupled: audio only, no slow CV.</p></div>`;}
+ <div class="knobs">${knob({k:'audio.threshold',min:0.05,max:10,step:0.05,f:v=>v.toFixed(2)+' Vpp',label:'gate level',unit:'Vpp',col:'var(--fix)'})}</div>
+ <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). It is also a source: "Audio in ${ch?'R':'L'}" triggers a module while the input is louder than the gate level, and "Audio ${ch?'R':'L'} level" follows its loudness on a patch cable. AC-coupled: audio only, no slow CV.</p></div>`;}
 // The 8 modules are the workspace; the module's own hardware (MIDI, clock, jacks, buttons) sits in a narrow sidebar
 function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('');
  $('side').innerHTML=clockPanel()+midiPanel()+voctPanel(0)+voctPanel(1)+gatePanel()+mutePanel()+adcPanel(0)+adcPanel(1);initKnobs($('mods'));initKnobs($('side'));for(let i=0;i<8;i++)drawScope(i);}
@@ -333,7 +338,8 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  h+=blk(X0,y,W0,'CLOCK',1,'var(--clk)');h+=port('clk',PX,y+38,'out','trig',`Clock`,{trig:11});y+=30+24+14;
  h+=blk(X0,y,W0,'SEQUENCER',3,'var(--clk)');[['s1g','trig','Voice 1 gate',{trig:12}],['s2g','trig','Voice 2 gate',{trig:13}],['sp','pitch','Pitch (A=v1, B=v2)',{voct:3}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));y+=30+3*24+14;
  h+=blk(X0,y,W0,'PITCH HOLD',1,'var(--pitch)');h+=port('ph',PX,y+38,'out','pitch','Hold (tuner)',{voct:0});y+=30+24+14;
- h+=blk(X0,y,W0,'V/OCT NOTE GATES',2,'var(--pitch)');h+=port('vag',PX,y+38,'out','trig','V/oct A gate',{trig:14});h+=port('vbg',PX,y+62,'out','trig','V/oct B gate',{trig:15});
+ h+=blk(X0,y,W0,'V/OCT NOTE GATES',2,'var(--pitch)');h+=port('vag',PX,y+38,'out','trig','V/oct A gate',{trig:14});h+=port('vbg',PX,y+62,'out','trig','V/oct B gate',{trig:15});y+=30+2*24+14;
+ h+=blk(X0,y,W0,'AUDIO IN',4,'var(--fix)');[['alg','trig','L loud (gate)',{trig:32}],['arg','trig','R loud (gate)',{trig:33}],['all','mod','L level',{src:22}],['arl','mod','R level',{src:23}]].forEach((p,k)=>h+=port(p[0],PX,y+38+k*24,'out',p[1],p[2],p[3]));
  // ---- modules (middle): inputs left (trigger, retrigger, modulation), outputs right
  // (main, inverted, end of rise, end of cycle), like a function generator module
  const X1=470,W1=320;

@@ -23,23 +23,40 @@
 class TempoClock {
  public:
   // Call these from the MIDI parser. nowMs = a millisecond counter (millis()).
-  void midiTick(uint32_t nowMs) {
-    if (lastMidiMs_ && nowMs - lastMidiMs_ < 500) {
-      float dt = (float)(nowMs - lastMidiMs_);
+  void midiTick(uint32_t nowMs) { extTick(nowMs, 1, 500); }
+
+  // v3.16: a clock pulse on a gate input = `step` ticks (6 = a 1/16 note). Slow clocks are
+  // normal on a gate, so it waits 2 s before it falls back to the internal clock.
+  void gateTick(uint32_t nowMs, uint16_t step) { extTick(nowMs, step ? step : 1, 2000); }
+
+  // An external clock event worth `step` ticks. timeoutMs = no event for this long: internal clock.
+  void extTick(uint32_t nowMs, uint16_t step, uint32_t timeoutMs) {
+    timeoutMs_ = timeoutMs;
+    if (lastMidiMs_ && nowMs - lastMidiMs_ < timeoutMs) {
+      float dt = (float)(nowMs - lastMidiMs_) / step;  // time of one tick
       // A smoothed tick time: MIDI clock jitters by a millisecond or so per byte.
-      tickMs_ = tickMs_ > 0 ? tickMs_ * 0.9f + dt * 0.1f : dt;
+      tickMs_ = tickMs_ > 0 && step == lastStep_ ? tickMs_ * 0.9f + dt * 0.1f : dt;
     }
+    lastStep_ = step;
     lastMidiMs_ = nowMs;
-    if (!followingMidi_) {  // first byte after a while: take over from here
+    if (!followingMidi_) {  // first event after a while: take over from here, on a whole step
       followingMidi_ = true;
-      midiTicks_ = std::floor(pos_);
+      midiTicks_ = std::floor(pos_ / step + 0.5) * step;
     } else if (firstAfterStart_) {
       firstAfterStart_ = false;  // the first clock after Start IS tick 0
     } else if (running_) {
-      midiTicks_ += 1;
+      midiTicks_ += step;
     }
     sinceTickMs_ = 0;
   }
+
+  // v3.16 gate inputs: back to the start (reset), and stop / go (run)
+  void resetPos() {
+    pos_ = midiTicks_ = 0;
+    sinceTickMs_ = 0;
+    restarted_ = true;
+  }
+  void setRunning(bool r) { running_ = r; }
   void midiStart() {
     pos_ = midiTicks_ = 0;
     sinceTickMs_ = 0;
@@ -50,7 +67,7 @@ class TempoClock {
 
   // Call every engine tick. useMidi = the menu says "MIDI clock if there is one".
   void tick(float dtS, uint32_t nowMs, bool useMidi) {
-    if (followingMidi_ && (!useMidi || nowMs - lastMidiMs_ > 500)) {
+    if (followingMidi_ && (!useMidi || nowMs - lastMidiMs_ > timeoutMs_)) {
       followingMidi_ = false;  // MIDI stopped sending: carry on by ourselves
       running_ = true;
       if (tickMs_ > 0) midiBpm_ = 60000.0f / (tickMs_ * 24.0f);
@@ -59,7 +76,8 @@ class TempoClock {
       sinceTickMs_ += dtS * 1000.0f;
       // Fill in between clock bytes, but never run past the next one.
       float f = tickMs_ > 0 ? sinceTickMs_ / tickMs_ : 0;
-      pos_ = midiTicks_ + (f < 0.999f ? f : 0.999f);
+      float lim = lastStep_ - 0.001f;  // never run past the next pulse
+      pos_ = midiTicks_ + (f < lim ? f : lim);
     } else if (running_) {
       pos_ += dtS * bpm() / 60.0 * 24.0;
     }
@@ -84,6 +102,7 @@ class TempoClock {
  private:
   double pos_ = 0, midiTicks_ = 0;
   float bpm_ = 120, midiBpm_ = 0, tickMs_ = 0, sinceTickMs_ = 0;
-  uint32_t lastMidiMs_ = 0;
+  uint32_t lastMidiMs_ = 0, timeoutMs_ = 500;
+  uint16_t lastStep_ = 1;
   bool followingMidi_ = false, running_ = true, restarted_ = false, firstAfterStart_ = false;
 };

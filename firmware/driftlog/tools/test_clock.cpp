@@ -1,5 +1,6 @@
 // PC test for tempoclock.h and sequencer.h:
 //   g++ -std=c++17 -Iinclude tools/test_clock.cpp -o test_clock && ./test_clock
+#include <cmath>
 #include <cassert>
 #include <cstdio>
 
@@ -57,6 +58,25 @@ int main() {
   check(n >= 4 && steps[0] == 0 && steps[1] == 1 && steps[2] == 2 && steps[3] == 3, "steps 1,2,3,4 in order");
   check(retrigs == 4, "4 triggers in 1 s: C2, E2, G2, C2 again (the rest gives none)");
   check(q.note() == 36, "back on C2 after 4 steps");
+  // v3.16 gate clock: a pulse every 125 ms, each worth a 1/16 (6 ticks) = 120 BPM
+  {
+    TempoClock g;
+    uint32_t t = 0;
+    for (int p = 0; p < 16; p++) {
+      g.gateTick(t, 6);
+      for (int k = 0; k < 125; k++) g.tick(0.001f, ++t, true);
+    }
+    check(g.external(), "gate clock: following the pulses");
+    check(std::fabs(g.bpm() - 120.0f) < 1.0f, "gate clock: 1/16 every 125 ms = 120 BPM");
+    check(g.count(6) >= 15 && g.count(6) <= 16, "gate clock: one 1/16 per pulse");
+    g.resetPos();
+    check(g.pos() < 0.01 && g.consumeRestart(), "gate reset: back to the start");
+    g.setRunning(false);
+    double before = g.pos();
+    for (int k = 0; k < 2500; k++) g.tick(0.001f, ++t, true);  // no pulses for 2.5 s
+    check(!g.external(), "gate clock: internal clock after 2 s without pulses");
+    (void)before;
+  }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails;
 }
