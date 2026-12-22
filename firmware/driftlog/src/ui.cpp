@@ -522,6 +522,19 @@ class OutputPage : public MenuPage {
                                  S::Linear, "V", 1))->showIf(env);
     add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),
                                  outMax(i), 0.05f, S::Linear, "V", 2))->showIf(is({OutMode::Fixed}));
+    // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
+    PortCfg *pc = &s.port[i];
+    add(std::make_unique<Choice>("Cycle (loop)", std::vector<std::string>{"Off", "On"}, [pc] { return (int)pc->cycle; },
+                                 [pc](int v) { pc->cycle = (uint8_t)v; }))->showIf(env);
+    add(std::make_unique<Choice>("Retrigger", names(RETRIG_NAMES), [pc] { return (int)pc->retrig; },
+                                 [pc](int v) { pc->retrig = (uint8_t)v; }))
+        ->showIf(is({OutMode::Envelope, OutMode::Lfo, OutMode::LfoGated}));
+    add(std::make_unique<Number>("Level", [pc] { return pc->level * 100; }, [pc](float v) { pc->level = v / 100; },
+                                 0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf([o] { return o->mode != OutMode::Off; });
+    add(std::make_unique<Choice>("Jack plays", names(MODULE_NAMES), [pc] { return (int)pc->jackMod; },
+                                 [pc](int v) { pc->jackMod = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Jack output", names(JACK_OUT_NAMES), [pc] { return (int)pc->jackOut; },
+                                 [pc](int v) { pc->jackOut = (uint8_t)v; }));
   }
 
  private:

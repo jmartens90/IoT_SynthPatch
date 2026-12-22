@@ -25,6 +25,7 @@ struct Live {
   uint8_t trig;               // bit n = trigger of output n is high
   uint8_t gates;              // bit n = gate jack n is high
   uint8_t mutes;              // bit n = output n muted
+  uint8_t eor, eoc;           // bit n = module n's end-of-rise / end-of-cycle gate is high (v3.14)
   VoiceAllocator::Voice voice[2];
   uint8_t voices;
   uint8_t modWheel;           // 0..127

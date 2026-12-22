@@ -328,3 +328,30 @@ The Rack tab now also shows the module's own jacks and buttons:
   - 12 scales: chromatic, major, minor, dorian, phrygian, lydian, mixolydian, locrian, minor and
     major pentatonic, blues, harmonic minor (`include/scale.h`, test: `tools/test_scale.cpp`).
   - Saved in patches as `scale.key`, `scale.type`, `scale.midi`, `scale.seq`.
+
+## v3.14: module ports and free jack routing (free patching, step 1)
+
+Every module now has the ports of a function generator (modelled on Make Noise Maths and the
+Doepfer A-140):
+
+| port | what it does |
+|---|---|
+| **trig** in | the gate / trigger (as before) |
+| **retrig** in | its rising edge restarts the module now: envelope from the current level, LFO phase to 0 (`outN.retrig`) |
+| **mod** in | the internal cables (CC, mod wheel, velocity, bend, a CV jack, or **another module**) |
+| **cycle** | an envelope starts again when it ends: an LFO with an ADSR shape (`outN.cycle`) |
+| **level** | a VCA in the module, 0..100 %; also a modulation target (`outN.level`) |
+| **out** | the main output |
+| **inv** | inverted: mirrored around an LFO's centre, upside down for an envelope |
+| **EOR** | end of rise: high from the top of the attack until the next rise (LFO: 2nd half of the cycle) |
+| **EOC** | end of cycle: high when the envelope is back at rest (LFO: 5 ms pulse per cycle) |
+
+EOR and EOC are also trigger sources ("CV n end of rise / end of cycle"): EOC into the next
+module's trig makes a chain, into its own trig a loop.
+
+**Jacks:** each CV jack plays one output of any module (`outN.jack` = module, `outN.jackout` =
+Main / Inverted / End of rise / End of cycle). Default: jack n = module n, main. EOR/EOC on a jack
+is a gate (10 V on 0..10 V jacks, +5 V on ±5 V jacks). Mute buttons work per jack.
+On the module: CV page > Retrigger, Cycle, Level, Jack plays, Jack output. On the web: drag
+cables on the Patch cables tab, or use the selects in each rack panel. `/api/status` has `eor` and
+`eoc` bit masks.

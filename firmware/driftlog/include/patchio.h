@@ -61,6 +61,12 @@ void forEachField(patch::Settings &s, F f) {
     f(k("release_ms"), Field{Field::Ms, &o.release, 1.0f, 10000.0f});
     f(k("peak"), Field{Field::F32, &o.peak, -5.0f, 10.0f});
     f(k("fixed"), Field{Field::F32, &o.fixedV, -5.0f, 10.0f});
+    PortCfg &pc = s.port[i];  // v3.14 ports: jack n plays ..., module n's retrigger / cycle / level
+    f(k("jack"), Field{Field::U8, &pc.jackMod, 0, NUM_OUT - 1, MODULE_NAMES});
+    f(k("jackout"), Field{Field::U8, &pc.jackOut, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
+    f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT, RETRIG_NAMES});
+    f(k("cycle"), Field{Field::U8, &pc.cycle, 0, 1});
+    f(k("level"), Field{Field::F32, &pc.level, 0.0f, 1.0f});
   }
   f("voct.a", Field{Field::U8, &s.voct[0], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
   f("voct.b", Field{Field::U8, &s.voct[1], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});

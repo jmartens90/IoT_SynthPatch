@@ -47,12 +47,27 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // "Clock" = the master clock at the output's own note length, "Sequencer" = every sequencer step.
 // "V/oct A" / "V/oct B" = whatever plays that jack: the sequencer voice, the MIDI voice, or GATE 1 / GATE 2
 // when it is on Drift hold. That is the default for the VCA envelopes on CV1 and CV2.
+// v3.14: "CV n end of rise / end of cycle" = the EOR / EOC gate of module n (like on Make Noise
+// Maths or a Doepfer A-140): an envelope can start the next one when it finishes (a chain),
+// or an LFO can trigger an envelope once per cycle.
 constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
-                  TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_COUNT = 16;
-constexpr const char *TRIG_NAMES[] = {"Gate 1", "Gate 2",       "Gate 3",       "Gate 4",   "Gate 5",
-                                      "Gate 6", "Gate 7",       "Gate 8",       "MIDI voice 1", "MIDI voice 2",
-                                      "MIDI any", "Clock",      "Sequencer", "Seq voice 2", "V/oct A",
-                                      "V/oct B"};
+                  TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_EOR1 = 16, TRIG_EOC1 = 24, TRIG_COUNT = 32;
+constexpr const char *TRIG_NAMES[] = {
+    "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
+    "MIDI voice 2", "MIDI any", "Clock", "Sequencer", "Seq voice 2", "V/oct A", "V/oct B",
+    "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
+    "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
+    "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
+    "CV 8 end of cycle"};
+// The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
+constexpr const char *RETRIG_NAMES[] = {
+    "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
+    "MIDI voice 2", "MIDI any", "Clock", "Sequencer", "Seq voice 2", "V/oct A", "V/oct B",
+    "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
+    "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
+    "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
+    "CV 8 end of cycle"};
+static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
 
@@ -95,13 +110,18 @@ struct PlayCfg {
 // the mod wheel or a voice's velocity (0..1), pitch bend (-1..+1).
 // amount is in the parameter's own unit: Hz, V, ms, % (sustain).
 constexpr int NUM_MODS = 8;
-enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend, COUNT };
+// CV 1..8 = the voltage on that JACK; Module 1..8 = that module's main output (v3.14, also
+// when it plays no jack or a different one).
+enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend,
+                              Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8, COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
-                                         "Mod wheel", "Velocity 1", "Velocity 2", "Pitch bend"};
-enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, COUNT };
+                                         "Mod wheel", "Velocity 1", "Velocity 2", "Pitch bend",
+                                         "Module 1", "Module 2", "Module 3", "Module 4",
+                                         "Module 5", "Module 6", "Module 7", "Module 8"};
+enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
-                                           "Sustain", "Release", "Peak", "Fixed V"};
+                                           "Sustain", "Release", "Peak", "Fixed V", "Level"};
 constexpr const char *CV_NAMES[] = {"CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8"};
 struct ModRoute {
   ModSrc src = ModSrc::Off;
@@ -109,6 +129,24 @@ struct ModRoute {
   uint8_t dst = 0;   // which CV module (0 = CV1)
   ModParam param = ModParam::Depth;
   float amount = 0;  // in the parameter's unit, may be negative
+};
+
+// Ports of a module (v3.14), modelled on function generators like Maths and the A-140:
+//   inputs:  trigger (OutCfg.trigger), retrigger (restart now, also while the gate stays high),
+//            cycle (an envelope loops by itself, like an LFO), level (a VCA on the output)
+//   outputs: main, inverted, end of rise (EOR), end of cycle (EOC)
+// and which module output each CV jack plays: jack n = module n main, unless you patch it.
+// Stored per jack/module index n.
+enum class JackOut : uint8_t { Main, Inverted, Eor, Eoc, COUNT };
+constexpr const char *JACK_OUT_NAMES[] = {"Main", "Inverted", "End of rise", "End of cycle"};
+constexpr const char *MODULE_NAMES[] = {"Module 1", "Module 2", "Module 3", "Module 4",
+                                        "Module 5", "Module 6", "Module 7", "Module 8"};
+struct PortCfg {
+  uint8_t jackMod = 0;  // jack n plays this module (set to n in defaults)
+  uint8_t jackOut = 0;  // ... this output of it (JackOut)
+  uint8_t retrig = 0;   // 0 = none, k = trigger source k - 1
+  uint8_t cycle = 0;    // 1 = an envelope starts again when it ends
+  float level = 1.0f;   // 0..1, the output is multiplied by it (an LFO around its centre)
 };
 
 // Key and scale (v3.13). The pitch quantizer pulls the VCO to the nearest note OF THIS SCALE,
@@ -170,7 +208,8 @@ struct Settings {
                        // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
   PlayCfg play;        // v3.7 (see PlayCfg)
   ModRoute mods[NUM_MODS];  // v3.10, internal cables
-  ScaleCfg scale;           // v3.13, quantizing in key. New settings go below this, at the END.
+  ScaleCfg scale;           // v3.13, quantizing in key
+  PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -195,6 +234,10 @@ struct Settings {
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
     for (auto &m : mods) m = ModRoute{};  // no internal cables
     scale = ScaleCfg{};                    // chromatic
+    for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
+      port[i] = PortCfg{};
+      port[i].jackMod = (uint8_t)i;
+    }
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
     wifi = WifiMode::On;

@@ -299,7 +299,7 @@ static void handleStatus() {
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
     j += ",\"cv\":[";
     for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);
-    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes);
+    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes) + ",\"eor\":" + String(ml.eor) + ",\"eoc\":" + String(ml.eoc);
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +

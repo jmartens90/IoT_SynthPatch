@@ -42,6 +42,22 @@ int main() {
   assert(patchio::cleanName("  ../My Patch!*") == "My Patch");
   printf("json %zu bytes, choices %zu bytes\n", patchio::toJson(a).size(), patchio::choicesJson().size());
   printf("%s\n", patchio::choicesJson().substr(0, 120).c_str());
+  {  // v3.14 ports: defaults, set, text round trip, old files without them
+    patch::Settings p;
+    for (int i = 0; i < patch::NUM_OUT; i++) assert(p.port[i].jackMod == i && p.port[i].jackOut == 0 && p.port[i].level == 1.0f);
+    assert(patchio::set(p, "out4.jack", "0") && patchio::set(p, "out4.jackout", "1"));
+    assert(patchio::set(p, "out7.retrig", "25") && patchio::set(p, "out1.cycle", "1") && patchio::set(p, "out2.level", "0.5"));
+    assert(patchio::set(p, "out3.jackout", "9") && p.port[2].jackOut == 3);  // clamped to the last output
+    std::string t = patchio::toText(p);
+    patch::Settings q;
+    patchio::fromText(q, t.c_str());
+    assert(q.port[3].jackMod == 0 && q.port[3].jackOut == 1 && q.port[6].retrig == 25 && q.port[0].cycle == 1);
+    assert(fabsf(q.port[1].level - 0.5f) < 1e-6f);
+    patch::Settings r;
+    patchio::fromText(r, "out1.mode=3\n");  // a file from before v3.14: ports keep their defaults
+    assert(r.port[0].jackMod == 0 && r.port[5].jackMod == 5 && r.port[0].retrig == 0);
+    assert(std::string(patch::TRIG_NAMES[patch::TRIG_EOC1]) == "CV 1 end of cycle");
+  }
   printf("all patchio tests passed\n");
 }
 

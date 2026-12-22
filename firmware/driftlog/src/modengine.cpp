@@ -54,13 +54,17 @@ class Output {
 
   // trig = trigger level now, retrig = a new note arrived (restart even if trig stayed high),
   // vel = 0..1 velocity of the trigger, mod = 0..1 mod wheel, clk = the master clock,
-  // seqNote = the sequencer's MIDI note now, zeroNote = the note that is 0 V.
-  // Returns the jack voltage.
+  // seqNote = the sequencer's MIDI note now, zeroNote = the note that is 0 V,
+  // rtIn = the level of the retrigger input (v3.14 ports; its rising edge restarts the module).
+  // Returns the main output; inverted(), eor() and eoc() are the other three outputs.
   float tick(float dt, bool trig, bool retrig, float vel, float mod, const TempoClock &clk, uint8_t seqNote,
-             uint8_t zeroNote) {
+             uint8_t zeroNote, bool rtIn = false) {
     bool rising = (trig && !lastTrig_) || (trig && retrig);
     bool falling = !trig && lastTrig_;
     lastTrig_ = trig;
+    bool restart = rtIn && !lastRt_;  // the retrigger input went high just now
+    lastRt_ = rtIn;
+    if (trig) ran_ = true;
     const float lo = patch::outMin(index_), hi = patch::outMax(index_);
     const uint16_t div = patch::DIV_TICKS[cfg_.div < patch::DIV_COUNT ? cfg_.div : patch::DIV_DEFAULT];
     // Synced LFO: one cycle per `div`. The rate follows the tempo, and at the start of every
@@ -81,16 +85,23 @@ class Output {
         v = 0;
         break;
       case OutMode::Lfo:
+        if (restart) lfo_.resetPhase();
         v = patch::outCentre(index_) + lfo_.tick(dt);
         break;
       case OutMode::LfoGated:
-        if (rising) lfo_.resetPhase();  // every trigger starts the wave from the beginning
+        if (rising || restart) lfo_.resetPhase();  // every trigger starts the wave from the beginning
         // While the trigger is low the LFO stands still at its offset.
         v = patch::outCentre(index_) + (trig ? lfo_.tick(dt) : cfg_.offset);
         break;
       case OutMode::Envelope:
-        if (rising) env_.gate(true);
-        if (falling) env_.gate(false);
+        if (rising || restart) env_.gate(true);  // (again) from the current level up: no click
+        if (falling && !cycle_) env_.gate(false);
+        if (cycle_) {
+          // Cycle (like Maths): rise, fall, and start again by itself. Sustain is skipped:
+          // the moment decay reaches the sustain level the release starts.
+          if (env_.stage() == synth::Envelope::Stage::Idle) env_.gate(true);
+          else if (env_.stage() == synth::Envelope::Stage::Sustain) env_.gate(false);
+        }
         v = env_.tick(dt);
         break;
       case OutMode::Gate:
@@ -114,8 +125,54 @@ class Output {
       default:
         break;
     }
-    return v < lo ? lo : (v > hi ? hi : v);
+    // Level (a VCA in the module): an LFO shrinks towards its centre, everything else towards 0 V.
+    bool lfo = cfg_.mode == OutMode::Lfo || cfg_.mode == OutMode::LfoGated;
+    float centre = lfo ? patch::outCentre(index_) + cfg_.offset : 0.0f;
+    v = centre + (v - centre) * level_;
+    v = v < lo ? lo : (v > hi ? hi : v);
+    // The other outputs (v3.14):
+    //   inverted: mirrored around the LFO's centre, or upside down inside the envelope / gate range
+    //   EOR (end of rise): high from the top of the attack until the next rise starts
+    //   EOC (end of cycle): high once the envelope is back at rest (after it ran once)
+    // For an LFO: EOR = the second half of every cycle, EOC = a 5 ms pulse at the start of a cycle.
+    // For gate-like modes: EOR = the trigger, EOC = the trigger is low again.
+    if (lfo) {
+      inv_ = 2 * centre - v;
+      float ph = lfo_.phase();
+      if (ph < lastPhase_) pulseMs_ = 5;  // the phase wrapped: a new cycle
+      lastPhase_ = ph;
+      eor_ = ph >= 0.5f;
+      eoc_ = pulseMs_ > 0;
+      if (pulseMs_ > 0) pulseMs_ -= dt * 1000.0f;
+    } else if (cfg_.mode == OutMode::Envelope) {
+      inv_ = mod_.peak * level_ - v;
+      auto st = env_.stage();
+      if (st == synth::Envelope::Stage::Attack) {
+        eor_ = false;
+        ranEnv_ = true;
+      } else if (lastStage_ == synth::Envelope::Stage::Attack) {
+        eor_ = true;  // the attack just ended
+      }
+      lastStage_ = st;
+      eoc_ = ranEnv_ && st == synth::Envelope::Stage::Idle;
+    } else {
+      inv_ = (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch) ? -v : hi * level_ - v;
+      eor_ = trig;
+      eoc_ = ran_ && !trig;
+    }
+    inv_ = inv_ < lo ? lo : (inv_ > hi ? hi : inv_);
+    return v;
   }
+
+  // The v3.14 port settings of this module
+  void setPorts(const patch::PortCfg &p) {
+    cycle_ = p.cycle;
+    level_ = p.level;
+  }
+  void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
+  float inverted() const { return inv_; }
+  bool eor() const { return eor_; }
+  bool eoc() const { return eoc_; }
 
   // Internal cables: the engine hands over the values after modulation (knob + amount x source).
   // setParam goes through a name lookup, so it is only called when a value really moved.
@@ -149,7 +206,13 @@ class Output {
   patch::OutCfg mod_{};  // the values last given to lfo_/env_ (knob + cables)
   synth::Lfo lfo_;
   synth::Envelope env_;
-  bool lastTrig_ = false;
+  bool lastTrig_ = false, lastRt_ = false;
+  bool cycle_ = false;
+  float level_ = 1.0f;
+  // the other outputs, worked out in tick()
+  float inv_ = 0, lastPhase_ = 0, pulseMs_ = 0;
+  bool eor_ = false, eoc_ = false, ran_ = false, ranEnv_ = false;
+  synth::Envelope::Stage lastStage_ = synth::Envelope::Stage::Idle;
   float syncHz_ = 0;
   uint32_t lastCount_ = 0;
 };
@@ -230,6 +293,8 @@ static void task(void *) {
   uint8_t ccVal[128] = {};  // last value of every MIDI CC, for the internal cables
   int lastCc = -1;          // the CC that moved last ("learn" on the web page)
   float prevCv[patch::NUM_OUT] = {};
+  float prevMod[patch::NUM_OUT] = {};               // last tick's main output per module
+  bool prevEor[patch::NUM_OUT] = {}, prevEoc[patch::NUM_OUT] = {};
   bool hadMod[patch::NUM_OUT] = {};  // last tick's jack voltages: a CV can modulate another CV
   int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
@@ -253,7 +318,10 @@ static void task(void *) {
       Lock lk;
       cfg = pending;
       seenVersion = pendingVersion;
-      for (int i = 0; i < patch::NUM_OUT; i++) outputs[i].configure(cfg.out[i]);
+      for (int i = 0; i < patch::NUM_OUT; i++) {
+        outputs[i].configure(cfg.out[i]);
+        outputs[i].setPorts(cfg.port[i]);
+      }
       voices.setVoices(cfg.midi.voices);
       if (cfg.clock.bpm != lastBpmSetting) {
         clk.setBpm(cfg.clock.bpm);
@@ -345,6 +413,13 @@ static void task(void *) {
     }
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
+    // The EOR / EOC gates of the modules (from the last tick: 1 ms later, nobody hears that,
+    // and it means the order of the modules doesn't matter, even when one triggers itself)
+    for (int k = 0; k < patch::NUM_OUT; k++) {
+      srcTrig[patch::TRIG_EOR1 + k] = prevEor[k];
+      srcTrig[patch::TRIG_EOC1 + k] = prevEoc[k];
+      srcVel[patch::TRIG_EOR1 + k] = srcVel[patch::TRIG_EOC1 + k] = 1.0f;
+    }
 
     // 5. outputs
     uint8_t muted;
@@ -357,6 +432,8 @@ static void task(void *) {
     {
       bool any[patch::NUM_OUT] = {};
       patch::OutCfg eff[patch::NUM_OUT];
+      float lvl[patch::NUM_OUT];
+      for (int i = 0; i < patch::NUM_OUT; i++) lvl[i] = cfg.port[i].level;
       for (const auto &m : cfg.mods) {
         if (m.src == patch::ModSrc::Off || m.dst >= patch::NUM_OUT) continue;
         float s = 0;
@@ -367,6 +444,7 @@ static void task(void *) {
         else if (m.src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
         else if (m.src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
         else if (m.src == patch::ModSrc::Bend) s = bend;
+        else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];
@@ -381,10 +459,12 @@ static void task(void *) {
           case patch::ModParam::Release: e.release += a / 1000; break;
           case patch::ModParam::Peak: e.peak += a; break;
           case patch::ModParam::Fixed: e.fixedV += a; break;
+          case patch::ModParam::Level: lvl[m.dst] += a / 100; break;  // amount in %
           default: break;
         }
       }
       for (int i = 0; i < patch::NUM_OUT; i++) {
+        outputs[i].setLevel(lvl[i]);
         if (!any[i]) {
           if (hadMod[i]) outputs[i].modulate(cfg.out[i]);  // cable pulled: back to the knob values
           hadMod[i] = false;
@@ -407,6 +487,7 @@ static void task(void *) {
     }
 
     Live l{};
+    float modV[patch::NUM_OUT];  // each module's main output this tick
     for (int i = 0; i < patch::NUM_OUT; i++) {
       uint8_t src = cfg.out[i].trigger < patch::TRIG_COUNT ? cfg.out[i].trigger : i;
       bool trig = srcTrig[src];
@@ -414,16 +495,38 @@ static void task(void *) {
         uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
         trig = clk.pulse(patch::DIV_TICKS[d]);
       }
-      float v = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
-                                cfg.midi.zeroNote);
-      if ((muted & (1 << i)) || calMute) v = 0;  // the modulator keeps running, the jack stays at 0 V
-      voct::setCv(i, v);
-      prevCv[i] = v;
-      l.cv[i] = v;
+      uint8_t rt = cfg.port[i].retrig;  // 0 = no retrigger input, else trigger source rt - 1
+      bool rtIn = rt > 0 && rt <= patch::TRIG_COUNT && srcTrig[rt - 1];
+      if (rt - 1 == patch::TRIG_CLOCK) rtIn = clk.pulse(patch::DIV_TICKS[cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT]);
+      modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
+                                cfg.midi.zeroNote, rtIn);
       l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
       l.stage[i] = outputs[i].stage();
       l.hz[i] = outputs[i].rateHz();
       if (trig) l.trig |= 1 << i;
+    }
+    // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
+    for (int n = 0; n < patch::NUM_OUT; n++) {
+      int m = cfg.port[n].jackMod < patch::NUM_OUT ? cfg.port[n].jackMod : n;
+      float v;
+      switch ((patch::JackOut)cfg.port[n].jackOut) {
+        case patch::JackOut::Inverted: v = outputs[m].inverted(); break;
+        case patch::JackOut::Eor: v = outputs[m].eor() ? patch::outMax(n) : 0; break;  // a gate: 10 V or +5 V
+        case patch::JackOut::Eoc: v = outputs[m].eoc() ? patch::outMax(n) : 0; break;
+        default: v = modV[m]; break;
+      }
+      v = v < patch::outMin(n) ? patch::outMin(n) : v > patch::outMax(n) ? patch::outMax(n) : v;  // the jack's range
+      if ((muted & (1 << n)) || calMute) v = 0;  // the module keeps running, the jack stays at 0 V
+      voct::setCv(n, v);
+      prevCv[n] = v;
+      l.cv[n] = v;
+    }
+    for (int k = 0; k < patch::NUM_OUT; k++) {
+      prevMod[k] = modV[k];
+      prevEor[k] = outputs[k].eor();
+      prevEoc[k] = outputs[k].eoc();
+      if (prevEor[k]) l.eor |= 1 << k;
+      if (prevEoc[k]) l.eoc |= 1 << k;
     }
 
     // 6. V/oct outputs played by a MIDI voice or the sequencer
