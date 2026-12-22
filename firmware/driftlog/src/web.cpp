@@ -313,31 +313,54 @@ static void handleStatus() {
   server.send(200, "application/json", j);
 }
 
+// v3.15.9: streamed in small pieces. Before, each channel was built as three ~17 KB Strings and
+// then joined into one more (~35 KB of internal RAM at once, the same RAM WiFi uses). On a module
+// with less RAM free since 3.10 that left the WiFi driver without receive buffers: one request
+// to /api/live made the module unreachable until a restart. Now at most ~1.5 KB is in use.
 static void handleLive() {
-  static Live copy[LIVE];
+  static Live copy[LIVE];  // 600 x 16 bytes, static: not on the stack, never allocated
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "application/json", "");
-  server.sendContent("{\"ch\":[");
+  char buf[1400];
+  size_t len = 0;
+  auto flush = [&] {
+    if (len) server.sendContent(buf, len);
+    len = 0;
+  };
+  auto put = [&](const char *txt) {
+    size_t l = strlen(txt);
+    if (len + l > sizeof(buf)) flush();
+    memcpy(buf + len, txt, l);
+    len += l;
+  };
+  put("{\"ch\":[");
   for (int ch = 0; ch < 2; ch++) {
     xSemaphoreTake(mtx, portMAX_DELAY);
     int n = liveCount[ch], start = (liveHead[ch] - liveCount[ch] + LIVE) % LIVE;
     for (int i = 0; i < n; i++) copy[i] = live[ch][(start + i) % LIVE];
     xSemaphoreGive(mtx);
-    String t = "[", err = "[", corr = "[";
-    t.reserve(n * 11);
-    err.reserve(n * 8);
-    corr.reserve(n * 9);
-    for (int i = 0; i < n; i++) {
-      const char *sep = i ? "," : "";
-      bool ok = copy[i].hz > 0;
-      t += sep + String(copy[i].t);
-      err += sep + (ok ? String(copy[i].err, 3) : String("null"));
-      corr += sep + String(copy[i].corr, 5);
+    put(ch ? ",{\"t\":[" : "{\"t\":[");
+    char v[24];
+    for (int i = 0; i < n; i++) {  // the three arrays one after the other, same order as before
+      snprintf(v, sizeof(v), "%s%lu", i ? "," : "", (unsigned long)copy[i].t);
+      put(v);
     }
-    server.sendContent(String(ch ? "," : "") + "{\"t\":" + t + "],\"err\":" + err + "],\"corr\":" + corr + "]}");
+    put("],\"err\":[");
+    for (int i = 0; i < n; i++) {
+      if (copy[i].hz > 0) snprintf(v, sizeof(v), "%s%.3f", i ? "," : "", copy[i].err);
+      else snprintf(v, sizeof(v), "%snull", i ? "," : "");
+      put(v);
+    }
+    put("],\"corr\":[");
+    for (int i = 0; i < n; i++) {
+      snprintf(v, sizeof(v), "%s%.5f", i ? "," : "", copy[i].corr);
+      put(v);
+    }
+    put("]}");
   }
-  server.sendContent("]}");
-  server.sendContent("");
+  put("]}");
+  flush();
+  server.sendContent("");  // end of the chunked answer
 }
 
 static void handleHist() {
