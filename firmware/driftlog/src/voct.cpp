@@ -353,6 +353,15 @@ void setCv(int i, float v) {
   v = constrain(v, cvMin(i), cvMax(i));
   long code = constrain(lroundf(cvCal[i].a * v + cvCal[i].b), 0L, 4095L);
   if (code == lastCode[i]) return;  // unchanged: save the bus time
+  // v3.17.4: while an oscillator runs, every CV frame on the shared bus can be heard as a tiny
+  // click on the audio. So small changes (LFOs, slow envelopes) are written at most every 4 ms;
+  // big jumps (gates, envelope attacks) still go out at once.
+  if (osc[0].on || osc[1].on) {
+    static uint32_t lastMs[8];
+    uint32_t now = millis();
+    if (now - lastMs[i] < 4 && abs(code - lastCode[i]) < 200) return;
+    lastMs[i] = now;
+  }
   lastCode[i] = code;
   dac124((i & 1) ? PIN_CS_DAC_LFO2 : PIN_CS_DAC_LFO1, i / 2, code);
 }
