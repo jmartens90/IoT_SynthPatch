@@ -68,9 +68,11 @@ void Tuner::apply() {
   s_.external = external_;
   s_.paused = paused_;
   if (external_) return;  // MIDI owns the DAC now
-  float v = s_.baseV + s_.offsetV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
+  // v3.33: the table belongs to the base voltage. So the loop only learns what the table leaves
+  // over, and nothing is corrected twice when MIDI adds both.
+  float v = s_.baseV + lin(s_.baseV, false) + s_.offsetV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
             (s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f);
-  if (paused_ && !isnan(override_)) v = override_;  // the octave trim guide steps the voltage
+  if (paused_ && !isnan(override_)) v = override_;  // calibration and sweep: exactly this, nothing added
   voct::setVolts(ch_, v);
   s_.outV = voct::volts(ch_);
 }
@@ -89,6 +91,9 @@ void Tuner::begin() {
   s_.qAmount = p.getFloat("qamount", 1.0f);
   s_.offsetV = p.getFloat("offset", 0.0f);
   octave_ = (int8_t)constrain((int)p.getChar("octave", 0), -4, 4);
+  zero_ = (uint8_t)constrain((int)p.getUChar("zeronote", voctcode::ZERO_NOTE), 24, 72);
+  if (p.getBytesLength("lin") != sizeof(table_) || p.getBytes("lin", &table_, sizeof(table_)) != sizeof(table_)) table_ = VcoTable{};
+  linOn_ = p.getBool("linon", false);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
   s_.gain = p.getFloat("gain", DEFAULT_GAIN);
@@ -323,6 +328,53 @@ void Tuner::setOctave(int o) {
     p.putChar("octave", octave_);
     p.end();
   }
+}
+
+static volatile uint8_t patchZero = 36;
+void Tuner::setPatchZero(int n) { patchZero = (uint8_t)n; }
+int Tuner::zeroNote() const { return voct::bipolar() ? zero_ : patchZero; }
+void Tuner::setZeroNote(int n) {
+  Guard lk;
+  zero_ = (uint8_t)constrain(n, 24, 72);
+  Preferences p;
+  if (p.begin(ns(ch_), false)) {
+    p.putUChar("zeronote", zero_);
+    p.end();
+  }
+  apply();  // the table may fit, or not fit any more
+}
+
+bool Tuner::tableFits() const { return table_.fits(zeroNote(), voct::bipolar(), voct::swapped()); }
+float Tuner::lin(float v, bool evenIfOff) const { return (linOn_ || evenIfOff) && tableFits() ? table_.volts(v) : 0.0f; }
+float Tuner::linVolts(float v, bool evenIfOff) {
+  Guard lk;
+  return lin(v, evenIfOff);
+}
+Tuner::Lin Tuner::linState() {
+  Guard lk;
+  return table_.empty() ? Lin::None : !tableFits() ? Lin::NoFit : linOn_ ? Lin::On : Lin::Off;
+}
+void Tuner::setLin(bool on) {
+  Guard lk;
+  linOn_ = on;
+  Preferences p;
+  if (p.begin(ns(ch_), false)) {
+    p.putBool("linon", on);
+    p.end();
+  }
+  apply();
+}
+bool Tuner::saveTable(const VcoTable &t) {
+  Guard lk;
+  Preferences p;
+  if (!p.begin(ns(ch_), false)) return false;
+  const bool ok = p.putBytes("lin", &t, sizeof(t)) == sizeof(t) && p.putBool("linon", true);
+  p.end();
+  if (!ok) return false;
+  table_ = t;
+  linOn_ = true;
+  apply();
+  return true;
 }
 
 float Tuner::offsetVolts() {

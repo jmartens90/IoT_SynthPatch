@@ -349,6 +349,9 @@ static void handleStatus() {
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"voct_octave\":[" + String(tuner::tuners[0].octave()) + "," + String(tuner::tuners[1].octave()) + "]";
+  j += ",\"voct_zero\":[" + String(tuner::tuners[0].zeroNote()) + "," + String(tuner::tuners[1].zeroNote()) + "]";
+  // v3.33 the correction table: 0 = none, 1 = does not fit this 0 V note / SW3 / jack, 2 = off, 3 = on
+  j += ",\"voct_lin\":[" + String((int)tuner::tuners[0].linState()) + "," + String((int)tuner::tuners[1].linState()) + "]";
   // v3.32 per V/oct channel: the code sent, the code that was needed, and the volts it can reach
   for (int c = 0; c < 2; c++) {
     const auto d = voct::lastCodeOf(c);
@@ -611,6 +614,7 @@ static void handleSet() {
   auto has = [](const char *k) { return server.hasArg(k); };
   auto f = [](const char *k) { return server.arg(k).toFloat(); };
   if (has("bipolar")) tuner::setBipolar(server.arg("bipolar") == "1");
+  if (has("margin_mv")) voct::setMargin(f("margin_mv") / 1000);
   if (has("ch")) {
     int ch = server.arg("ch").toInt();
     if (ch < 0 || ch > 1) {
@@ -625,6 +629,14 @@ static void handleSet() {
     if (has("target")) t.setTarget(f("target"));
     if (has("base")) t.setBase(f("base"));
     if (has("octave")) t.setOctave(server.arg("octave").toInt());
+    if (has("zeronote")) {
+      if (!voct::bipolar()) {
+        server.send(409, "text/plain", "at 0..10 V the 0 V note belongs to the patch (MIDI)");
+        return;
+      }
+      t.setZeroNote(server.arg("zeronote").toInt());
+    }
+    if (has("lin")) t.setLin(server.arg("lin") == "1");
     if (has("gain")) t.setGain(f("gain"));
     if (has("maxcorr")) t.setMaxCorr(f("maxcorr"));
     if (has("resetcorr")) t.resetCorrection();

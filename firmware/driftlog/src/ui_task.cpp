@@ -156,8 +156,8 @@ class FirmwareHost : public UiHost {
   }
   // "/vco/osc1.csv" is always the newest; on the SD card every sweep is also kept under its date,
   // so you can see how an oscillator changes over the months.
-  bool saveSweep(int input, const std::string &csv) override {
-    const String base = "/vco/osc" + String(input + 1);
+  bool saveSweep(int input, const std::string &csv, bool check) override {
+    const String base = "/vco/osc" + String(input + 1) + (check ? "_check" : "");
     String text = "# " + String(FW_VERSION) + " ";
     time_t now = time(nullptr);
     char day[24] = "";
@@ -216,6 +216,15 @@ class FirmwareHost : public UiHost {
   bool bipolar() override { return voct::bipolar(); }
   int voctOctave(int o) override { return tuner::tuners[o].octave(); }
   void setVoctOctave(int o, int oct) override { tuner::tuners[o].setOctave(oct); }
+  int voctZeroNote(int o) override { return tuner::tuners[o].zeroNote(); }
+  void setVoctZeroNote(int o, int note) override { tuner::tuners[o].setZeroNote(note); }
+  int voctLinState(int o) override { return (int)tuner::tuners[o].linState(); }
+  void setVoctLin(int o, bool on) override { tuner::tuners[o].setLin(on); }
+  float voctLin(int o, float v) override { return tuner::tuners[o].linVolts(v, true); }
+  bool saveVoctTable(int o, const VcoTable &t) override { return tuner::tuners[o].saveTable(t); }
+  bool voctSwapped() override { return voct::swapped(); }
+  float voctMargin() override { return voct::margin(); }
+  void setVoctMargin(float v) override { voct::setMargin(v); }
   void patchLoad(const PatchEntry &e) override { webpatch::requestLoad(e.preset, e.index, e.name); }
   std::string patchActive() override { return webpatch::activeName(); }
 

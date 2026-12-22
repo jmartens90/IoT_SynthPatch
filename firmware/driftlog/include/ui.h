@@ -23,6 +23,7 @@
 
 #include "canvas.h"
 #include "patch.h"
+#include "vcotable.h"
 #include "voctcode.h"
 
 // ---------------------------------------------------------------- live values for the screen
@@ -110,7 +111,7 @@ class UiHost {
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
   virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
-  virtual bool saveSweep(int input, const std::string &csv) = 0;  // v3.30: the logfile of oscillator 0 / 1
+  virtual bool saveSweep(int input, const std::string &csv, bool check) = 0;  // v3.30: the logfile of oscillator 0 / 1
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
   virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
@@ -139,6 +140,16 @@ class UiHost {
   virtual bool bipolar() = 0;  // the SW3 setting: true = -5..+5 V
   virtual int voctOctave(int o) = 0;  // octaves added to the notes on V/oct A (0) or B (1)
   virtual void setVoctOctave(int o, int oct) = 0;
+  // v3.33, see tuner.h
+  virtual int voctZeroNote(int o) = 0;
+  virtual void setVoctZeroNote(int o, int note) = 0;  // only at -5..+5 V
+  virtual int voctLinState(int o) = 0;                // 0 = no table, 1 = doesn't fit now, 2 = off, 3 = on
+  virtual void setVoctLin(int o, bool on) = 0;
+  virtual float voctLin(int o, float volts) = 0;      // what the table adds, also when it is off
+  virtual bool saveVoctTable(int o, const VcoTable &t) = 0;
+  virtual bool voctSwapped() = 0;
+  virtual float voctMargin() = 0;
+  virtual void setVoctMargin(float volts) = 0;
   virtual void patchLoad(const PatchEntry &e) = 0;
   virtual std::string patchActive() = 0;  // name of the patch playing now ("" = none)
 };

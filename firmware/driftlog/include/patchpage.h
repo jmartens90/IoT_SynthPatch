@@ -156,7 +156,9 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  <div class="row" style="margin-top:16px;gap:14px"><span class="lbl" style="margin:0">V/OCT OUT (16 BIT) AND AUDIO IN</span>
   <span class="row" style="margin:0">SW3 on the panel is at <span class="seg"><span id="sw30" onclick="setSw3(0)">0..10 V</span><span id="sw31" onclick="setSw3(1)">&minus;5..+5 V</span></span></span>
   <span class="hint">The module can't sense this switch: set it here to match.</span>
-  <span class="row" style="margin:0" title="Moves the notes of the sequencers and MIDI by whole octaves, for an oscillator that plays too low or too high. Not part of a patch.">V/oct octave: A <select id="oct0" onchange="setOct(0,this.value)"></select> B <select id="oct1" onchange="setOct(1,this.value)"></select></span></div>
+  <span class="row" style="margin:0" title="Moves the notes of the sequencers and MIDI by whole octaves, for an oscillator that plays too low or too high. Not part of a patch.">V/oct octave: A <select id="oct0" onchange="setOct(0,this.value)"></select> B <select id="oct1" onchange="setOct(1,this.value)"></select></span>
+  <span class="row" id="zrow" style="margin:0" title="The note at 0 V. Tune the oscillator to it. Belongs to the oscillator, not to a patch.">0 V note: A <select id="zn0" onchange="setZero(0,this.value)"></select> B <select id="zn1" onchange="setZero(1,this.value)"></select></span>
+  <span class="row" id="lrow" style="margin:0" title="Corrects every note with the table from the piano sweep">Note correction: A <select id="ln0" onchange="setLin(0,this.value)"></select> B <select id="ln1" onchange="setLin(1,this.value)"></select></span></div>
  <div class="r4" id="rIo"></div>
  <div id="rSmp"></div>
  <div class="row" style="margin-top:16px"><button id="advBtn" onclick="setAdv(!ADV)"></button><span class="hint">two sequencers, clock and MIDI</span></div>
@@ -371,7 +373,7 @@ function setMode(i,m){const o={[K(i,'mode')]:m};if(m&&!val(i,'mode')){if(val(i,'
 function midiPanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>MIDI IN</b><i class="led" id="ledMidi"></i></div>
  <div class="trig">channel <select onchange="setv('midi.channel',this.value)"><option value="0">all</option>${opts(Array.from({length:16},(_,i)=>i+1),1,+V['midi.channel'])}</select></div>
  <div class="trig">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2 (poly)'],1,+V['midi.voices'])}</select></div>
- <div class="trig">0 V note <select onchange="setv('midi.zeronote',this.value)">${Array.from({length:128},(_,n)=>`<option value="${n}"${n==+V['midi.zeronote']?' selected':''}>${note(n)}</option>`).join('')}</select></div>
+ <div class="trig" title="With SW3 at -5..+5 V the two V/oct jacks have their own 0 V note, next to SW3. This one is then only for a sequencer pitch on a CV jack">0 V note${S.bipolar?' (CV)':''} <select onchange="setv('midi.zeronote',this.value)">${Array.from({length:128},(_,n)=>`<option value="${n}"${n==+V['midi.zeronote']?' selected':''}>${note(n)}</option>`).join('')}</select></div>
  <div class="trig">drift corr. <select onchange="setv('midi.driftcorr',this.value)">${opts(['off','on'],0,+V['midi.driftcorr'])}</select></div>
  <div class="knobs">${knob({k:'midi.bend',min:0,max:24,step:1,f:v=>v+' st',label:'bend',col:'var(--gate)'})}</div>
  <p class="hint small" id="midiInfo">waiting for MIDI&hellip;</p></div>`;}
@@ -510,6 +512,12 @@ function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...tr
 function setAdv(on){ADV=on;localStorage.adv=on?'1':'0';drawRack();}
 // SW3 = the panel switch for the range of both V/oct outputs. No wire tells the ESP where it is.
 async function setSw3(b){if(await post('/api/set?bipolar='+b)){S.bipolar=!!b;drawSw3();toast('V/oct range set to '+(b?'-5..+5 V':'0..10 V'));}}
+async function setZero(o,v){if(await post('/api/set?ch='+o+'&zeronote='+v)){toast('Tune oscillator '+'AB'[o]+' to '+note(+v)+' at 0 V');setTimeout(poll,300);}}
+async function setLin(o,v){if(await post('/api/set?ch='+o+'&lin='+v))toast('Note correction '+'AB'[o]+(+v?' on':' off'));}
+function drawZero(){if(!S.voct_zero)return;$('zrow').style.display=S.bipolar?'':'none';
+ for(const o of [0,1]){const z=$('zn'+o),l=$('ln'+o),st=(S.voct_lin||[0,0])[o];
+  if(document.activeElement!=z)z.innerHTML=Array.from({length:49},(_,i)=>i+24).map(n=>`<option value="${n}"${n==S.voct_zero[o]?' selected':''}>${note(n)}</option>`).join('');
+  if(document.activeElement!=l){l.disabled=st<2;l.innerHTML=st<2?`<option>${st?'other 0 V note':'no sweep yet'}</option>`:`<option value="0">off</option><option value="1"${st==3?' selected':''}>on</option>`;}}}
 async function setOct(o,v){if(await post('/api/set?ch='+o+'&octave='+v))toast('V/oct '+'AB'[o]+' plays '+(+v?Math.abs(v)+' octave'+(Math.abs(v)>1?'s':'')+(v>0?' higher':' lower'):'as written'));}
 function drawOct(l){for(const o of [0,1]){const e=$('oct'+o);if(!e||document.activeElement==e)continue;
  if(!e.options.length)for(let i=4;i>=-4;i--)e.add(new Option((i>0?'+':'')+i,i));
@@ -955,7 +963,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
   for(const m of [$('mt'+i),$('cmt'+i)])if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
   const j=$('jl'+i);if(j)j.style.fill=f>0.05?(v<0?cssv('--bad'):MHEX[val(i,'mode')]):cssv('--raise2');
   if($('rack').style.display!='none'){drawScope(i);drawScope(i,'c');}}
- drawSw3();drawOct(S.voct_octave);if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
+ drawSw3();drawOct(S.voct_octave);drawZero();if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
  for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
   const pd=$('pd'+g);if(pd)pd.classList.toggle('on',!!((S.smp||0)>>g&1));
   const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}
@@ -1031,11 +1039,11 @@ function drawCards(){if(PL){const items=PL.list.map((p,k)=>({name:p.name,cat:par
 function calCard(){return `<div class="card"><div class="cat">Utilities</div><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
   <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
 async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
-function sweepCard(){return `<div class="card"><div class="cat">Utilities</div><h3>Piano sweep</h3><p>Plays all the piano keys the oscillator can reach, measures how far each one is off, and keeps the result in a logfile for that oscillator. Takes about 3 minutes.</p><p class="hint"><b>Patch it:</b> as for the calibration, and do that one first. Start it on the module: it first shows the note at 0 V, so you can tune it. With SW3 at &minus;5..+5 V and 0 V tuned to C2 it plays A0 to C7. Keys at the very end of the voltage range are measured and marked, but not used: there the module runs out of volts, not the oscillator.</p>
-  <div class="btns"><button class="pri" onclick="openSweep()">Open on the module</button><button onclick="getSweep(1)">Logfile VCO 1</button><button onclick="getSweep(2)">Logfile VCO 2</button></div></div>`;}
+function sweepCard(){return `<div class="card"><div class="cat">Utilities</div><h3>Piano sweep</h3><p>Plays all the piano keys the oscillator can reach, measures how far each one is off, and keeps the result in a logfile for that oscillator. Takes about 3 minutes.</p><p class="hint"><b>Patch it:</b> as for the calibration, and do that one first. Start it on the module: it first shows the note at 0 V, so you can tune it. With SW3 at &minus;5..+5 V and 0 V tuned to C4 it plays all 88 keys. Then choose <b>Use as correction</b> on the module, and sweep once more to check it. Keys at the very end of the voltage range are measured and marked, but not used: there the module runs out of volts, not the oscillator.</p>
+  <div class="btns"><button class="pri" onclick="openSweep()">Open on the module</button><button onclick="getSweep(1)">Logfile VCO 1</button><button onclick="getSweep(2)">Logfile VCO 2</button><button onclick="getSweep(1,1)">Check VCO 1</button><button onclick="getSweep(2,1)">Check VCO 2</button></div></div>`;}
 async function openSweep(){if(await post('/api/calibrate?sweep=1'))toast('Look at the module: the piano sweep is open on its screen');}
-async function getSweep(n){const r=await fetch('/api/vco?osc='+n);if(!r.ok)return toast(await r.text());
- const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='vco'+n+'-sweep.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+async function getSweep(n,c){const r=await fetch('/api/vco?osc='+n+(c?'&check=1':''));if(!r.ok)return toast(await r.text());
+ const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='vco'+n+(c?'-check':'-sweep')+'.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 function presetDetail(i){const p=PR[i];patchDetail(p.name,p.text,p.about,p.wiring);}
 // ---- the patch list: [{p: true = preset, name}], stored on the module as lines "P:name" / "S:name"
 let SL=[];

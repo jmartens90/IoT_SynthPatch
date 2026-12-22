@@ -587,8 +587,8 @@ void begin(WebServer &server) {
     ui_task::requestTool(srv->arg("sweep") == "1");
     srv->send(200, "text/plain", "ok");
   });
-  server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2
-    const String n = srv->arg("osc") == "2" ? "2" : "1";
+  server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction
+    const String n = String(srv->arg("osc") == "2" ? "2" : "1") + (srv->arg("check") == "1" ? "_check" : "");
     String text;
     if (!storage::read("/vco/osc" + n + ".csv", text))
       return srv->send(404, "text/plain", "no piano sweep of oscillator " + n + " yet");

@@ -36,7 +36,22 @@ class FakeHost : public UiHost {
   void samplePlay(int) override {}
   void drumRecord() override {}
   voctcode::Code voctCode(int, float v) override { return voctcode::toCode(6553.6f, 0, true, v); }
-  bool saveSweep(int, const std::string &) override { return true; }
+  int zeroN[2] = {60, 60}, linSt = 0;
+  VcoTable table;
+  int voctZeroNote(int o) override { return zeroN[o]; }
+  void setVoctZeroNote(int o, int n) override { zeroN[o] = n; }
+  int voctLinState(int) override { return linSt; }
+  void setVoctLin(int, bool on) override { linSt = on ? 3 : 2; }
+  float voctLin(int, float v) override { return table.volts(v); }
+  bool saveVoctTable(int, const VcoTable &t) override {
+    table = t;
+    linSt = 3;
+    return true;
+  }
+  bool voctSwapped() override { return true; }
+  float voctMargin() override { return 0.05f; }
+  void setVoctMargin(float) override {}
+  bool saveSweep(int, const std::string &, bool) override { return true; }
   bool running = true;
   bool seqRunning() override { return running; }
   void seqRun(bool on) override { running = on; }
@@ -365,17 +380,30 @@ int main(int argc, char **argv) {
   l.bipolar = true;
   ui.openTool(true);
   host.trimV = 0;
-  l.in[0] = {true, 65.9f, 2.0f, 999};
+  l.in[0] = {true, 263.0f, 2.0f, 999};
   ui.draw(c, l);
   save(c, dir + "36_sweep_tune.ppm");
   ui.press();
   for (int k = 1; k < 1500; k++) {
     float v = std::isnan(host.trimV) ? 0 : host.trimV;
-    l.in[0] = {true, (float)(130.8 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
+    l.in[0] = {true, (float)(261.6 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
     ui.draw(c, l);
     if (k == 350) save(c, dir + "34_sweep.ppm");
   }
   save(c, dir + "35_sweep_done.ppm");
+  // v3.33: use it as the correction, then sweep again with it
+  ui.turn(2);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "37_sweep_used.ppm");
+  ui.turn(-2);
+  ui.press();
+  for (int k = 1500; k < 3000; k++) {
+    float v = std::isnan(host.trimV) ? 0 : host.trimV;
+    l.in[0] = {true, (float)(261.6 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
+    ui.draw(c, l);
+  }
+  save(c, dir + "38_sweep_check.ppm");
   ui.home();
   ui.menu();
   ui.turn(-40);

@@ -14,7 +14,8 @@
 
 namespace voctcode {
 
-constexpr float MARGIN = 0.050f;  // volts at both ends that are measured, but not used
+constexpr float MARGIN = 0.050f;  // volts at both ends that are measured, but not used (default)
+constexpr int ZERO_NOTE = 60;     // v3.33: C4 = 0 V at -5..+5 V: the 88 keys then need -3.25 .. +4 V
 
 constexpr float minVolts(bool bipolar) { return bipolar ? -5.0f : 0.0f; }
 constexpr float maxVolts(bool bipolar) { return bipolar ? 5.0f : 10.0f; }
@@ -36,8 +37,8 @@ inline Code toCode(float a, float b, bool bipolar, float volts) {
 inline float toVolts(float a, float b, bool bipolar, float code) { return (code - b) / a - (bipolar ? 5.0f : 0.0f); }
 
 // Too close to an end of the range to trust? (0.1 mV of room for rounding)
-inline bool nearLimit(float volts, float minV, float maxV) {
-  return volts < minV + MARGIN - 0.0001f || volts > maxV - MARGIN + 0.0001f;
+inline bool nearLimit(float volts, float minV, float maxV, float margin = MARGIN) {
+  return volts < minV + margin - 0.0001f || volts > maxV - margin + 0.0001f;
 }
 // Where to tune an oscillator and take the reference: 0 V, unless that is an end of the range
 constexpr float tuneVolts(bool bipolar) { return bipolar ? 0.0f : 1.0f; }

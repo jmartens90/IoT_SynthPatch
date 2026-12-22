@@ -1030,17 +1030,20 @@ static void task(void *) {
         lastVoct[o] = NAN;
       }
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
+      // v3.33  jack = pitch + tuning corrections + correction table, each exactly once
+      const int zero = tuner::tuners[o].zeroNote();
       float volts;
       if (const int sq = patch::voctSeq(f, o)) {
-        volts = (seqIn(seqNote(sq - 1)) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
+        volts = (seqIn(seqNote(sq - 1)) - zero) / 12.0f;  // voice 1 on A, voice 2 on B
       } else {
         const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
         int n = midiNote(vc.note);
-        volts = (n - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
+        volts = (n - zero) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
       }
+      volts += tuner::tuners[o].octave();         // v3.28.4 whole octaves, 1 V each
+      volts += tuner::tuners[o].linVolts(volts);  // looked up at the pitch voltage, before the rest
       // + the learned drift correction, + the quantizer's correction when it is on
       volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
-      volts += tuner::tuners[o].octave();       // v3.28.4 whole octaves, 1 V each
       volts += tuner::tuners[o].offsetVolts();  // the recenter offset (encoder push on its home page)
       if (volts != lastVoct[o]) {
         voct::setVolts(o, volts);
@@ -1161,6 +1164,7 @@ void begin(const patch::Settings &s) {
 }
 
 void apply(const patch::Settings &s) {
+  tuner::Tuner::setPatchZero(s.midi.zeroNote);
   tuner::Tuner::setScale(s.scale.key, s.scale.type);  // the quantizer follows the key too
   // Which V/oct outputs does MIDI take over / give back? Tell the drift loops.
   for (int o = 0; o < 2; o++) {

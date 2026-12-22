@@ -44,6 +44,7 @@ struct Cal {
 static Cal cvCal[8];
 static volatile int16_t lastCode[8];
 static float lastV[2] = {0, 0};
+static float margin_ = voctcode::MARGIN;
 static voctcode::Code lastWanted[2];  // v3.32: before limiting
 // code = a * V + b on the 0..10 V scale. Nominal: DAC 0..5 V (16 bit), x2 on the analog board.
 // If the bring-up firmware's `cal` was run, its V/oct A/B lines are used instead.
@@ -120,6 +121,7 @@ void begin() {
   if (p.begin("drift", true)) {
     bi = p.getBool("bipolar", false);
     swap_ = p.getBool("vswap", true);
+    margin_ = constrain(p.getFloat("margin", voctcode::MARGIN), 0.0f, 0.5f);
     p.end();
   }
 
@@ -409,6 +411,15 @@ voctcode::Code codeFor(int ch, float v) {
   return voctcode::toCode(calA[d], calB[d], bi, v);
 }
 voctcode::Code lastCodeOf(int ch) { return lastWanted[ch & 1]; }
+float margin() { return margin_; }
+void setMargin(float v) {
+  margin_ = constrain(v, 0.0f, 0.5f);
+  Preferences p;
+  if (p.begin("drift", false)) {
+    p.putFloat("margin", margin_);
+    p.end();
+  }
+}
 float reachable(int ch, bool top) {
   const int d = dacCh(ch & 1);
   return voctcode::toVolts(calA[d], calB[d], bi, top ? 65535 : 0);

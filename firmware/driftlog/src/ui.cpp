@@ -724,13 +724,15 @@ class MidiPage : public MenuPage {
       add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
                                    [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
     }
-    add(std::make_unique<Number>("0 V note", [m] { return (float)m->zeroNote; },
+    // At -5..+5 V the two V/oct jacks have their own 0 V note (main menu). This one is then only for
+    // a sequencer pitch on a CV jack.
+    add(std::make_unique<Number>("0 V note CV jack", [m] { return (float)m->zeroNote; },
                                  [m](float v) { m->zeroNote = (uint8_t)v; }, 0, 96, 1, S::Linear, "", 0));
     add(std::make_unique<Number>("Bend range", [m] { return (float)m->bendRange; },
                                  [m](float v) { m->bendRange = (uint8_t)v; }, 0, 12, 1, S::Linear, "semi", 0));
     add(std::make_unique<Choice>("Add drift corr.", std::vector<std::string>{"No", "Yes"},
                                  [m] { return (int)m->driftCorr; }, [m](int v) { m->driftCorr = v; }));
-    zero_ = &m->zeroNote;
+    ui_ = &ui;
   }
 
  protected:
@@ -755,14 +757,15 @@ class MidiPage : public MenuPage {
     } else {
       in = "IN: " + std::to_string(l.midiAgeMs / 1000) + " s ago";
     }
-    c.text(6, y + 20, "0 V = " + noteName(*zero_), col::DIM);
+    const int za = ui_->host().voctZeroNote(0), zb = ui_->host().voctZeroNote(1);
+    c.text(6, y + 20, "0 V = " + noteName(za) + (za != zb ? " / " + noteName(zb) : ""), col::DIM);
     c.text(Canvas::W - 6, y + 20, in, inCol, Font::Small, Align::Right);
     c.hline(0, y + 39, Canvas::W, col::LINE);
     return 42;
   }
 
  private:
-  const uint8_t *zero_;
+  Ui *ui_;
 };
 
 // ---------------------------------------------------------------- clock
@@ -1108,11 +1111,15 @@ class CalPage : public MenuPage {
                                  [this](float v) { cal_.config().tol = v; }, 0.5f, 10, 0.5f, S::Linear, "ct", 1));
     add(std::make_unique<Number>("Max jitter", [this] { return cal_.config().jitterMax; },
                                  [this](float v) { cal_.config().jitterMax = v; }, 0.5f, 20, 0.5f, S::Linear, "ct", 1));
-    // The note the lowest point should be (for labels and the TUNE offset only:
+    // The note at 0 V, the same setting as in the main menu (for labels and the TUNE offset only:
     // the tracking results don't depend on it).
     std::vector<std::string> notes;
-    for (int n = 24; n <= 60; n++) notes.push_back(noteName(n));
-    add(std::make_unique<Choice>("Low note", notes, [this] { return ref_ - 24; }, [this](int v) { ref_ = 24 + v; }));
+    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("0 V note", notes, [this] { return ref_ - 24; }, [this](int v) {
+      ref_ = 24 + v;
+      if (ui_.host().bipolar()) ui_.host().setVoctZeroNote(input_, ref_);
+      restart();
+    }));
     add(std::make_unique<Choice>("SCALE CW makes", std::vector<std::string>{"wider", "narrower"},
                                  [this] { return ui_.settings().trimDir[input_] == 2 ? 1 : 0; },
                                  [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)(v + 1); }));
@@ -1127,6 +1134,7 @@ class CalPage : public MenuPage {
     takeJack();
     ui.host().tunerOpen(input_);  // pitch loop paused, correction off: this page owns the jack
     ui.host().calMute(mute_);
+    loadRef();
     restart();
   }
   void leave(Ui &ui) override {
@@ -1140,6 +1148,7 @@ class CalPage : public MenuPage {
   int header(Canvas &c, const UiLive &l, int y) override {
     if (l.bipolar != bipolar_) {  // SW3 setting changed: other voltages
       bipolar_ = l.bipolar;
+      loadRef();
       restart();
     }
     if (l.drift[input_].external) {
@@ -1277,7 +1286,8 @@ class CalPage : public MenuPage {
     {
       const float v = low() + pt_;
       cal_.endPoint(pt_, ui_.host().voctCode(input_, v).clip() != 0 ||
-                             voctcode::nearLimit(v, voctcode::minVolts(bipolar_), voctcode::maxVolts(bipolar_)));
+                             voctcode::nearLimit(v, voctcode::minVolts(bipolar_), voctcode::maxVolts(bipolar_),
+                                                 ui_.host().voctMargin()));
     }
     if (pt_ < cal_.span()) {
       setPoint(pt_ + 1, in.seq, SETTLE[speed_]);
@@ -1311,8 +1321,12 @@ class CalPage : public MenuPage {
     waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
   }
   // The voltage of the lowest point. v3.32: never use the ends of the range, the DAC runs out of
-  // codes there. So 5 octaves go from -1 to +4 V (SW3 at -5..+5), or from 1 to 6 V (0..10).
-  float low() const { return !bipolar_ ? 1.0f : span_ >= 5 ? -1.0f : 0.0f; }
+  // codes there. At -5..+5 V it starts at C1 if that is possible (0 V = C4: from -3 V up), at 0..10 V
+  // it starts at 1 V.
+  float low() const {
+    if (!bipolar_) return 1.0f;
+    return (float)std::min(4 - span_, std::max(-4, (int)std::ceil((24 - ref_) / 12.0f)));
+  }
   int lowNote() const { return ref_ + 12 * (int)low(); }  // ref_ = the note at 0 V
   int tuneNote() const { return ref_ + 12 * (int)voctcode::tuneVolts(bipolar_); }
 
@@ -1354,6 +1368,7 @@ class CalPage : public MenuPage {
     return 91;
   }
 
+  void loadRef() { ref_ = std::min(72, std::max(24, ui_.host().voctZeroNote(input_))); }
   void restart() {  // back to step 1 (tuning)
     cal_.reset(span_);
     waitSeq_ = 0;
@@ -1386,6 +1401,7 @@ class CalPage : public MenuPage {
     input_ = v;
     takeJack();
     ui_.host().tunerOpen(input_);
+    loadRef();
     restart();
   }
   // The calibration needs the V/oct jack of this input. If MIDI or the sequencer plays it,
@@ -1427,22 +1443,37 @@ class SweepPage : public MenuPage {
   explicit SweepPage(Ui &ui) : MenuPage("Piano sweep"), ui_(ui) {
     add(std::make_unique<RunSweep>(*this));
     add(std::make_unique<Action>("Tune again", [this](Ui &) {
-      sweep_ = VcoSweep{};
+      sweep_.reset();
       msg_.clear();
     }))->showIf([this] { return sweep_.state() == S::Done || sweep_.state() == S::Failed; });
+    // v3.33: raw sweep -> table -> sweep again with the table on, to see that it works
+    add(std::make_unique<Action>("Use as correction", [this](Ui &) { useTable(); }))
+        ->showIf([this] { return sweep_.state() == S::Done && !sweep_.corrected() && !used_; });
+    add(std::make_unique<Choice>("Sweep", std::vector<std::string>{"raw", "with correction"},
+                                 [this] { return (int)check_; }, [this](int v) { check_ = v; }))
+        ->showIf([this] { return !busy() && ui_.host().voctLinState(input_) >= 2; });
+    add(std::make_unique<Choice>("Correct when playing", std::vector<std::string>{"No", "Yes"},
+                                 [this] { return ui_.host().voctLinState(input_) == 3 ? 1 : 0; },
+                                 [this](int v) { ui_.host().setVoctLin(input_, v); }))
+        ->showIf([this] { return !busy() && ui_.host().voctLinState(input_) >= 2; });
     add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
                                  [this] { return input_; }, [this](int v) { switchInput(v); }));
-    // The key 0 V should give. Starts as the "0 V note" of the MIDI page: how you play it.
+    // The key 0 V should give: the 0 V note of this oscillator, the one you play with.
     std::vector<std::string> notes;
     for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
-    add(std::make_unique<Choice>("Tune 0 V to", notes, [this] { return ref_ - 24; }, [this](int v) { ref_ = 24 + v; }))
-        ->showIf([this] { return !sweep_.running() && !wanted_; });
+    add(std::make_unique<Choice>("Tune 0 V to", notes, [this] { return ref_ - 24; }, [this](int v) {
+      ref_ = 24 + v;
+      if (ui_.host().bipolar()) ui_.host().setVoctZeroNote(input_, ref_);
+    }))->showIf([this] { return !busy(); });
+    add(std::make_unique<Number>("Leave out at ends", [this] { return ui_.host().voctMargin() * 1000; },
+                                 [this](float v) { ui_.host().setVoctMargin(v / 1000); }, 0, 500, 10,
+                                 Number::Scale::Linear, "mV", 0))
+        ->showIf([this] { return !busy(); });
   }
   bool keepAwake() const override { return sweep_.running(); }
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
     msg_.clear();
-    ref_ = std::min(72, std::max(24, (int)ui.settings().midi.zeroNote));
     open();
     ui.host().calMute(true);  // an LFO on the FM input would spoil every reading
   }
@@ -1462,7 +1493,10 @@ class SweepPage : public MenuPage {
       const int input = input_;
       UiHost &host = ui_.host();
       sweep_.start(voctcode::minVolts(l.bipolar), voctcode::maxVolts(l.bipolar), in.seq,
-                   [&host, input](float v) { return host.voctCode(input, v); });
+                   [&host, input](float v) { return host.voctCode(input, v); }, host.voctMargin(),
+                   check_ && host.voctLinState(input) >= 2
+                       ? VcoSweep::Add([&host, input](float v) { return host.voctLin(input, v); }) : nullptr);
+      used_ = false;
       out_ = NAN;
     }
     if (sweep_.running() && l.bipolar != bipolar_) {
@@ -1473,7 +1507,7 @@ class SweepPage : public MenuPage {
       if (sweep_.feed(in.valid, in.hz, in.seq)) finish(l);
     }
     // At rest 0 V (1 V with SW3 at 0..10): that is where you tune the oscillator
-    const float v = sweep_.running() ? sweep_.volts() : voctcode::tuneVolts(l.bipolar);
+    const float v = sweep_.running() ? sweep_.jackVolts() : voctcode::tuneVolts(l.bipolar);
     if (v != out_) ui_.host().trimVolts(input_, out_ = v);
 
     if (sweep_.state() == S::Idle && !wanted_) tuneView(c, l, y);
@@ -1496,6 +1530,20 @@ class SweepPage : public MenuPage {
     SweepPage &p_;
   };
 
+  bool busy() const { return sweep_.running() || wanted_; }
+  void useTable() {
+    VcoTable t;
+    UiHost &h = ui_.host();
+    msg_ = VcoTable::make(sweep_, h.voctZeroNote(input_), h.bipolar(), h.voctSwapped(), t);
+    if (!msg_.empty()) return;
+    if (!h.saveVoctTable(input_, t)) {
+      msg_ = "could NOT save it";
+      return;
+    }
+    h.voctResetOffset(input_);  // the old recenter offset would come on top of it
+    used_ = check_ = true;
+    msg_ = "in use. Sweep again to check";
+  }
   void startStop() {
     msg_.clear();
     if (sweep_.running() || wanted_) {
@@ -1535,9 +1583,9 @@ class SweepPage : public MenuPage {
     c.hline(x0, mid, VcoSweep::KEYS * step, col::LINE);
     c.text(4, y - 4, fmt("+%.0f", full), col::DIM, Font::Small);
     c.text(4, y + h - 12, fmt("-%.0f", full), col::DIM, Font::Small);
-    for (int m = VcoSweep::LOW; m <= VcoSweep::HIGH; m++) {
+    for (int m = VcoSweep::KEY_LO; m <= VcoSweep::KEY_HI; m++) {
       const auto &r = sweep_.result(m);
-      const int x = x0 + (m - VcoSweep::LOW) * step;
+      const int x = x0 + (m - VcoSweep::KEY_LO) * step;
       if (m % 12 == 0) c.vline(x, mid - 3, 7, col::DIM);  // the C's
       if (r.state == K::Edge || r.state == K::Clipped) {
         c.fillRect(x, mid - 1, 2, 3, col::DIM);  // measured, but not used
@@ -1569,7 +1617,7 @@ class SweepPage : public MenuPage {
       case S::Done: {
         int at = 0;
         const float w = sweep_.worst(&at);
-        c.text(8, y, fmt("%.0f keys, ", sweep_.count(K::Ok)) + fmt("worst %+.1f ct", w) + (at ? " at " + noteName(at) : ""), col::TEXT);
+        c.text(8, y, (sweep_.corrected() ? "corr. " : "") + fmt("%.0f keys, ", sweep_.count(K::Ok)) + fmt("worst %+.1f ct", w) + (at ? " at " + noteName(at) : ""), col::TEXT);
         const int bad = sweep_.count(K::NoSignal) + sweep_.count(K::Unsteady);
         if (std::fabs(sweep_.drift()) > 3)
           c.text(8, y + 17, fmt("drifted %+.1f ct: warm up, sweep again", sweep_.drift()), col::WARN);
@@ -1577,7 +1625,8 @@ class SweepPage : public MenuPage {
         {
           const int edge = sweep_.count(K::Edge) + sweep_.count(K::Clipped);
           const auto o = sweep_.octaves();
-          c.text(8, y + 17, bad ? fmt("%.0f keys failed. ", bad) + msg_
+          if (!sweep_.corrected() && msg_ != "saved") c.text(8, y + 17, msg_, used_ ? col::GOOD : col::WARN);
+          else c.text(8, y + 17, bad ? fmt("%.0f keys failed. ", bad) + msg_
                                 : fmt("octaves %+.1f ct, ", o.mean) + (edge ? fmt("%.0f at limit, ", edge) : "") + msg_,
                  bad ? col::WARN : col::DIM);
         }
@@ -1589,8 +1638,8 @@ class SweepPage : public MenuPage {
           c.text(8, y, "no signal on input " + std::string(input_ ? "R" : "L"), col::WARN);
         } else {
           const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f)) - 12 * (int)voctcode::tuneVolts(l.bipolar);
-          const int lo = std::max<int>(VcoSweep::LOW, z - (l.bipolar ? 60 : 0));
-          const int hi = std::min<int>(VcoSweep::HIGH, z + (l.bipolar ? 60 : 120));
+          const int lo = std::max<int>(VcoSweep::KEY_LO, z - (l.bipolar ? 60 : 0));
+          const int hi = std::min<int>(VcoSweep::KEY_HI, z + (l.bipolar ? 60 : 120));
           c.text(8, y, "0 V = " + noteName(z) + ", sweeps " + noteName(lo) + ".." + noteName(hi), col::TEXT);
           if (msg_.empty() && !l.bipolar) c.text(8, y + 17, "SW3 at 0..10 V: no lower keys", col::DIM);
         }
@@ -1601,7 +1650,7 @@ class SweepPage : public MenuPage {
   void finish(const UiLive &l) {
     if (sweep_.state() != S::Done) return;
     const std::string t = "VCO " + std::to_string(input_ + 1) + ", piano sweep, SW3 " + (l.bipolar ? "-5..+5 V" : "0..10 V");
-    msg_ = ui_.host().saveSweep(input_, sweep_.csv(t)) ? "saved" : "could NOT save the logfile";
+    msg_ = ui_.host().saveSweep(input_, sweep_.csv(t), sweep_.corrected()) ? "saved" : "could NOT save the logfile";
   }
 
   // The sweep needs the V/oct jack of this oscillator: borrowed, as in the calibration
@@ -1613,8 +1662,10 @@ class SweepPage : public MenuPage {
       ui_.changed();
     }
     ui_.host().tunerOpen(input_);
-    sweep_ = VcoSweep{};
+    sweep_.reset();
     out_ = NAN;
+    used_ = check_ = false;
+    ref_ = std::min(72, std::max(24, ui_.host().voctZeroNote(input_)));
   }
   void close() {
     wanted_ = false;
@@ -1640,6 +1691,8 @@ class SweepPage : public MenuPage {
   VoctFunc tookFrom_ = VoctFunc::Drift;
   int input_ = 0, ref_ = 36;
   bool wanted_ = false, bipolar_ = true;
+  bool check_ = false;  // sweep with the table on
+  bool used_ = false;   // the table was made from this sweep
   float out_ = NAN;  // the voltage on the jack now
   std::string msg_;
 };
@@ -2465,6 +2518,16 @@ void Ui::build() {
   main->add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
                                      [this] { return host_.bipolar() ? 1 : 0; },
                                      [this](int v) { host_.setBipolar(v == 1); }));
+  // v3.33: the note at 0 V, per oscillator. Tune the oscillator to it (Piano sweep shows how far off).
+  {
+    std::vector<std::string> notes;
+    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    for (int o = 0; o < 2; o++)
+      main->add(std::make_unique<Choice>(o ? "V/oct B 0 V note" : "V/oct A 0 V note", notes,
+                                         [this, o] { return std::min(72, std::max(24, host_.voctZeroNote(o))) - 24; },
+                                         [this, o](int v) { host_.setVoctZeroNote(o, 24 + v); }))
+          ->showIf([this] { return host_.bipolar(); });
+  }
   // An oscillator that plays too low or too high: whole octaves, for this jack only
   for (int o = 0; o < 2; o++)
     main->add(std::make_unique<Number>(o ? "V/oct B octave" : "V/oct A octave",

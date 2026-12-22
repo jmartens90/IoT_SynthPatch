@@ -25,32 +25,44 @@
 #include <cstdio>
 #include <string>
 #include <functional>
+#include <new>
 
 #include "voctcode.h"
 
 class VcoSweep {
  public:
-  static constexpr int LOW = 21, HIGH = 108, KEYS = HIGH - LOW + 1;  // A0..C8 as MIDI notes
+  static constexpr int KEY_LO = 21, KEY_HI = 108, KEYS = KEY_HI - KEY_LO + 1;  // A0..C8 as MIDI notes
   static constexpr float MAX_SPREAD = 5.0f;  // cents between the readings of one key: more = not steady
   enum class State : uint8_t { Idle, Reference, Keys, Again, Done, Failed };
   enum class Key : uint8_t { Todo, Ok, NoSignal, Unsteady, OutOfRange, Edge, Clipped };
   struct Result {
     Key state = Key::Todo;
     float hz = 0, error = 0, spread = 0;  // Hz, cents, cents
+    float applied = 0;                    // volts on the jack: the voltage of the key + the correction
     voctcode::Code dac;                   // what the DAC was asked for
   };
   using Dac = std::function<voctcode::Code(float)>;  // volts -> DAC code of this jack
+  using Add = std::function<float(float)>;  // volts of a key -> correction to add (vcotable.h)
   struct Octaves {   // how wide the octaves are, over every pair of good keys 12 semitones apart
     int pairs = 0;
     float mean = 0, lowest = 0, highest = 0;  // cents, 0 = exactly an octave, + = too wide
   };
 
+  // Back to the beginning. Built again in its own place ("placement new"): `*this = VcoSweep{}` would
+  // first make a 2 KB copy on the stack, and the screen task has only 8 KB.
+  void reset() {
+    this->~VcoSweep();
+    new (this) VcoSweep();
+  }
   // minV..maxV = what the jack can do (SW3). seq = the number of the newest reading.
-  void start(float minV, float maxV, uint32_t seq, Dac dac = nullptr) {
-    *this = VcoSweep{};
+  void start(float minV, float maxV, uint32_t seq, Dac dac = nullptr,
+             float margin = voctcode::MARGIN, Add add = nullptr) {
+    reset();
     minV_ = minV;
     maxV_ = maxV;
     dac_ = dac;
+    margin_ = margin;
+    add_ = add;  // none = a raw sweep: nothing is corrected
     refV_ = voctcode::tuneVolts(minV < 0);
     state_ = State::Reference;
     go(refV_, seq, 6, 8);
@@ -59,17 +71,19 @@ class VcoSweep {
 
   State state() const { return state_; }
   bool running() const { return state_ == State::Reference || state_ == State::Keys || state_ == State::Again; }
-  float volts() const { return volts_; }       // put this on the jack
+  float volts() const { return volts_; }       // the voltage that belongs to the key
+  float jackVolts() const { return add_ ? volts_ + add_(volts_) : volts_; }  // put this on the jack
+  bool corrected() const { return (bool)add_; }
   int key() const { return key_; }             // being measured now (MIDI note)
   int zeroKey() const { return zero_; }        // the key that sounds at 0 V
   float zeroHz() const { return zeroHz_; }
   float drift() const { return drift_; }       // cents, end against start
   int low() const { return lo_; }              // the keys the jack can reach
   int high() const { return hi_; }
-  const Result &result(int midi) const { return keys_[midi - LOW]; }
+  const Result &result(int midi) const { return keys_[midi - KEY_LO]; }
   float voltsOf(int midi) const { return (midi - zero_) / 12.0f; }
   float refVolts() const { return refV_; }     // where the reference is measured
-  bool usable(int midi) const { return midi >= LOW && midi <= HIGH && result(midi).state == Key::Ok; }
+  bool usable(int midi) const { return midi >= KEY_LO && midi <= KEY_HI && result(midi).state == Key::Ok; }
   // What to add to the voltage of a key. false = this key must not be used for a correction.
   bool correction(int midi, float &volts) const {
     if (!usable(midi)) return false;
@@ -82,7 +96,7 @@ class VcoSweep {
     ct = result(midi + 12).error - result(midi).error;
     return true;
   }
-  Octaves octaves(int from = LOW, int to = HIGH) const {  // from..to = the lower key of the pairs
+  Octaves octaves(int from = KEY_LO, int to = KEY_HI) const {  // from..to = the lower key of the pairs
     Octaves o;
     for (int m = from; m <= to; m++) {
       float e;
@@ -102,7 +116,7 @@ class VcoSweep {
   }
   float worst(int *midi = nullptr) const {  // the largest error, with its sign
     float w = 0;
-    for (int m = LOW; m <= HIGH; m++)
+    for (int m = KEY_LO; m <= KEY_HI; m++)
       if (result(m).state == Key::Ok && std::fabs(result(m).error) > std::fabs(w)) {
         w = result(m).error;
         if (midi) *midi = m;
@@ -124,11 +138,11 @@ class VcoSweep {
         zeroHz_ = m.hz / std::pow(2.0f, refV_);
         zero_ = (int)std::lround(69 + 12 * std::log2(zeroHz_ / 440.0f));
         // (a hair of room: 5.0 V must count as reachable)
-        lo_ = std::max(LOW, zero_ + (int)std::ceil(minV_ * 12 - 0.01f));
-        hi_ = std::min(HIGH, zero_ + (int)std::floor(maxV_ * 12 + 0.01f));
+        lo_ = std::max(KEY_LO, zero_ + (int)std::ceil(minV_ * 12 - 0.01f));
+        hi_ = std::min(KEY_HI, zero_ + (int)std::floor(maxV_ * 12 + 0.01f));
         if (lo_ > hi_) return fail();
-        for (int k = LOW; k <= HIGH; k++)
-          if (k < lo_ || k > hi_) keys_[k - LOW].state = Key::OutOfRange;
+        for (int k = KEY_LO; k <= KEY_HI; k++)
+          if (k < lo_ || k > hi_) keys_[k - KEY_LO].state = Key::OutOfRange;
         state_ = State::Keys;
         toKey(lo_, seq, 6);
         return false;
@@ -139,13 +153,14 @@ class VcoSweep {
           return false;
         }
         if (m.hz > 0) m.error = cents(m.hz, zeroHz_) - 100.0f * (key_ - zero_);
-        m.dac = dac_ ? dac_(volts_) : voctcode::toCode(6553.6f, 0, minV_ < 0, volts_);
+        m.applied = jackVolts();
+        m.dac = dac_ ? dac_(m.applied) : voctcode::toCode(6553.6f, 0, minV_ < 0, m.applied);
         // Steady, but at the end of what the DAC can do: keep the reading, never use it
         if (m.state == Key::Ok) {
           if (m.dac.clip()) m.state = Key::Clipped;
-          else if (voctcode::nearLimit(volts_, minV_, maxV_)) m.state = Key::Edge;
+          else if (voctcode::nearLimit(m.applied, minV_, maxV_, margin_)) m.state = Key::Edge;
         }
-        keys_[key_ - LOW] = m;
+        keys_[key_ - KEY_LO] = m;
         if (key_ < hi_) {
           toKey(key_ + 1, seq, 2);
         } else {
@@ -170,17 +185,18 @@ class VcoSweep {
     s += b;
     s += "# error: + = too high. correction_v = what to add to the V/oct voltage\n";
     snprintf(b, sizeof(b), "# reference measured at %.2f V. Keys within %.0f mV of %.0f or %.0f V are marked and not used\n",
-             refV_, voctcode::MARGIN * 1000, minV_, maxV_);
+             refV_, margin_ * 1000, minV_, maxV_);
     s += b;
+    s += corrected() ? "# correction table: ON (a check, not used to make a table)\n" : "# correction table: off (raw)\n";
     const Octaves all = octaves();
     snprintf(b, sizeof(b), "# octaves: %+.2f cents on average over %d pairs (%+.2f .. %+.2f)\n", all.mean, all.pairs,
              all.lowest, all.highest);
     s += b;
     s += "# octave_cents: how much too wide the octave from this key up is. dac_wanted: the code before limiting to 0..65535\n";
-    s += "midi,note,volts,target_hz,measured_hz,error_cents,spread_cents,correction_v,state,octave_cents,dac_code,dac_wanted,clip\n";
+    s += "midi,note,volts,target_hz,measured_hz,error_cents,spread_cents,correction_v,state,octave_cents,dac_code,dac_wanted,clip,applied_v\n";
     static const char *N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     static const char *ST[] = {"not measured", "ok", "no signal", "not steady", "out of range", "excluded: voltage limit", "excluded: DAC clipped"};
-    for (int m = LOW; m <= HIGH; m++) {
+    for (int m = KEY_LO; m <= KEY_HI; m++) {
       const Result &r = result(m);
       int n = snprintf(b, sizeof(b), "%d,%s%d,%.4f,%.3f,", m, N[m % 12], m / 12 - 1, voltsOf(m),
                        zeroHz_ * std::pow(2.0, (m - zero_) / 12.0));
@@ -192,10 +208,10 @@ class VcoSweep {
       n += snprintf(b + n, sizeof(b) - n, ",%s,", ST[(int)r.state]);
       if (octaveError(m, x)) n += snprintf(b + n, sizeof(b) - n, "%.2f", x);
       if (r.state == Key::Todo || r.state == Key::OutOfRange)
-        snprintf(b + n, sizeof(b) - n, ",,,\n");
+        snprintf(b + n, sizeof(b) - n, ",,,,\n");
       else
-        snprintf(b + n, sizeof(b) - n, ",%u,%ld,%s\n", (unsigned)r.dac.code(), (long)r.dac.wanted,
-                 r.dac.clip() > 0 ? "high" : r.dac.clip() < 0 ? "low" : "no");
+        snprintf(b + n, sizeof(b) - n, ",%u,%ld,%s,%.5f\n", (unsigned)r.dac.code(), (long)r.dac.wanted,
+                 r.dac.clip() > 0 ? "high" : r.dac.clip() < 0 ? "low" : "no", r.applied);
       s += b;
     }
     return s;
@@ -234,8 +250,10 @@ class VcoSweep {
   State state_ = State::Idle;
   Result keys_[KEYS];
   Dac dac_;
+  Add add_;
+  float margin_ = voctcode::MARGIN;
   float refV_ = 0, minV_ = 0, maxV_ = 0, volts_ = 0, zeroHz_ = 0, drift_ = 0;
-  int key_ = LOW, zero_ = 60, lo_ = LOW, hi_ = HIGH;
+  int key_ = KEY_LO, zero_ = 60, lo_ = KEY_LO, hi_ = KEY_HI;
   bool retried_ = false;
   uint32_t lastSeq_ = 0, from_ = 0;
   int want_ = 0, read_ = 0, good_ = 0;

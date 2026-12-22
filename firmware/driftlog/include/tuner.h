@@ -30,6 +30,7 @@
 #include <Arduino.h>
 
 #include "freq.h"
+#include "vcotable.h"
 
 namespace tuner {
 
@@ -93,6 +94,18 @@ class Tuner {
   // to the oscillator that is plugged in, not to the patch, so it stays when another patch is loaded.
   int octave() const { return octave_; }
   void setOctave(int o);
+  // v3.33: the MIDI note that is 0 V on this jack. At -5..+5 V each oscillator has its own (saved, C4
+  // from the factory). At 0..10 V it is the "0 V note" of the patch, as it always was.
+  int zeroNote() const;
+  void setZeroNote(int n);
+  static void setPatchZero(int n);  // the engine tells which note the patch has
+  // The correction table (vcotable.h). linVolts() = what to add at this pitch voltage: 0 if there is no
+  // table, if it is switched off, or if it was measured with another 0 V note, SW3 setting or jack.
+  enum class Lin : uint8_t { None, NoFit, Off, On };
+  Lin linState();
+  float linVolts(float pitchV, bool evenIfOff = false);
+  void setLin(bool on);
+  bool saveTable(const VcoTable &t);  // and switches it on
   void reapply();            // after SW3 changed: clamp base and rewrite the DAC
   bool consumeChanged();     // true once after any setting changed (for the log flags)
 
@@ -112,6 +125,11 @@ class Tuner {
   void save();
   void apply();
   void settingChanged();
+  float lin(float pitchV, bool evenIfOff) const;  // needs the Guard
+  bool tableFits() const;
+  volatile uint8_t zero_ = voctcode::ZERO_NOTE;
+  VcoTable table_;
+  bool linOn_ = false;
   int ch_;
   State s_{};
   bool changed_ = false;

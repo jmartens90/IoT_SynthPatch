@@ -1,6 +1,7 @@
 // PC test for vcosweep.h:
 //   g++ -std=c++17 -Iinclude tools/test_vcosweep.cpp -o test_vcosweep && ./test_vcosweep
 #include "vcosweep.h"
+#include "vcotable.h"
 
 // An oscillator: pitch at 0 V, scale error (cents per octave), flat at the top (cents at 4 kHz)
 struct Vco {
@@ -75,8 +76,8 @@ int main() {
   std::string f = s.csv("test");
   int lines = 0;
   for (char ch : f) lines += ch == '\n';
-  check(lines == 7 + 88, "the file has a line for each of the 88 keys");
-  check(f.find("60,C4,1.0000,261.6") != std::string::npos && f.size() < 10000, "C4 is in it at 1 V");
+  check(lines == 8 + 88, "the file has a line for each of the 88 keys");
+  check(f.find("60,C4,1.0000,261.6") != std::string::npos && f.size() < 11000, "C4 is in it at 1 V");
   // v3.32 Jokke's measurement: the jack stops at 4.9895 V, so the top key is 12.6 cents flat
   {
     const float a = 65535 / 9.9895f;  // a calibration line that is a little too steep for +5 V
@@ -96,10 +97,37 @@ int main() {
     auto o = s.octaves();
     check(o.pairs == 63 && std::fabs(o.mean) < 0.05f && o.lowest > -0.1f, "octaves: 63 pairs, all right");
     std::string c = s.csv("clip");
-    check(c.find(",,excluded: DAC clipped,,65535,") != std::string::npos && c.find(",high\n") != std::string::npos, "the file says clipped, with the codes");
+    check(c.find(",,excluded: DAC clipped,,65535,") != std::string::npos && c.find(",high,5.00000\n") != std::string::npos, "the file says clipped, with the codes");
   }
   run(s, Vco{65.6f, 6, 0}, -5, 5, clean);
   check(std::fabs(s.octaves().mean - 6) < 0.05f && s.octaves(36, 47).pairs == 12, "6 cents too wide: every pair says so");
+  // v3.33: 0 V = C4, a table from a raw sweep, and a sweep with it
+  {
+    Vco c4{261.6256f, 4, 12};
+    run(s, c4, -5, 5, clean);
+    check(s.count(VcoSweep::Key::Ok) == 88 && s.low() == 21 && s.high() == 108, "0 V = C4: all 88 keys, none left out");
+    check(s.voltsOf(21) == -3.25f && s.voltsOf(108) == 4.0f, "A0 = -3.25 V, C8 = +4 V");
+    VcoTable t;
+    check(VcoTable::make(s, 60, true, true, t).empty() && t.fits(60, true, true), "the table is made");
+    check(!t.fits(36, true, true) && !t.fits(60, false, true) && !t.fits(60, true, false), "another 0 V note, SW3 or jack: it does not fit");
+    check(std::fabs(t.volts(4) * 1200 + s.result(108).error) < 0.02f, "C8 gets back what it was off");
+    check(std::fabs(t.volts(1.5f / 12) - (t.volts(1 / 12.0f) + t.volts(2 / 12.0f)) / 2) < 1e-6f, "a bend: in between two keys");
+    const float rawWorst = std::fabs(s.worst());
+    uint32_t seq = 0;
+    s.start(-5, 5, seq, nullptr, 0.05f, [&t](float v) { return t.volts(v); });
+    for (int i = 0; i < 5000; i++) if (s.feed(true, c4.at(s.jackVolts()), ++seq)) break;
+    check(rawWorst > 10 && std::fabs(s.worst()) < 0.2f, "sweep with the table: more than 10 cents became less than 0.2");
+    check(!VcoTable::make(s, 60, true, true, t).empty(), "a corrected sweep can't become a table (it would count twice)");
+    run(s, c4, -5, 5, clean);
+    check(!VcoTable::make(s, 48, true, true, t).empty(), "tuned to another note than the 0 V note: refused");
+    run(s, c4, -5, 5, [](VcoSweep &x, bool &valid, float &) { if (x.state() == VcoSweep::State::Keys && (x.key() == 50 || x.key() < 23)) valid = false; });
+    VcoTable g;
+    check(VcoTable::make(s, 60, true, true, g).empty() && std::abs(g.add100[29] - (g.add100[28] + g.add100[30]) / 2) <= 1, "a bad key is filled in from its neighbours");
+    check(g.add100[0] == g.add100[2], "below the first good key: the same as that one");
+    s.start(-5, 5, seq, nullptr, 1.5f);
+    for (int i = 0; i < 5000; i++) if (s.feed(true, c4.at(s.volts()), ++seq)) break;
+    check(s.result(108).state == VcoSweep::Key::Edge && s.usable(102) && !s.usable(103), "a wider margin leaves out more keys");
+  }
   printf(fails ? "%d FAILED\n" : "all vcosweep tests passed\n", fails);
   return fails;
 }
