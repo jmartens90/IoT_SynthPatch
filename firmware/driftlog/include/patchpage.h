@@ -62,6 +62,7 @@ button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .chip:hover{color:var(--txt)}.chip.on{background:var(--panel2);color:var(--c,var(--hi));box-shadow:inset 0 0 0 1px var(--c,var(--hi));font-weight:700}
 .scope{width:100%;height:58px;background:var(--panel2);display:block;border-radius:3px}
 .knobs{display:flex;flex-direction:column;gap:9px;margin-top:10px}
+.steps{display:flex;gap:2px;margin-top:8px}.steps i{flex:1;height:10px;border:1px solid var(--line);border-radius:2px}.steps i.on{background:var(--c)}
 /* LED-segment slider: unlit segments, lit ones in the module colour, a thin bar as the handle */
 .sld{display:grid;grid-template-columns:54px 1fr 64px;align-items:center;gap:8px;cursor:ew-resize;touch-action:none}
 .sld .l{font-size:11px;color:var(--dim)}.sld .v{font:11px ui-monospace,Consolas,monospace;text-align:right}
@@ -198,16 +199,16 @@ function head(){$('pname').innerHTML=(P.name?`<span>patch <b>${P.name}</b></span
  ` <button onclick="saveAs()">Save as&hellip;</button>`;}
 function saveAs(){location.hash='#patches';setTimeout(()=>{$('newName').value=P.name||'';$('newName').focus();},50);}
 // ---------------------------------------------------------------- modules: colours, ranges
-const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9,SH:10};
-const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)','var(--lfo)'];
+const M={OFF:0,LFO:1,LFOG:2,ENV:3,GATE:4,VEL:5,MW:6,FIX:7,CLK:8,SEQP:9,SH:10,EUC:11,DRUM:12,LOGIC:13};
+const MCOL=['var(--off)','var(--lfo)','var(--lfo)','var(--env)','var(--gate)','var(--gate)','var(--gate)','var(--fix)','var(--clk)','var(--clk)','var(--lfo)','var(--clk)','var(--clk)','var(--gate)'];
 // Canvas and SVG need real colours: read them from the theme's CSS variables (again after a theme switch)
 const cssv=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 let MHEX=[],CT,CP,CM;  // cable colours: trigger, pitch, modulation
-function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk','--lfo'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
+function themeCols(){MHEX=['--off','--lfo','--lfo','--env','--gate','--gate','--gate','--fix','--clk','--clk','--lfo','--clk','--clk','--gate'].map(cssv);CT=cssv('--clk');CP=cssv('--pitch');CM=cssv('--mod');}
 function setTheme(t){document.documentElement.dataset.theme=t;localStorage.theme=t;themeCols();const b=$('themeBtn');if(b)b.textContent=t=='light'?'\u263E dark':'\u2600 light';if(C['out.mode'])render();}
 document.documentElement.dataset.theme=localStorage.theme||'light';  // paper first; dark is one click awaythemeCols();
 const BIP=[0,0,1,1,0,0,1,1],lo=i=>BIP[i]?-5:0,hi=i=>BIP[i]?5:10,mid=i=>BIP[i]?0:5;
-const usesTrig=m=>(m>=2&&m<=5)||m==10;
+const usesTrig=m=>(m>=2&&m<=5)||m==10||m==13;  // Logic: the trigger is input A
 const K=(i,f)=>`out${i+1}.${f}`,val=(i,f)=>+V[K(i,f)];
 // ---------------------------------------------------------------- slider widget
 // spec: {k: setting, min, max, log (true = log scale), step, f (number -> text), label, col, mul, on}
@@ -263,15 +264,30 @@ function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
  if(m==M.SH){h+=knob({k:K(i,'depth'),min:0,max:5,step:0.01,f:v=>'±'+v.toFixed(2)+' V',label:'range',unit:'V',col:c,on:()=>drawScope(i)});
   h+=knob({k:K(i,'offset'),min:-5,max:5,step:0.01,f:fV,label:'offset',unit:'V',col:c,on:()=>drawScope(i)});}
  if(m==M.FIX)h+=knob({k:K(i,'fixed'),min:lo(i),max:hi(i),step:0.01,f:fV,label:'voltage',unit:'V',col:c,on:()=>drawScope(i)});
- if(m==M.CLK)h+=`<div class="trig" style="margin:0">every <select onchange="setv('${K(i,'div')}',this.value)">${opts(C['out.div'],0,val(i,'div'))}</select></div>`;
+ if(m==M.CLK||m==M.EUC||m==M.DRUM)h+=`<div class="trig" style="margin:0">${m==M.CLK?'every':'step ='} <select onchange="setv('${K(i,'div')}',this.value)">${opts(C['out.div'],0,val(i,'div'))}</select></div>`;
+ const rs=(f,min,max,label,fmt,mul)=>knob({k:K(i,f),min,max,step:1,mul:mul||1,f:fmt||(v=>String(Math.round(v))),label,unit:'',col:c,on:()=>drawSteps(i)});
+ if(m==M.EUC){h+=rs('steps',1,32,'steps');h+=rs('hits',0,32,'hits');h+=rs('rotate',0,31,'rotate');}
+ if(m==M.DRUM){h+=`<div class="trig" style="margin:0">drum <select onchange="setv('${K(i,'voice')}',this.value).then(render)">${opts(C['out.voice'],0,val(i,'voice'))}</select></div>`;
+  h+=rs('map',0,100,'map',fPc,100);h+=rs('fill',0,100,'fill',fPc,100);}
+ if(m==M.EUC||m==M.DRUM){h+=rs('ratchet',1,4,'ratchet',v=>'x'+Math.round(v));h+=rs('chance',0,100,'chance',fPc,100);}
+ if(m==M.LOGIC){const op=val(i,'op');h+=`<div class="trig" style="margin:0">logic <select onchange="setv('${K(i,'op')}',this.value).then(render)">${opts(C['out.op'],0,op)}</select></div>`;
+  if(op<=4)h+=`<div class="trig" style="margin:0">input B <select onchange="setv('${K(i,'inb')}',this.value)">${opts(C['out.gate'],0,val(i,'inb'))}</select></div>`;
+  if(op==7||op==8)h+=rs('chance',0,100,'chance',fPc,100);
+  if(op==9){h+=`<div class="trig" style="margin:0">compare CV <select onchange="setv('${K(i,'inb')}',this.value)">${opts([1,2,3,4,5,6,7,8].map(n=>'CV '+n),0,val(i,'inb')%8)}</select></div>`;
+   h+=knob({k:K(i,'cmp_level'),min:-5,max:10,step:0.05,f:fV,label:'above',unit:'V',col:c});}}
  return h;}
-const MODE_HELP={10:'a new random voltage (offset ± range) on every trigger, held until the next',4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
+// the step row of a Euclid / Drums module (lit = hit, bright = accent), same rule as rhythm.h
+function euclid(n,k,r,i){if(n<1||k<=0)return false;if(k>=n)return true;const j=(i+n-(r%n))%n;return (j*k)%n<k;}  // same as rhythm::euclid
+function drawSteps(i){const el=$('st'+i);if(!el)return;const m=val(i,'mode');if(m!=M.EUC){el.innerHTML='';return;}
+ const n=val(i,'steps')||1,k=val(i,'hits'),r=val(i,'rotate');let h='';for(let s=0;s<n;s++)h+=`<i class="${euclid(n,k,r,s)?'on':''}"></i>`;el.innerHTML=h;}
+const MODE_HELP={11:'spreads HITS as evenly as possible over STEPS; ROTATE shifts the pattern',12:'one drum of a drum map: MAP moves between styles, FILL adds hits (EOR = accent)',13:'combines trigger A with input B, or a CV against a level',10:'a new random voltage (offset ± range) on every trigger, held until the next',4:'high while its trigger is high',5:'trigger velocity as a voltage',6:'the MIDI mod wheel',9:'the sequencer note, 1 V/oct',0:'jack at 0 V'};
 function modPanel(i){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod" style="--c:${c}"><div class="bar"></div>
  <div class="mh"><b>CV ${i+1}</b><i class="led" id="led${i}"></i><span class="rng">${BIP[i]?'−5..+5 V':'0..10 V'}</span></div>
  <div class="modes">${C['out.mode'].map((n,k)=>`<span class="chip${k==m?' on':''}" style="--c:${MCOL[k]}" onclick="setMode(${i},${k})">${n}</span>`).join('')}</div>
  <canvas class="scope" id="sc${i}"></canvas>`;
  if(m==M.LFO||m==M.LFOG)h+=`<div class="row" style="margin:6px 0 0"><div class="shapes">${[0,1,2,3].map(s=>`<svg viewBox="0 0 30 20" class="${s==val(i,'shape')?'on':''}" onclick="setv('${K(i,'shape')}',${s}).then(render)"><path d="${shapePath(s,30,20,4)}" stroke="${MHEX[m]}" stroke-width="2" fill="none"/></svg>`).join('')}</div>
   <span class="chip tog${+V[K(i,'sync')]?' on':''}" onclick="setv('${K(i,'sync')}',${+V[K(i,'sync')]?0:1}).then(render)">sync</span></div>`;
+ if(m==M.EUC)h+=`<div class="steps" id="st${i}"></div>`;
  h+=`<div class="knobs">${modKnobs(i)}</div>`;
  if(MODE_HELP[m]!==undefined)h+=`<p class="hint small">${MODE_HELP[m]}</p>`;
  if(usesTrig(m))h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(C['out.gate'],0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
@@ -331,7 +347,7 @@ function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class
  <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). It is also a source: "Audio in ${ch?'R':'L'}" triggers a module while the input is louder than the gate level, and "Audio ${ch?'R':'L'} level" follows its loudness on a patch cable. AC-coupled: audio only, no slow CV.</p></div>`;}
 // The 8 modules are the workspace; the module's own hardware (MIDI, clock, jacks, buttons) sits in a narrow sidebar
 function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('');
- $('side').innerHTML=clockPanel()+midiPanel()+voctPanel(0)+voctPanel(1)+gatePanel()+mutePanel()+adcPanel(0)+adcPanel(1);initKnobs($('mods'));initKnobs($('side'));for(let i=0;i<8;i++)drawScope(i);}
+ $('side').innerHTML=clockPanel()+midiPanel()+voctPanel(0)+voctPanel(1)+gatePanel()+mutePanel()+adcPanel(0)+adcPanel(1);initKnobs($('mods'));initKnobs($('side'));for(let i=0;i<8;i++){drawScope(i);drawSteps(i);}}
 // ---------------------------------------------------------------- cables (internal modulation)
 function mods(){const l=[];for(let n=1;n<=8;n++){const s=+V[`mod${n}.src`];if(s)l.push({n,src:s,cc:+V[`mod${n}.cc`],to:+V[`mod${n}.to`],param:+V[`mod${n}.param`],amount:+V[`mod${n}.amount`]});}return l;}
 const srcName=x=>x.src==1?'CC '+x.cc:C['mod.src'][x.src];
@@ -388,7 +404,10 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
 function modSummary(i){const m=val(i,'mode');
  if(m==M.LFO||m==M.LFOG)return (+V[K(i,'sync')]?C['out.div'][val(i,'div')]:fHz(val(i,'rate')))+'  ±'+val(i,'depth').toFixed(1)+' V';
  if(m==M.ENV)return `A ${fMs(val(i,'attack_ms'))}  D ${fMs(val(i,'decay_ms'))}  S ${Math.round(val(i,'sustain')*100)}%  R ${fMs(val(i,'release_ms'))}`;
- if(m==M.FIX)return fV(val(i,'fixed'));if(m==M.CLK)return 'every '+C['out.div'][val(i,'div')];return MODE_HELP[m]||'';}
+ if(m==M.FIX)return fV(val(i,'fixed'));if(m==M.CLK)return 'every '+C['out.div'][val(i,'div')];
+ if(m==M.EUC)return `${val(i,'hits')} in ${val(i,'steps')}`+(val(i,'rotate')?` rot ${val(i,'rotate')}`:'');
+ if(m==M.DRUM)return `${C['out.voice'][val(i,'voice')]}  fill ${Math.round(val(i,'fill')*100)}%`;
+ if(m==M.LOGIC)return C['out.op'][val(i,'op')];return MODE_HELP[m]||'';}
 function modIcon(i,x,y,w,h){const m=val(i,'mode');let d='';if(m==M.LFO||m==M.LFOG)d=shapePath(val(i,'shape'),w,h,3);else if(m==M.ENV)d=envPath(i,w,h).d;else return '';
  return `<path transform="translate(${x-40},${y})" d="${d}" stroke="${MHEX[m]}" stroke-width="2" fill="none" opacity=".8"/>`;}
 function cable(a,b,col,cls,tag){const p=PORTS[a],q=PORTS[b];if(!p||!q)return '';const dx=Math.max(60,Math.abs(q.x-p.x)*.45),sag=30+Math.abs(q.y-p.y)*.08;
@@ -429,7 +448,7 @@ async function connect(s,t,ev){
 function pop(ev,html){const p=$('pop');p.innerHTML='<span class="x" onclick="closePop()">&times;</span>'+html;p.style.display='block';
  const r=p.getBoundingClientRect();p.style.left=Math.min(innerWidth-r.width-10,Math.max(10,ev.clientX+12))+'px';p.style.top=Math.min(innerHeight-r.height-10,Math.max(60,ev.clientY-20))+'px';initKnobs(p);}
 function closePop(){$('pop').style.display='none';SEL=null;render();}
-let dragEnd=0;function modPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,modPanel(i).replace('class="mod"','class="mod" style="border:none;box-shadow:none;background:none"'));setTimeout(()=>drawScope(i),0);}
+let dragEnd=0;function modPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,modPanel(i).replace('class="mod"','class="mod" style="border:none;box-shadow:none;background:none"'));setTimeout(()=>{drawScope(i);drawSteps(i);},0);}
 function cablePop(ev,n){ev.stopPropagation&&ev.stopPropagation();const x=mods().find(m=>m.n==n);if(!x)return;
  const sp={k:`mod${n}.amount`,min:-PMAX[x.param],max:PMAX[x.param],step:PMAX[x.param]>=100?1:0.01,f:v=>(v>0?'+':'')+(Math.abs(v)>=100?Math.round(v):v.toFixed(2))+' '+PUNIT[x.param],label:'amount',col:'var(--mod)'};
  pop(ev,`<div style="min-width:250px"><b>CABLE ${n}</b>

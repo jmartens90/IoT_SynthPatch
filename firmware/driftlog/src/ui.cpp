@@ -1,5 +1,7 @@
 #include "ui.h"
 
+#include "rhythm.h"
+
 #include "scale.h"
 
 #include "vcocal.h"
@@ -50,7 +52,10 @@ static uint16_t modeColour(OutMode m) {
     case OutMode::ModWheel: return col::MIDI;
     case OutMode::Fixed: return col::TEXT;
     case OutMode::Clock:
-    case OutMode::SeqPitch: return col::ACCENT;
+    case OutMode::SeqPitch:
+    case OutMode::Euclid:
+    case OutMode::Drums:
+    case OutMode::Logic: return col::ACCENT;
     default: return col::DIM;
   }
 }
@@ -254,7 +259,7 @@ class HomePage : public Page {
     for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
     if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
-    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_]);
+    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_], ui.settings().rhythm[sel_]);
     else {
       int o = sel_ - NUM_OUT;
       drawVoct(c, l, ui.settings(), o);
@@ -316,7 +321,7 @@ class HomePage : public Page {
   }
   // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape)
   // and the one number you want to see.
-  void drawCv(Canvas &c, const UiLive &l, const OutCfg &o) {
+  void drawCv(Canvas &c, const UiLive &l, const OutCfg &o, const RhythmCfg &r) {
     const int i = sel_;
     bool muted = l.mutes & (1 << i);
     c.text(10, 22, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
@@ -410,6 +415,39 @@ class HomePage : public Page {
              "A " + fmt("%.0f", o.attack * 1000) + "  D " + fmt("%.0f", o.decay * 1000) + "  S " +
                  fmt("%.0f%%", o.sustain * 100) + "  R " + fmt("%.0f ms", o.release * 1000),
              col::DIM);
+    } else if (o.mode == OutMode::Euclid || o.mode == OutMode::Drums) {
+      // v3.19: the pattern as a row of steps (filled = a hit, bright = an accent)
+      int n = o.mode == OutMode::Euclid ? std::max(1, (int)r.steps) : rhythm::STEPS;
+      int cw = std::max(4, w / n);
+      for (int k = 0; k < n && k * cw < w; k++) {
+        bool hit = o.mode == OutMode::Euclid ? rhythm::euclid(r.steps, r.hits, r.rotate, k)
+                                             : rhythm::drumHit(r.voice, r.map, r.fill, k);
+        bool acc = o.mode == OutMode::Drums && hit && rhythm::drumAccent(r.voice, r.map, k);
+        int x = x0 + k * cw;
+        if (hit) c.fillRect(x + 1, y0 + 20, cw - 2, h - 40, acc ? col::ACCENT : mc);
+        else c.rect(x + 1, y0 + 20, cw - 2, h - 40, col::LINE);
+      }
+      dot(c, x0 + 8, 184, trig || (l.cv[i] > 0.5f) ? 1 : 0);
+      std::string big = o.mode == OutMode::Euclid ? std::to_string(r.hits) + " in " + std::to_string(r.steps)
+                                                  : std::string(rhythm::VOICE_NAMES[r.voice % rhythm::VOICES]);
+      c.text(x0 + 24, 166, big, l.cv[i] > 0.5f ? col::ACCENT : col::TEXT, Font::Big);
+      std::string sub = std::string(DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT]);
+      if (o.mode == OutMode::Euclid && r.rotate) sub += "  rot " + std::to_string(r.rotate);
+      if (o.mode == OutMode::Drums) sub += fmt("  map %.0f%%", r.map * 100) + fmt("  fill %.0f%%", r.fill * 100);
+      if (r.chance < 1) sub += fmt("  %.0f%%", r.chance * 100);
+      if (r.ratchet > 1) sub += "  x" + std::to_string(r.ratchet);
+      c.text(x0, 210, sub, col::DIM);
+    } else if (o.mode == OutMode::Logic) {
+      rhythm::Op op = (rhythm::Op)(r.op % (int)rhythm::Op::COUNT);
+      bool on = l.cv[i] > 0.5f;
+      c.text(x0 + 4, y0 + 30, rhythm::OP_NAMES[(int)op], on ? col::ACCENT : mc, Font::Big);
+      dot(c, x0 + 8, 184, on ? 1 : 0);
+      std::string ins = std::string("A: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      if (op <= rhythm::Op::Nor) ins += std::string("  B: ") + TRIG_NAMES[r.inB % TRIG_COUNT];
+      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_OUT + 1) + fmt(" > %.1f V", r.level);
+      if (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv) ins += fmt("  %.0f%%", r.chance * 100);
+      c.text(x0 + 24, 166, on ? "high" : "low", on ? col::ACCENT : col::TEXT, Font::Big);
+      c.text(x0, 210, ins, col::DIM);
     } else {
       // Gate, clock, velocity, mod wheel, fixed, seq pitch, off: a bar of the voltage now
       float lo = outMin(i), hi = outMax(i);
@@ -535,13 +573,53 @@ class OutputPage : public MenuPage {
                                  S::Linear, "V", 1))->showIf(env);
     add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),
                                  outMax(i), 0.05f, S::Linear, "V", 2))->showIf(is({OutMode::Fixed}));
+    // v3.19 rhythm and logic (rhythm.h)
+    RhythmCfg *r = &s.rhythm[i];
+    auto euc = is({OutMode::Euclid});
+    auto drm = is({OutMode::Drums});
+    auto lg = is({OutMode::Logic});
+    auto rh = is({OutMode::Euclid, OutMode::Drums});
+    add(std::make_unique<Number>("Steps", [r] { return (float)r->steps; }, [r](float v) { r->steps = (uint8_t)v; }, 1,
+                                 32, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Number>("Hits", [r] { return (float)r->hits; }, [r](float v) { r->hits = (uint8_t)v; }, 0,
+                                 32, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Number>("Rotate", [r] { return (float)r->rotate; }, [r](float v) { r->rotate = (uint8_t)v; },
+                                 0, 31, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Choice>("Drum", names(rhythm::VOICE_NAMES), [r] { return (int)r->voice; },
+                                 [r](int v) { r->voice = (uint8_t)v; }))->showIf(drm);
+    add(std::make_unique<Number>("Map (style)", [r] { return r->map * 100; }, [r](float v) { r->map = v / 100; }, 0,
+                                 100, 1, S::Linear, "%", 0))->showIf(drm);
+    add(std::make_unique<Number>("Fill", [r] { return r->fill * 100; }, [r](float v) { r->fill = v / 100; }, 0, 100,
+                                 1, S::Linear, "%", 0))->showIf(drm);
+    add(std::make_unique<Number>("Ratchet", [r] { return (float)r->ratchet; },
+                                 [r](float v) { r->ratchet = (uint8_t)v; }, 1, 4, 1, S::Linear, "x", 0))->showIf(rh);
+    add(std::make_unique<Choice>("Logic", names(rhythm::OP_NAMES), [r] { return (int)r->op; },
+                                 [r](int v) { r->op = (uint8_t)v; }))->showIf(lg);
+    auto cmp = [o, r] { return o->mode == OutMode::Logic && r->op == (uint8_t)rhythm::Op::Compare; };
+    add(std::make_unique<Choice>("Input B", names(TRIG_NAMES), [r] { return (int)r->inB; },
+                                 [r](int v) { r->inB = (uint8_t)v; }))
+        ->showIf([o, r] {
+          rhythm::Op op = (rhythm::Op)r->op;
+          return o->mode == OutMode::Logic && op <= rhythm::Op::Nor;
+        });
+    add(std::make_unique<Choice>("Compare module", names(MODULE_NAMES), [r] { return (int)(r->inB % NUM_OUT); },
+                                 [r](int v) { r->inB = (uint8_t)v; }))->showIf(cmp);
+    add(std::make_unique<Number>("Above", [r] { return r->level; }, [r](float v) { r->level = v; }, -5, 10, 0.1f,
+                                 S::Linear, "V", 1))->showIf(cmp);
+    add(std::make_unique<Number>("Chance", [r] { return r->chance * 100; }, [r](float v) { r->chance = v / 100; }, 0,
+                                 100, 1, S::Linear, "%", 0))
+        ->showIf([o, r] {
+          rhythm::Op op = (rhythm::Op)r->op;
+          return o->mode == OutMode::Euclid || o->mode == OutMode::Drums ||
+                 (o->mode == OutMode::Logic && (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv));
+        });
     // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
     PortCfg *pc = &s.port[i];
     add(std::make_unique<Choice>("Cycle (loop)", std::vector<std::string>{"Off", "On"}, [pc] { return (int)pc->cycle; },
                                  [pc](int v) { pc->cycle = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("Retrigger", names(RETRIG_NAMES), [pc] { return (int)pc->retrig; },
                                  [pc](int v) { pc->retrig = (uint8_t)v; }))
-        ->showIf(is({OutMode::Envelope, OutMode::Lfo, OutMode::LfoGated}));
+        ->showIf(is({OutMode::Envelope, OutMode::Lfo, OutMode::LfoGated, OutMode::Euclid, OutMode::Drums}));
     add(std::make_unique<Number>("Level", [pc] { return pc->level * 100; }, [pc](float v) { pc->level = v / 100; },
                                  0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf([o] { return o->mode != OutMode::Off; });
     add(std::make_unique<Choice>("Jack plays", names(MODULE_NAMES), [pc] { return (int)pc->jackMod; },

@@ -1,5 +1,7 @@
 #include "modengine.h"
 
+#include "rhythm.h"
+
 #include <cmath>
 #include <memory>
 
@@ -58,8 +60,9 @@ class Output {
   // seqNote = the sequencer's MIDI note now, zeroNote = the note that is 0 V,
   // rtIn = the level of the retrigger input (v3.14 ports; its rising edge restarts the module).
   // Returns the main output; inverted(), eor() and eoc() are the other three outputs.
+  // v3.19: trigB = the Logic mode's input B, cmpV = the voltage the comparator looks at
   float tick(float dt, bool trig, bool retrig, float vel, float mod, const TempoClock &clk, uint8_t seqNote,
-             uint8_t zeroNote, bool rtIn = false) {
+             uint8_t zeroNote, bool rtIn = false, bool trigB = false, float cmpV = 0) {
     bool rising = (trig && !lastTrig_) || (trig && retrig);
     bool falling = !trig && lastTrig_;
     lastTrig_ = trig;
@@ -129,6 +132,27 @@ class Output {
         if (rising || restart) sh_ = cfg_.offset + mod_.depth * (2.0f * random01() - 1.0f);
         v = patch::outCentre(index_) + sh_;
         break;
+      case OutMode::Euclid:
+      case OutMode::Drums: {
+        // the step = the clock counted in the output's note length; the retrigger input
+        // starts the pattern from its first step
+        uint32_t st = clk.count(div);
+        if (restart) base_ = st;
+        uint32_t step = st - base_;
+        const patch::RhythmCfg &r = rcfg_;
+        bool hit = cfg_.mode == OutMode::Euclid ? rhythm::euclid(r.steps, r.hits, r.rotate, step)
+                                                 : rhythm::drumHit(r.voice, r.map, r.fill, step);
+        gate_ = clk.running() && player_.tick(st, clk.phase(div), hit, r.chance, r.ratchet, random01());
+        accent_ = cfg_.mode == OutMode::Drums && player_.fired() && rhythm::drumAccent(r.voice, r.map, step);
+        v = gate_ ? hi : 0;
+        break;
+      }
+      case OutMode::Logic: {
+        const patch::RhythmCfg &r = rcfg_;
+        gate_ = logic_.tick((rhythm::Op)r.op, trig, trigB, r.chance, cmpV > r.level, random01());
+        v = gate_ ? hi : 0;
+        break;
+      }
       default:
         break;
     }
@@ -168,6 +192,11 @@ class Output {
              : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch) ? -v : hi * level_ - v;
       eor_ = trig;
       eoc_ = ran_ && !trig;
+      if (cfg_.mode == OutMode::Euclid || cfg_.mode == OutMode::Drums || cfg_.mode == OutMode::Logic) {
+        // v3.19: EOR = the gate (Drums: only the accented hits), EOC = the gate is low
+        eor_ = cfg_.mode == OutMode::Drums ? gate_ && accent_ : gate_;
+        eoc_ = !gate_;
+      }
     }
     inv_ = inv_ < lo ? lo : (inv_ > hi ? hi : inv_);
     return v;
@@ -178,6 +207,7 @@ class Output {
     cycle_ = p.cycle;
     level_ = p.level;
   }
+  void setRhythm(const patch::RhythmCfg &r) { rcfg_ = r; }  // v3.19
   void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
   float inverted() const { return inv_; }
   bool eor() const { return eor_; }
@@ -224,6 +254,12 @@ class Output {
   // Sample & hold: the held voltage and a small random number generator (xorshift32:
   // three shifts and XORs give a new, well-mixed 32-bit number every call)
   float sh_ = 0;
+  // v3.19 rhythm / logic
+  patch::RhythmCfg rcfg_{};
+  rhythm::StepPlayer player_;
+  rhythm::Logic logic_;
+  uint32_t base_ = 0;
+  bool gate_ = false, accent_ = false;
   uint32_t rng_ = 0x9E3779B9u;
   float random01() {
     rng_ ^= rng_ << 13;
@@ -584,8 +620,18 @@ static void task(void *) {
       uint8_t rt = cfg.port[i].retrig;  // 0 = no retrigger input, else trigger source rt - 1
       bool rtIn = rt > 0 && rt <= patch::TRIG_COUNT && srcTrig[rt - 1];
       if (rt - 1 == patch::TRIG_CLOCK) rtIn = clk.pulse(patch::DIV_TICKS[cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT]);
+      // v3.19 Logic: input B (a trigger source, the clock at this output's note length), and
+      // for the comparator the voltage of module B (last tick)
+      const patch::RhythmCfg &rc = cfg.rhythm[i];
+      outputs[i].setRhythm(rc);
+      bool trigB = rc.inB < patch::TRIG_COUNT && srcTrig[rc.inB];
+      if (rc.inB == patch::TRIG_CLOCK) {
+        uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
+        trigB = clk.pulse(patch::DIV_TICKS[d]);
+      }
+      float cmpV = prevMod[rc.inB % patch::NUM_OUT];
       modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
-                                cfg.midi.zeroNote, rtIn);
+                                cfg.midi.zeroNote, rtIn, trigB, cmpV);
       l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
       l.stage[i] = outputs[i].stage();
       l.hz[i] = outputs[i].rateHz();

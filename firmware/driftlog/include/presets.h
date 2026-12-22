@@ -151,6 +151,37 @@ constexpr Preset LIST[] = {
      "seq.notes=57,57,69,57,60,57,67,57,57,64,57,69,55,57,67,62\n"
      "osca.shape=3\nosca.pitch=3\nosca.amp=1\nosca.octave=0\nosca.fine=0\nosca.level=2.5\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=4\nout1.decay_ms=220\nout1.sustain=0.3\nout1.release_ms=120\nout1.peak=5\n"},
+    {"Drum Machine",
+     "Four drum triggers from the built-in drum map on CV 1-4: kick, snare, closed hat and open hat. "
+     "MAP moves between five styles (four on the floor, breakbeat, half-time, electro, broken), FILL adds "
+     "or removes hits. The end-of-rise output of each module is its accent.",
+     "CV1 -> kick drum trigger, CV2 -> snare, CV3 -> hat, CV4 -> open hat / percussion. Any drum module "
+     "that takes a gate or trigger works.",
+     "clock.source=1\nclock.bpm=118\n"
+     "out1.mode=12\nout1.voice=0\nout1.div=14\nout1.map=0\nout1.fill=0.5\n"
+     "out2.mode=12\nout2.voice=1\nout2.div=14\nout2.map=0\nout2.fill=0.5\n"
+     "out3.mode=12\nout3.voice=2\nout3.div=14\nout3.map=0\nout3.fill=0.6\n"
+     "out4.mode=12\nout4.voice=3\nout4.div=14\nout4.map=0\nout4.fill=0.4\n"},
+    {"Euclid Polyrhythm",
+     "Four Euclidean rhythms of different lengths on CV 1-4 (5 in 16, 7 in 12, 3 in 8, 4 in 9): they "
+     "drift against each other and only line up every few bars.",
+     "CV1-CV4 -> drum triggers, or into envelopes of different voices. Try CV2 into a sample-and-hold.",
+     "clock.source=1\nclock.bpm=110\n"
+     "out1.mode=11\nout1.div=14\nout1.steps=16\nout1.hits=5\n"
+     "out2.mode=11\nout2.div=14\nout2.steps=12\nout2.hits=7\n"
+     "out3.mode=11\nout3.div=14\nout3.steps=8\nout3.hits=3\n"
+     "out4.mode=11\nout4.div=14\nout4.steps=9\nout4.hits=4\nout4.rotate=2\n"},
+    {"Logic Playground",
+     "Two Euclid rhythms (CV1, CV2) combined with logic: CV3 = CV1 xor CV2, CV4 = a flip-flop on CV1 "
+     "(half-speed square), CV5 = the clock passed on with 50% chance.",
+     "Listen to each of CV1-CV5 on a drum or envelope to hear what the logic does. CV4 also makes a nice "
+     "slow gate for a VCA.",
+     "clock.source=1\nclock.bpm=120\n"
+     "out1.mode=11\nout1.div=14\nout1.steps=8\nout1.hits=3\n"
+     "out2.mode=11\nout2.div=14\nout2.steps=8\nout2.hits=5\nout2.rotate=1\n"
+     "out3.mode=13\nout3.op=2\nout3.gate=16\nout3.inb=17\n"
+     "out4.mode=13\nout4.op=6\nout4.gate=16\n"
+     "out5.mode=13\nout5.op=7\nout5.gate=11\nout5.chance=0.5\n"},
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
@@ -159,7 +190,7 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
                                     "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
-                                    "Utilities",    "Lead"};
+                                    "Utilities",    "Lead",         "Drums",    "Rhythmic", "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets

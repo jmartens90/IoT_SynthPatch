@@ -28,12 +28,15 @@ enum class OutMode : uint8_t {
   Clock,     // clock pulses at the output's note length (div), 50 % duty
   SeqPitch,  // the sequencer's note at 1 V/oct (12-bit DAC: ~3 cent steps)
   SampleHold,  // v3.16: a new random voltage (offset +- depth) on every trigger, held until the next
+  Euclid,      // v3.19: Euclidean rhythm on the clock (RhythmCfg: steps, hits, rotate, chance, ratchet)
+  Drums,       // v3.19: a drum part from a map of styles (RhythmCfg: voice, map, fill)
+  Logic,       // v3.19: two gates in, one out (RhythmCfg: op, input B, chance, level)
   COUNT
 };
 constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
                                           "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
-                                          "S&H random"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H"};
+                                          "S&H random", "Euclid", "Drums",  "Logic"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC"};
 
 // Note lengths, in MIDI clock ticks (24 ticks = one quarter note).
 // "." = dotted (1.5x), "T" = triplet (2/3x). Longest first.
@@ -130,6 +133,20 @@ struct OscTone {
 };
 constexpr const char *OSC_MOD_NAMES[] = {"None", "Module 1", "Module 2", "Module 3", "Module 4",
                                          "Module 5", "Module 6", "Module 7", "Module 8"};
+
+// v3.19: the rhythm and logic modes (rhythm.h). One per output.
+//   Euclid: `hits` spread over `steps`, moved by `rotate`, each step = the output's note length
+//   Drums:  `voice` (rhythm::VOICE_NAMES) of the style `map` (0..1 walks through the styles),
+//           `fill` 0..1 = how busy; the EOR jack output gives the accents
+//   Logic:  A = the output's trigger, B = `inB` (a trigger source), `op` = rhythm::OP_NAMES.
+//           "Module > level": high while module `inB` (0..7) is above `level` volts
+//   chance 0..1 = probability that a hit plays (Euclid, Drums) or a gate passes (Logic chance)
+//   ratchet 1..4 = repeats inside one step (Euclid, Drums)
+struct RhythmCfg {
+  uint8_t steps = 16, hits = 4, rotate = 0, ratchet = 1;
+  uint8_t op = 0, inB = 1, voice = 0, pad = 0;
+  float chance = 1.0f, map = 0.0f, fill = 0.4f, level = 2.5f;
+};
 
 // The master clock
 enum class ClockSrc : uint8_t { Internal, Midi, COUNT };
@@ -274,7 +291,8 @@ struct Settings {
   PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
   GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
   OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator
-  OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs. New settings go below, at the END.
+  OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs
+  RhythmCfg rhythm[NUM_OUT];  // v3.19, Euclid / Drums / Logic. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -303,6 +321,7 @@ struct Settings {
     osc[0] = osc[1] = OscCfg{};
     osc[1].pitch = 2;                      // B follows MIDI voice 2
     tone[0] = tone[1] = OscTone{};
+    for (auto &r : rhythm) r = RhythmCfg{};
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;
@@ -346,14 +365,15 @@ inline bool autoSeqEnvelopes(Settings &s, const VoctFunc before[2]) {
 
 // Does this mode listen to a trigger?
 inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter for this output?
-  return o.mode == OutMode::Clock || ((o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) && o.sync) ||
+  return o.mode == OutMode::Clock || o.mode == OutMode::Euclid || o.mode == OutMode::Drums ||
+         ((o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) && o.sync) ||
          (o.trigger == TRIG_CLOCK && (o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope ||
                                       o.mode == OutMode::Gate || o.mode == OutMode::Velocity ||
                                       o.mode == OutMode::SampleHold));
 }
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||
-         m == OutMode::SampleHold;
+         m == OutMode::SampleHold || m == OutMode::Logic;
 }
 
 }  // namespace patch

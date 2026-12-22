@@ -25,6 +25,7 @@
 #include <string>
 
 #include "patch.h"
+#include "rhythm.h"
 #include "scale.h"
 
 namespace patchio {
@@ -67,6 +68,18 @@ void forEachField(patch::Settings &s, F f) {
     f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT, RETRIG_NAMES});
     f(k("cycle"), Field{Field::U8, &pc.cycle, 0, 1});
     f(k("level"), Field{Field::F32, &pc.level, 0.0f, 1.0f});
+    RhythmCfg &r = s.rhythm[i];  // v3.19 Euclid / Drums / Logic
+    f(k("steps"), Field{Field::U8, &r.steps, 1, 32});
+    f(k("hits"), Field{Field::U8, &r.hits, 0, 32});
+    f(k("rotate"), Field{Field::U8, &r.rotate, 0, 31});
+    f(k("ratchet"), Field{Field::U8, &r.ratchet, 1, 4});
+    f(k("op"), Field{Field::U8, &r.op, 0, (float)rhythm::Op::COUNT - 1, rhythm::OP_NAMES});
+    f(k("inb"), Field{Field::U8, &r.inB, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("voice"), Field{Field::U8, &r.voice, 0, rhythm::VOICES - 1, rhythm::VOICE_NAMES});
+    f(k("chance"), Field{Field::F32, &r.chance, 0.0f, 1.0f});
+    f(k("map"), Field{Field::F32, &r.map, 0.0f, 1.0f});
+    f(k("fill"), Field{Field::F32, &r.fill, 0.0f, 1.0f});
+    f(k("cmp_level"), Field{Field::F32, &r.level, -5.0f, 10.0f});
   }
   f("voct.a", Field{Field::U8, &s.voct[0], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
   f("voct.b", Field{Field::U8, &s.voct[1], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
