@@ -625,6 +625,8 @@ static void task(void *) {
         else if (m.src == patch::ModSrc::AudioR) s = audioLvl[1];
         else if (ms >= (int)patch::ModSrc::Btn1 && ms <= (int)patch::ModSrc::Btn8)
           s = (btnOn >> (ms - (int)patch::ModSrc::Btn1)) & 1;  // a macro: 0, or 1 while on
+        else if (ms >= (int)patch::ModSrc::Gate1 && ms <= (int)patch::ModSrc::Gate8)
+          s = (ps.gates >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];

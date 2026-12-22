@@ -230,6 +230,14 @@ constexpr Preset LIST[] = {
      "out5.mode=8\nout5.div=2\n"
      "out6.mode=11\nout6.div=14\nout6.steps=8\nout6.hits=5\n"
      "out7.mode=12\nout7.voice=2\nout7.div=14\nout7.fill=0.5\n"},
+    {"Speed Switch",
+     "An LFO on CV3 that a gate or a button speeds up: 0.5 Hz normally, 4.5 Hz while GATE 3 is high. "
+     "Button 6 (latch) makes it deeper. Shows how a gate or button goes into a module's mod input.",
+     "CV3 -> filter cutoff or a VCO's FM. GATE 3 <- any gate (a sequencer gate, a slow clock, a switch).",
+     "btn6.func=2\n"
+     "out3.mode=1\nout3.shape=1\nout3.rate=0.5\nout3.depth=1.5\n"
+     "mod1.src=34\nmod1.to=2\nmod1.param=0\nmod1.amount=4\n"
+     "mod2.src=29\nmod2.to=2\nmod2.param=1\nmod2.amount=2\n"},
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
@@ -239,7 +247,8 @@ constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone"
 constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
                                     "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
                                     "Utilities",    "Lead",         "Drums",    "Rhythmic", "Experimental",
-                                    "Drums",        "Lead",         "Pad",      "Experimental", "Utilities"};
+                                    "Drums",        "Lead",         "Pad",      "Experimental", "Utilities",
+                                    "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets

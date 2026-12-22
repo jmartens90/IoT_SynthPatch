@@ -176,6 +176,7 @@ enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, M
                               Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8,
                               AudioL, AudioR,  // v3.16: envelope follower of an audio input, 0..1 (10 Vpp = 1)
                               Btn1, Btn2, Btn3, Btn4, Btn5, Btn6, Btn7, Btn8,  // v3.20: 1 while held / latched
+                              Gate1, Gate2, Gate3, Gate4, Gate5, Gate6, Gate7, Gate8,  // v3.21: 1 while the gate is high
                               COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
@@ -184,8 +185,10 @@ constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",
                                          "Module 5", "Module 6", "Module 7", "Module 8",
                                          "Audio L level", "Audio R level", "Button 1", "Button 2",
                                          "Button 3", "Button 4", "Button 5", "Button 6", "Button 7",
-                                         "Button 8"};
+                                         "Button 8", "Gate 1", "Gate 2", "Gate 3", "Gate 4",
+                                         "Gate 5", "Gate 6", "Gate 7", "Gate 8"};
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
+static_assert(sizeof(MOD_SRC_NAMES) / sizeof(MOD_SRC_NAMES[0]) == (int)ModSrc::COUNT, "a name per cable source");
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
                                            "Sustain", "Release", "Peak", "Fixed V", "Level"};
 constexpr const char *CV_NAMES[] = {"CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8"};
