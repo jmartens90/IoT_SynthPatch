@@ -30,11 +30,23 @@
 
 namespace patchio {
 
+// A safe file name for a patch, song or sample: letters, digits, space, - and _, at most 24 characters.
+inline std::string cleanName(const std::string &in) {
+  std::string out;
+  for (char c : in) {
+    bool okc = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ';
+    if (okc && out.size() < 24) out += c;
+  }
+  while (!out.empty() && out.back() == ' ') out.pop_back();
+  size_t first = out.find_first_not_of(' ');
+  return first == std::string::npos ? "" : out.substr(first);
+}
+
 // Where one setting lives and what it may hold.
 struct Field {
-  enum Type : uint8_t { U8, I8, F32, Ms, Notes } type;  // Ms: stored in seconds, written in ms
+  enum Type : uint8_t { U8, I8, F32, Ms, Notes, Text } type;  // Ms: stored in seconds, written in ms
   void *ptr;        // points INTO the Settings struct
-  float min, max;   // allowed range (U8: index range, F32: value range)
+  float min, max;   // allowed range (U8: index range, F32: value range, Text: max = size of the char array)
   const char *const *names = nullptr;  // for choices: the text for each index (for the web page)
 };
 
@@ -116,27 +128,6 @@ void forEachField(patch::Settings &s, F f) {
   f("gatein.reset", Field{Field::U8, &s.gatein.reset, 0, 8, GATE_SEL_NAMES});
   f("gatein.run", Field{Field::U8, &s.gatein.run, 0, 8, GATE_SEL_NAMES});
   f("audio.threshold", Field{Field::F32, &s.gatein.audioThr, 0.05f, 10.0f});
-  for (int o = 0; o < 2; o++) {  // v3.17 V/oct oscillators: "osca.shape" ... "oscb.level"
-    OscCfg &c = s.osc[o];
-    auto k = [&](const char *name) {
-      snprintf(key, sizeof(key), "osc%c.%s", o ? 'b' : 'a', name);
-      return key;
-    };
-    f(k("shape"), Field{Field::U8, &c.shape, 0, OSC_SHAPE_COUNT - 1, OSC_SHAPE_NAMES});
-    f(k("pitch"), Field{Field::U8, &c.pitch, 0, 4, OSC_PITCH_NAMES});
-    f(k("amp"), Field{Field::U8, &c.amp, 0, 8, OSC_AMP_NAMES});
-    f(k("octave"), Field{Field::I8, &c.octave, -3, 3});
-    f(k("hz"), Field{Field::F32, &c.hz, 10.0f, 8000.0f});
-    f(k("fine"), Field{Field::F32, &c.fine, -100.0f, 100.0f});
-    f(k("level"), Field{Field::F32, &c.level, 0.0f, 5.0f});
-    OscTone &t = s.tone[o];  // v3.18
-    f(k("timbre"), Field{Field::F32, &t.timbre, 0.0f, 1.0f});
-    f(k("color"), Field{Field::F32, &t.color, 0.0f, 1.0f});
-    f(k("timbre_mod"), Field{Field::U8, &t.timbreMod, 0, 8, OSC_MOD_NAMES});
-    f(k("timbre_amt"), Field{Field::F32, &t.timbreAmt, -1.0f, 1.0f});
-    f(k("color_mod"), Field{Field::U8, &t.colorMod, 0, 8, OSC_MOD_NAMES});
-    f(k("color_amt"), Field{Field::F32, &t.colorAmt, -1.0f, 1.0f});
-  }
   for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
     ModRoute &m = s.mods[i];
     auto k = [&](const char *name) {
@@ -154,6 +145,22 @@ void forEachField(patch::Settings &s, F f) {
     f(key, Field{Field::U8, &s.button[i].func, 0, (float)BtnFunc::COUNT - 1, BTN_FUNC_NAMES});
     snprintf(key, sizeof(key), "btn%d.semis", i + 1);  // v3.22: how far a Transpose button moves
     f(key, Field{Field::I8, &s.button[i].semis, -24, 24});
+    snprintf(key, sizeof(key), "gate%d.func", i + 1);  // v3.23: the gate inputs, same functions
+    f(key, Field{Field::U8, &s.gateFn[i].func, 0, (float)BtnFunc::COUNT - 1, BTN_FUNC_NAMES});
+    snprintf(key, sizeof(key), "gate%d.semis", i + 1);
+    f(key, Field{Field::I8, &s.gateFn[i].semis, -24, 24});
+  }
+  for (int i = 0; i < NUM_PADS; i++) {  // v3.23 sample pads: "pad1.file" ... "pad8.level"
+    SampleCfg &p = s.pads[i];
+    auto k = [&](const char *name) {
+      snprintf(key, sizeof(key), "pad%d.%s", i + 1, name);
+      return key;
+    };
+    f(k("file"), Field{Field::Text, p.file, 0, (float)SAMPLE_NAME_MAX});
+    f(k("trig"), Field{Field::U8, &p.trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("out"), Field{Field::U8, &p.out, 0, 2, PAD_OUT_NAMES});
+    f(k("semis"), Field{Field::I8, &p.semis, -24, 24});
+    f(k("level"), Field{Field::F32, &p.level, 0.0f, 1.0f});
   }
 }
 
@@ -161,6 +168,7 @@ void forEachField(patch::Settings &s, F f) {
 inline std::string valueText(const Field &fd) {
   char b[16];
   switch (fd.type) {
+    case Field::Text: return (const char *)fd.ptr;
     case Field::U8: return std::to_string(*(uint8_t *)fd.ptr);
     case Field::I8: return std::to_string(*(int8_t *)fd.ptr);
     case Field::F32: snprintf(b, sizeof(b), "%g", *(float *)fd.ptr); return b;
@@ -183,6 +191,11 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
     found = true;
     auto clampf = [&](float v) { return v < fd.min ? fd.min : v > fd.max ? fd.max : v; };
     char *end = nullptr;
+    if (fd.type == Field::Text) {  // only letters, digits, space, - and _: safe as a file name
+      snprintf((char *)fd.ptr, (size_t)fd.max, "%s", cleanName(value).c_str());
+      ok = true;
+      return;
+    }
     if (fd.type == Field::Notes) {  // "36,48,0,43" - fewer than 16 = the rest become rests
       uint8_t *n = (uint8_t *)fd.ptr;
       const char *p = value.c_str();
@@ -236,7 +249,9 @@ inline std::string toJson(patch::Settings &s) {
   forEachField(s, [&](const char *name, const Field &fd) {
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
-    out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes ? "[" + v + "]" : v);
+    out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"
+                                                : fd.type == Field::Text ? "\"" + v + "\""
+                                                                         : v);
   });
   return out + "}";
 }
@@ -249,7 +264,7 @@ inline std::string choicesJson() {
   forEachField(s, [&](const char *name, const Field &fd) {
     if (!fd.names) return;
     std::string key = name;
-    for (const char *grp : {"out", "mod", "btn"}) {  // "out1.mode" -> "out.mode", "mod1.src" -> "mod.src"
+    for (const char *grp : {"out", "mod", "btn", "gate", "pad"}) {  // "out1.mode" -> "out.mode", "mod1.src" -> "mod.src"
       std::string g = grp;
       if (key.rfind(g, 0) == 0 && key.size() > g.size() && isdigit((unsigned char)key[g.size()])) {
         if (key.rfind(g + "1.", 0) != 0) return;  // only the first one's list
@@ -262,18 +277,6 @@ inline std::string choicesJson() {
     out += "]";
   });
   return out + "}";
-}
-
-// A safe file name for a patch: letters, digits, space, - and _, at most 24 characters.
-inline std::string cleanName(const std::string &in) {
-  std::string out;
-  for (char c : in) {
-    bool okc = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == ' ';
-    if (okc && out.size() < 24) out += c;
-  }
-  while (!out.empty() && out.back() == ' ') out.pop_back();
-  size_t first = out.find_first_not_of(' ');
-  return first == std::string::npos ? "" : out.substr(first);
 }
 
 }  // namespace patchio

@@ -16,6 +16,7 @@
 #include "freq.h"
 #include "modengine.h"
 #include "panel.h"
+#include "sampler.h"
 #include "st7789.h"
 #include "tuner.h"
 #include "ui.h"
@@ -59,6 +60,10 @@ static void load() {
       // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
       if (len <= offsetof(patch::Settings, seq2))
         for (auto &b : cfg.button) b.semis = 12;
+      // Before v3.23 every button started as "Mute". Now the start is "Select its CV"
+      if (len <= offsetof(patch::Settings, gateFn))
+        for (auto &b : cfg.button)
+          if (b.func == patch::BtnFunc::Mute) b.func = patch::BtnFunc::Select;
     }
     p.end();
   }
@@ -119,6 +124,9 @@ class FirmwareHost : public UiHost {
     modengine::setLedOverride(mask);
   }
   void toggleMute(int out) override { modengine::toggleMute(out); }
+  bool muted(int out) override { return modengine::live().mutes >> out & 1; }
+  std::vector<std::string> sampleFiles() override { return sampler::files(); }
+  void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
   void screenOff() override { setScreen(false); }
 
   // QR code with the encoder built into ESP-IDF (qrcodegen). It hands the result to a callback,
@@ -192,6 +200,7 @@ static UiLive collect() {
   l.trig = m.trig;
   l.gates = m.gates;
   l.mutes = m.mutes;
+  l.padsOn = sampler::playing();
   for (int v = 0; v < 2; v++) {
     l.voiceGate[v] = m.voice[v].gate && v < m.voices;
     l.voiceNote[v] = m.voice[v].note;
@@ -366,6 +375,17 @@ static void task(void *) {
 
     // SW12 (top button): short press = menu (again = close it), hold 1 s = screen off (or on).
     // SW13 (bottom button) = back. Encoder push = select.
+    // v3.23: a "Select its CV" button (or gate) was pressed. A button also wakes the screen; a
+    // gate does not, or a running sequence would keep it on all night.
+    bool selByButton;
+    int selCv = modengine::takeSelect(selByButton);
+    if (selCv >= 0 && (selByButton || screenOn)) {
+      if (selByButton) {
+        setScreen(true);
+        lastInputMs = now;
+      }
+      ui.showOutput(selCv);
+    }
     if (homeDown) {
       homeDownMs = now;
       homeHeldDone = false;
@@ -427,7 +447,7 @@ static void task(void *) {
       static uint8_t savedMutes = 0xFF;
       static uint32_t mutesChangedMs = 0;
       static bool mutesInit = false;
-      uint8_t m = modengine::live().mutes;
+      uint8_t m = modengine::live().savedMutes;
       if (!mutesInit) {
         savedMutes = m;
         mutesInit = true;

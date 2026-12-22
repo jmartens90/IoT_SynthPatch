@@ -42,6 +42,7 @@ static bool modified = false;  // changed since then
 
 static String pathOf(const String &name) { return "/patches/" + name + ".txt"; }
 static String songPath(const String &name) { return "/songs/" + name + ".txt"; }
+static void remember();
 static String songName;  // the song in RAM (sequencer source "Song"), "" = none
 
 // Song file -> the spare buffer -> swap: the engine switches at its next tick (song.h).
@@ -51,20 +52,25 @@ static bool loadSong(const String &name) {
   Song &sp = modengine::songs().spare();
   if (!sp.fromText(text.c_str())) return false;
   modengine::songs().publish();
-  songName = name;
-  Preferences p;
-  if (p.begin("app", false)) {
-    p.putString("song", songName);
-    p.end();
+  if (songName != name) {
+    songName = name;
+    remember();
   }
   return true;
 }
 
-static void remember() {  // the active name survives a reboot
+// The names of the patch and its song survive a reboot. They are written 5 s after the last
+// change (see loop()): since v3.23 a gate can step through the patches, and writing the
+// flash on every step would wear it out.
+static uint32_t rememberMs = 0;  // when the last change was, 0 = nothing to write
+static void remember() { rememberMs = millis() | 1; }  // | 1: never 0
+static void rememberNow() {
+  rememberMs = 0;
   Preferences p;
   if (p.begin("app", false)) {
     p.putString("pname", active);
     p.putBool("pmod", modified);
+    p.putString("song", songName);
     p.end();
   }
 }
@@ -156,14 +162,23 @@ static void applyPatchText(const String &text) {
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
-  patch::ButtonCfg before[patch::NUM_OUT];
-  for (int b = 0; b < patch::NUM_OUT; b++) before[b] = s.button[b];
+  patch::ButtonCfg before[2][patch::NUM_OUT];  // [0] = buttons, [1] = gate inputs
+  for (int b = 0; b < patch::NUM_OUT; b++) {
+    before[0][b] = s.button[b];
+    before[1][b] = s.gateFn[b];
+  }
   patchio::fromText(s, text.c_str());
-  // A saved patch also stores what the buttons did when you saved it. But the button that steps
+  // A patch saved before v3.23 lists "Mute" for every button you never touched: that is now "Select"
+  if (text.indexOf("btn1.func=") >= 0 && text.indexOf("gate1.func=") < 0)
+    for (auto &b : s.button)
+      if (b.func == patch::BtnFunc::Mute) b.func = patch::BtnFunc::Select;
+  // A saved patch also stores what the buttons did when you saved it. But the button (or gate) that steps
   // to the next patch must survive the step, or you would be stuck on that patch.
   for (int b = 0; b < patch::NUM_OUT; b++) {
-    auto f = before[b].func;
-    if (f == patch::BtnFunc::NextPatch || f == patch::BtnFunc::PrevPatch) s.button[b] = before[b];
+    for (int g = 0; g < 2; g++) {
+      auto f = before[g][b].func;
+      if (f == patch::BtnFunc::NextPatch || f == patch::BtnFunc::PrevPatch) (g ? s.gateFn : s.button)[b] = before[g][b];
+    }
   }
   ui_task::requestPatch(s);
   int at = text.indexOf("seq.song=");  // the patch's song, if it has one
@@ -470,6 +485,7 @@ static void loadEntry(bool preset, int index, const String &name) {
 
 void loop() {
   if (!qMtx) return;
+  if (rememberMs && millis() - rememberMs > 5000) rememberNow();
   int kind, index;
   String name;
   {

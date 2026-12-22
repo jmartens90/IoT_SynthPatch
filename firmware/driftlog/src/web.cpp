@@ -11,6 +11,7 @@
 #include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
+#include "sampler.h"
 #include "webpatch.h"
 #include <esp_heap_caps.h>
 #include <string>
@@ -340,7 +341,7 @@ static void handleStatus() {
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
-  j += ",\"osc\":[" + String(voct::oscHz(0), 1) + "," + String(voct::oscHz(1), 1) + "]"; j += ",\"osc_load\":" + String(voct::oscLoad()) + ",\"osc_rate\":" + String(voct::oscRate()) + ",\"osc_skip\":" + String(voct::oscSkipped()) + ",\"osc_under\":" + String(voct::oscUnderruns());  // v3.17, Hz per V/oct jack (0 = off)  // true: input L pairs with V/oct B
+  j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns());  // v3.23, bit n = pad n sounds
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);
@@ -632,6 +633,7 @@ void begin() {
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
   webpatch::begin(server);
+  sampler::addRoutes(server);  // /api/samples: drum samples on the card
   wifinet::addRoutes(server);  // /wifi: saved networks, scan, add
   // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
   server.on("/api/screentest", [] {
@@ -649,6 +651,7 @@ static char maxUri[24] = "-", lastUri[24] = "-";
 void loop() {
   uint32_t t = millis();
   server.handleClient();
+  sampler::loop();   // v3.23 reads the samples a new patch needs
   webpatch::loop();  // v3.20 patch loads asked for from the panel
   uint32_t d = millis() - t;
   if (d >= 2) {  // a request was handled (an idle call takes ~0 ms)

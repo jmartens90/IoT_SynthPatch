@@ -2,7 +2,9 @@
 #include "patchio.h"
 
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 
 int main() {
   patch::Settings a;
@@ -77,6 +79,28 @@ static struct PresetCheck {
   }
 } presetCheck;
 
+// v3.23: sample pads and gate functions. The settings saved by older firmware are read into the
+// start of the struct, so the places of what was there before must never change.
+static_assert(offsetof(patch::Settings, rhythm) == 616 && offsetof(patch::Settings, button) == 808 &&
+              offsetof(patch::Settings, seq2) == 840 && offsetof(patch::Settings, gateFn) == 864, "old settings moved");
+static struct V323Check {
+  V323Check() {
+    patch::Settings s;
+    assert(patchio::set(s, "pad2.file", "../Snare \"8\".wav") && std::string(s.pads[1].file) == "Snare 8wav");
+    assert(patchio::set(s, "pad1.file", "A name that is much too long for it") && strlen(s.pads[0].file) == 23);
+    assert(patchio::set(s, "pad3.trig", "44") && patchio::set(s, "gate5.func", "7"));
+    std::string t = patchio::toText(s);
+    patch::Settings r;
+    patchio::fromText(r, t);
+    assert(!strcmp(r.pads[1].file, "Snare 8wav") && r.pads[2].trigger == 44 && r.gateFn[4].func == patch::BtnFunc::NextPatch);
+    assert(patchio::set(r, "pad2.file", "") && !r.pads[1].file[0]);
+    assert(patchio::toJson(s).find("\"pad2.file\":\"Snare 8wav\"") != std::string::npos);
+    assert(patchio::choicesJson().find("\"gate.func\":[\"Mute") != std::string::npos);
+    patchio::fromText(r, "osca.shape=3\nvoct.a=4\n");  // a patch from the oscillator days still loads
+    assert(r.voct[0] == patch::VoctFunc::Samples);
+  }
+} v323Check;
+
 // v3.22: second sequencer and transpose buttons. Every setting that a patch file can hold must
 // also travel through copyPatchPart (the web page's way in): change each one, copy, compare.
 #include "sequencer.h"
@@ -85,7 +109,8 @@ static struct V322Check {
     patch::Settings a, b;
     int n = 0;
     patchio::forEachField(a, [&](const char *, const patchio::Field &f) {
-      if (f.type == patchio::Field::Notes) ((uint8_t *)f.ptr)[2] = 77;
+      if (f.type == patchio::Field::Text) strcpy((char *)f.ptr, "My kick_2");
+      else if (f.type == patchio::Field::Notes) ((uint8_t *)f.ptr)[2] = 77;
       else if (f.type == patchio::Field::F32) *(float *)f.ptr = f.max;
       else if (f.type == patchio::Field::Ms) *(float *)f.ptr = f.max / 1000;
       else *(uint8_t *)f.ptr = (uint8_t)f.max;
@@ -95,7 +120,7 @@ static struct V322Check {
     assert(patchio::toText(a) == patchio::toText(b));
     patch::Settings c;
     patch::copyPatchPart(c, a, false);
-    assert(c.button[3].func == patch::BtnFunc::Mute && c.button[3].semis == 12);
+    assert(c.button[3].func == patch::BtnFunc::Select && c.button[3].semis == 12 && c.gateFn[3].func == patch::BtnFunc::None);
     patch::Settings d;
     assert(patchio::set(d, "seq2.on", "1") && patchio::set(d, "seq2.notes", "40,,45") && d.seq2.s.note[2] == 45);
     assert(patchio::set(d, "btn2.semis", "-7") && d.button[1].semis == -7);

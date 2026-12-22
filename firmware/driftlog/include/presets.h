@@ -9,7 +9,8 @@
 //   gate:     0..7 GATE 1..8, 8 MIDI voice 1, 9 MIDI voice 2, 10 MIDI any, 11 Clock, 12 Sequencer 1, 13 Sequencer 2,
 //             14 V/oct A, 15 V/oct B (= whatever plays that jack)
 //   div:      2 1/1, 5 1/2, 8 1/4, 11 1/8, 13 1/8T, 14 1/16, 15 1/16T, 16 1/32 (0 = 4 bars, 1 = 2 bars)
-//   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer
+//   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer, 4 Samples
+//   btn/gate func: 10 Select its CV, 11 Trigger only (all: BTN_FUNC_NAMES)   pad trig: like gate, 42..49 = CV 1..8 high
 //   shape:    0 Sine, 1 Triangle, 2 Saw, 3 Square
 // CV1, CV2, CV5, CV6 are 0..10 V; CV3, CV4, CV7, CV8 are -5..+5 V.
 #pragma once
@@ -135,22 +136,33 @@ constexpr Preset LIST[] = {
      "out2.mode=3\nout2.gate=15\nout2.attack_ms=20\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=600\nout2.peak=5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.6\nout3.depth=0.15\nout3.offset=0\n"
      "out4.mode=1\nout4.shape=1\nout4.rate=0.43\nout4.depth=0.15\nout4.offset=0\n"},
-    {"Osc Test Tone",
-     "Both V/oct jacks as audio oscillators at a fixed pitch, no CV outs: a quick test of the "
-     "oscillator. V/oct A = sine at 220 Hz (A3), V/oct B = saw at 330 Hz (a fifth higher), 2 V peak.",
-     "V/oct A and V/oct B -> mixer (not into a VCO's 1V/oct: that would be FM). Start with the mixer low: "
-     "the outputs are 4 V peak to peak.",
-     "voct.a=4\nvoct.b=4\n"
-     "osca.shape=0\nosca.pitch=0\nosca.amp=0\nosca.octave=0\nosca.hz=220\nosca.fine=0\nosca.level=2\n"
-     "oscb.shape=2\noscb.pitch=0\noscb.amp=0\noscb.octave=0\noscb.hz=330\noscb.fine=0\noscb.level=2\n"},
-    {"Osc Sequence",
-     "V/oct A plays the 16-step sequence itself as a square-wave voice, with module 1 (an envelope "
-     "on every step) as its built-in VCA. A complete little synth voice from the module alone.",
-     "V/oct A -> mixer or filter. CV1 also carries the envelope, if you want it for a filter.",
-     "voct.a=4\nclock.source=1\nclock.bpm=110\nseq.steps=16\nseq.div=14\nseq.gate=50\nseq.source=0\n"
-     "seq.notes=57,57,69,57,60,57,67,57,57,64,57,69,55,57,67,62\n"
-     "osca.shape=3\nosca.pitch=3\nosca.amp=1\nosca.octave=0\nosca.fine=0\nosca.level=2.5\n"
-     "out1.mode=3\nout1.gate=12\nout1.attack_ms=4\nout1.decay_ms=220\nout1.sustain=0.3\nout1.release_ms=120\nout1.peak=5\n"},
+    {"Sample Pads",
+     "Eight drum samples, one per gate input, mixed onto V/oct A. The buttons play them too: every "
+     "button is a trigger for a short envelope on the CV above it. Uses the starter kit "
+     "(Samples on the Rack tab: \"Make a starter kit\").",
+     "GATE 1-8 <- drum triggers (kick, snare, closed hat, open hat, clap, tom, rim, cowbell). V/oct A -> mixer. "
+     "Set SW3 to -5..+5 V.",
+     "voct.a=4\n"
+     "pad1.file=Kick\npad1.trig=0\npad2.file=Snare\npad2.trig=1\npad3.file=Hat closed\npad3.trig=2\npad3.level=0.6\n"
+     "pad4.file=Hat open\npad4.trig=3\npad4.level=0.6\npad5.file=Clap\npad5.trig=4\npad6.file=Tom\npad6.trig=5\n"
+     "pad7.file=Rim\npad7.trig=6\npad8.file=Cowbell\npad8.trig=7\npad8.level=0.6\n"
+     "out1.mode=3\nout1.gate=34\nout1.attack_ms=1\nout1.decay_ms=200\nout1.sustain=0\nout1.release_ms=80\n"
+     "out2.mode=3\nout2.gate=35\nout2.attack_ms=1\nout2.decay_ms=200\nout2.sustain=0\nout2.release_ms=80\n"},
+    {"Sample Groove",
+     "A drum computer in the module: the drum map plays kick, snare and hats from the SD card on V/oct A, "
+     "and the sequencer plays a bass line on V/oct B with its envelope on CV 5. CV 1-4 also carry the "
+     "triggers. Uses the starter kit (Samples on the Rack tab).",
+     "V/oct A -> mixer. V/oct B -> VCO 1V/oct, CV5 -> its VCA. Set SW3 to -5..+5 V. Nothing goes in: "
+     "it plays by itself.",
+     "voct.a=4\nvoct.b=3\nclock.source=1\nclock.bpm=112\n"
+     "seq2.on=1\nseq2.steps=16\nseq2.div=14\nseq2.gate=50\nseq2.notes=36,0,36,48,0,36,0,39,36,0,43,0,46,0,41,0\n"
+     "out1.mode=12\nout1.voice=0\nout1.div=14\nout1.map=0.25\nout1.fill=0.5\n"
+     "out2.mode=12\nout2.voice=1\nout2.div=14\nout2.map=0.25\nout2.fill=0.5\n"
+     "out3.mode=12\nout3.voice=2\nout3.div=14\nout3.map=0.25\nout3.fill=0.6\n"
+     "out4.mode=12\nout4.voice=3\nout4.div=14\nout4.map=0.25\nout4.fill=0.4\n"
+     "out5.mode=3\nout5.gate=13\nout5.attack_ms=3\nout5.decay_ms=180\nout5.sustain=0.3\nout5.release_ms=100\n"
+     "pad1.file=Kick\npad1.trig=42\npad2.file=Snare\npad2.trig=43\npad3.file=Hat closed\npad3.trig=44\npad3.level=0.5\n"
+     "pad4.file=Hat open\npad4.trig=45\npad4.level=0.5\n"},
     {"Drum Machine",
      "Four drum triggers from the built-in drum map on CV 1-4: kick, snare, closed hat and open hat. "
      "MAP moves between five styles (four on the floor, breakbeat, half-time, electro, broken), FILL adds "
@@ -186,15 +198,15 @@ constexpr Preset LIST[] = {
      "Buttons 1-4 are drum pads: each press fires a short trigger on CV 1-4 (and an envelope on CV 5 "
      "for button 1, for a kick-drum pitch sweep). Buttons 7 and 8 step to the previous / next patch.",
      "CV1-CV4 -> drum triggers. CV5 -> pitch or decay CV of the kick (a 0..5 V sweep).",
-     "btn1.func=1\nbtn2.func=1\nbtn3.func=1\nbtn4.func=1\nbtn5.func=0\nbtn6.func=0\nbtn7.func=8\nbtn8.func=7\n"
+     "btn1.func=1\nbtn2.func=1\nbtn3.func=1\nbtn4.func=1\nbtn5.func=10\nbtn6.func=10\nbtn7.func=8\nbtn8.func=7\n"
      "out1.mode=4\nout1.gate=34\nout2.mode=4\nout2.gate=35\nout3.mode=4\nout3.gate=36\nout4.mode=4\nout4.gate=37\n"
      "out5.mode=3\nout5.gate=34\nout5.attack_ms=1\nout5.decay_ms=120\nout5.sustain=0\nout5.release_ms=60\nout5.peak=5\n"},
     {"Live Performer",
      "The sequencer plays V/oct A with an envelope on CV1, an LFO on CV3. The buttons become transport: "
      "5 = run / stop, 6 = back to step 1, 7 = octave up while held, 8 = tap tempo (two taps = one beat). "
-     "Buttons 1-4 still mute CV 1-4.",
+     "Buttons 1-4 select CV 1-4 on the screen.",
      "V/oct A -> VCO 1V/oct, CV1 -> VCA, CV3 -> filter cutoff.",
-     "btn1.func=0\nbtn2.func=0\nbtn3.func=0\nbtn4.func=0\nbtn5.func=4\nbtn6.func=3\nbtn7.func=6\nbtn8.func=5\n"
+     "btn1.func=10\nbtn2.func=10\nbtn3.func=10\nbtn4.func=10\nbtn5.func=4\nbtn6.func=3\nbtn7.func=6\nbtn8.func=5\n"
      "voct.a=3\nclock.source=1\nclock.bpm=112\nseq.steps=16\nseq.div=14\nseq.gate=55\nseq.source=0\n"
      "seq.notes=48,0,55,48,60,0,58,55,48,0,63,48,60,55,0,51\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=3\nout1.decay_ms=180\nout1.sustain=0.4\nout1.release_ms=150\nout1.peak=5\n"
@@ -246,7 +258,7 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
                                     "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
-                                    "Utilities",    "Lead",         "Drums",    "Rhythmic", "Experimental",
+                                    "Drums",        "Drums",        "Drums",    "Rhythmic", "Experimental",
                                     "Drums",        "Lead",         "Pad",      "Experimental", "Utilities",
                                     "Experimental"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");

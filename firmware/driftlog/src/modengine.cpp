@@ -10,6 +10,7 @@
 #include "freq.h"
 #include "pins.h"
 #include "sequencer.h"
+#include "sampler.h"
 #include "scale.h"
 #include "song.h"
 #include "tempoclock.h"
@@ -279,6 +280,8 @@ static uint32_t pendingVersion = 0;
 static Live liveData{};
 static uint8_t mutes = 0;
 static int ledOverride = -1;
+static int selectReq = -1;  // v3.23: a "Select its CV" press the screen has not handled yet, 0-7
+static bool selectByButton = false;
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
@@ -352,9 +355,8 @@ static void task(void *) {
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
   uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
-  float oscHz[2] = {-1, -1}, oscAmp[2] = {-1, -1};  // v3.17: what the oscillators were told last
-  uint8_t oscShape[2] = {0, 0};
-  uint8_t prevGates = 0;          // v3.16: for the clock / reset edges of the gate inputs
+  bool padWas[patch::NUM_PADS] = {};  // v3.23: the sample pads' triggers at the last tick
+  uint8_t prevGates = 0;          // v3.16: for the edges of the gate inputs
   float audioLvl[2] = {0, 0};     // v3.16: audio in L / R level, 0..1 (10 Vpp = 1)
   bool audioGate[2] = {false, false};
   uint32_t audioReadMs = 0;
@@ -371,6 +373,7 @@ static void task(void *) {
   float prevMod[patch::NUM_OUT] = {};               // last tick's main output per module
   bool prevEor[patch::NUM_OUT] = {}, prevEoc[patch::NUM_OUT] = {};
   bool hadMod[patch::NUM_OUT] = {};  // last tick's jack voltages: a CV can modulate another CV
+  bool padsNew = false;
   int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
   TickType_t wake = xTaskGetTickCount();
@@ -393,6 +396,7 @@ static void task(void *) {
     if (pendingVersion != seenVersion) {
       Lock lk;
       cfg = pending;
+      padsNew = true;
       seenVersion = pendingVersion;
       for (int i = 0; i < patch::NUM_OUT; i++) {
         outputs[i].configure(cfg.out[i]);
@@ -406,6 +410,11 @@ static void task(void *) {
       lastVoct[0] = lastVoct[1] = NAN;  // rewrite the V/oct DACs
     }
 
+    if (padsNew) {
+      sampler::configure(cfg.pads);
+      padsNew = false;
+    }
+
     secMark(0);
     // 2. panel
     panel::State ps = panel::read();
@@ -413,58 +422,79 @@ static void task(void *) {
     prevMutesPressed = ps.mutes;
     // v3.20: what each button does (patch::BtnFunc). btnOn = the button's own on/off, which is
     // also the trigger source "Button n" and the cable source "Button n" (0 or 1).
-    static uint8_t btnLatch = 0;  // "Latch" buttons that are on
     static uint32_t tapMs = 0;    // last "Tap tempo" press
-    uint8_t muteMask = 0, btnOn = 0;
-    int btnTranspose = 0;  // semitones added by the Transpose buttons that are on now
-    for (int b = 0; b < 8; b++) {
-      const uint8_t bit = 1 << b;
-      const bool down = pressed & bit, held = ps.mutes & bit;
-      if (cfg.button[b].func != patch::BtnFunc::Latch && cfg.button[b].func != patch::BtnFunc::TransposeLatch)
-        btnLatch &= ~bit;  // so a button that gets a latching function later starts "off"
-      switch (cfg.button[b].func) {
-        case patch::BtnFunc::Mute: muteMask |= bit; if (held) btnOn |= bit; break;
-        case patch::BtnFunc::Gate: if (held) btnOn |= bit; break;
-        case patch::BtnFunc::Latch:
-          if (down) btnLatch ^= bit;
-          btnOn |= btnLatch & bit;
+    // v3.23: the 8 gate inputs run through the same code: a rising gate = a press, a high gate =
+    // held. So there are 16 "controls": 0-7 the buttons, 8-15 the gates.
+    static uint16_t latch = 0;       // "Latch" and "Transpose (on / off)" controls that are on
+    static uint8_t gateMutes = 0;    // CVs muted by a gate. Apart from `mutes`, which is saved to
+                                     // the flash: a gate can switch many times a second
+    const uint16_t held16 = ps.mutes | ps.gates << 8;
+    const uint16_t down16 = pressed | (ps.gates & ~prevGates) << 8;
+    uint8_t muteMask = 0;            // buttons that mute
+    uint16_t on16 = 0;
+    int btnTranspose = 0;  // semitones added by the Transpose controls that are on now
+    for (int k = 0; k < 16; k++) {
+      using F = patch::BtnFunc;
+      const uint16_t bit = 1 << k;
+      const int cv = k & 7;
+      const bool isGate = k >= 8, down = down16 & bit, held = held16 & bit;
+      const patch::ButtonCfg &c = isGate ? cfg.gateFn[cv] : cfg.button[cv];
+      if (c.func != F::Latch && c.func != F::TransposeLatch)
+        latch &= ~bit;  // so a control that gets a latching function later starts "off"
+      bool on = held;   // what the trigger "Button n" / "Gate n" and the cables see
+      switch (c.func) {
+        case F::Mute:
+          if (isGate) {
+            if (down) gateMutes ^= 1 << cv;
+          } else {
+            muteMask |= 1 << cv;
+          }
           break;
-        case patch::BtnFunc::SeqReset:
+        case F::Latch:
+          if (down) latch ^= bit;
+          on = latch & bit;
+          break;
+        case F::SeqReset:
           if (down) clk.resetPos();
-          if (held) btnOn |= bit;
           break;
-        case patch::BtnFunc::SeqRun:
+        case F::SeqRun:
           if (down) clk.setRunning(!clk.running());
-          if (clk.running()) btnOn |= bit;  // the LED shows "running"
+          if (!isGate) on = clk.running();  // the LED shows "running"
           break;
-        case patch::BtnFunc::TapTempo:
+        case F::TapTempo:
           if (down) {
             uint32_t now = millis(), d = now - tapMs;
             tapMs = now;
             // two taps 0.2..3 s apart = one quarter note (300..20 BPM)
             if (d >= 200 && d <= 3000) clk.setBpm(60000.0f / d);
           }
-          if (held) btnOn |= bit;
           break;
-        case patch::BtnFunc::Transpose:       // while held
-        case patch::BtnFunc::TransposeLatch:  // push = on, push again = off
-          if (down && cfg.button[b].func == patch::BtnFunc::TransposeLatch) btnLatch ^= bit;
-          if (cfg.button[b].func == patch::BtnFunc::Transpose ? held : (btnLatch & bit) != 0) {
-            btnTranspose += cfg.button[b].semis;  // several buttons add up
-            btnOn |= bit;
-          }
+        case F::Transpose:       // while held
+        case F::TransposeLatch:  // push = on, push again = off
+          if (down && c.func == F::TransposeLatch) latch ^= bit;
+          if (c.func == F::TransposeLatch) on = latch & bit;
+          if (on) btnTranspose += c.semis;  // several of them add up
           break;
-        case patch::BtnFunc::NextPatch:
-        case patch::BtnFunc::PrevPatch:
+        case F::NextPatch:
+        case F::PrevPatch:
           if (down) {
             Lock lk;
-            patchStep += cfg.button[b].func == patch::BtnFunc::NextPatch ? 1 : -1;
+            patchStep += c.func == F::NextPatch ? 1 : -1;
           }
-          if (held) btnOn |= bit;
           break;
-        default: break;
+        case F::Select:  // the screen jumps to this CV (ui_task.cpp picks it up)
+          if (down) {
+            Lock lk;
+            selectReq = cv;
+            selectByButton = !isGate;
+          }
+          break;
+        default: break;  // Gate, None: only the trigger
       }
+      if (on) on16 |= bit;
+      if (isGate && c.func != F::Mute) gateMutes &= ~(1 << cv);
     }
+    const uint8_t btnOn = on16 & 0xFF, gateOnMask = on16 >> 8;
 
     secMark(1);
     // 3. MIDI
@@ -543,7 +573,7 @@ static void task(void *) {
     bool srcRetrig[patch::TRIG_COUNT] = {};
     float srcVel[patch::TRIG_COUNT];
     for (int g = 0; g < 8; g++) {
-      srcTrig[g] = ps.gates & (1 << g);
+      srcTrig[g] = gateOnMask & (1 << g);  // the jack itself, or on / off for a Latch gate
       srcVel[g] = 1.0f;
     }
     uint32_t tc[3] = {v1.trigCount, two ? v2.trigCount : 0, v1.trigCount + (two ? v2.trigCount : 0)};
@@ -567,15 +597,6 @@ static void task(void *) {
     // "V/oct A / B": follow whatever plays that jack
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
-      if (f == patch::VoctFunc::Osc) {  // the oscillator: the gate of what plays its pitch
-        static const uint8_t OSC_TRIG[] = {(uint8_t)o, patch::TRIG_MIDI1, patch::TRIG_MIDI2, patch::TRIG_SEQ,
-                                           patch::TRIG_SEQ2};
-        uint8_t from = OSC_TRIG[cfg.osc[o].pitch < 5 ? cfg.osc[o].pitch : 0];
-        srcTrig[patch::TRIG_VOCTA + o] = srcTrig[from];
-        srcRetrig[patch::TRIG_VOCTA + o] = srcRetrig[from];
-        srcVel[patch::TRIG_VOCTA + o] = srcVel[from];
-        continue;
-      }
       int from = f == patch::VoctFunc::Seq      ? (o ? patch::TRIG_SEQ2 : patch::TRIG_SEQ)
                  : f == patch::VoctFunc::Voice1 ? patch::TRIG_MIDI1
                  : f == patch::VoctFunc::Voice2 ? patch::TRIG_MIDI2
@@ -612,7 +633,8 @@ static void task(void *) {
     for (int k = 0; k < patch::NUM_OUT; k++) {
       srcTrig[patch::TRIG_EOR1 + k] = prevEor[k];
       srcTrig[patch::TRIG_EOC1 + k] = prevEoc[k];
-      srcVel[patch::TRIG_EOR1 + k] = srcVel[patch::TRIG_EOC1 + k] = 1.0f;
+      srcTrig[patch::TRIG_HIGH1 + k] = prevMod[k] > 1.0f;
+      srcVel[patch::TRIG_EOR1 + k] = srcVel[patch::TRIG_EOC1 + k] = srcVel[patch::TRIG_HIGH1 + k] = 1.0f;
     }
 
     // 5. outputs
@@ -620,7 +642,7 @@ static void task(void *) {
     {
       Lock lk;
       mutes ^= pressed & muteMask;  // a Mute button press toggles that output
-      muted = mutes;
+      muted = mutes ^ gateMutes;
     }
     secMark(4);
     // 4b. internal cables: knob + amount x source, per module that has a cable plugged in
@@ -645,7 +667,7 @@ static void task(void *) {
         else if (ms >= (int)patch::ModSrc::Btn1 && ms <= (int)patch::ModSrc::Btn8)
           s = (btnOn >> (ms - (int)patch::ModSrc::Btn1)) & 1;  // a macro: 0, or 1 while on
         else if (ms >= (int)patch::ModSrc::Gate1 && ms <= (int)patch::ModSrc::Gate8)
-          s = (ps.gates >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
+          s = (gateOnMask >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
         if (!any[m.dst]) eff[m.dst] = cfg.out[m.dst];
         any[m.dst] = true;
         patch::OutCfg &e = eff[m.dst];
@@ -746,43 +768,13 @@ static void task(void *) {
     // 6. V/oct outputs played by a MIDI voice or the sequencer
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
-      if (f == patch::VoctFunc::Osc) {
-        // v3.17 oscillator: work out its frequency and level; voct.cpp makes the samples
-        const patch::OscCfg &oc = cfg.osc[o];
-        float hz = oc.hz;
-        int note = -1;
-        if (oc.pitch == 1 || oc.pitch == 2) {
-          const auto &vc = voices.voice(oc.pitch - 1);
-          note = midiNote(vc.note);
-        } else if (oc.pitch == 3 || oc.pitch == 4) {
-          note = seqIn(seqNote(oc.pitch - 3));
-        }
-        float semis = oc.octave * 12.0f + oc.fine / 100.0f;
-        if (oc.pitch == 1 || oc.pitch == 2) semis += bend * cfg.midi.bendRange;
-        if (note > 0) hz = 440.0f * exp2f((note - 69) / 12.0f);  // MIDI note 69 = A4 = 440 Hz
-        else if (note == 0) hz = 0;                                 // a rest in the sequence: silent
-        hz *= exp2f(semis / 12.0f);
-        float amp = oc.level;
-        if (oc.amp >= 1 && oc.amp <= 8) {  // a module is its VCA: 0 V = silent, 5 V = full
-          float a = modV[oc.amp - 1] / 5.0f;
-          amp *= a < 0 ? 0 : a > 1 ? 1 : a;
-        }
-        if (!voct::oscOn(o) || hz != oscHz[o] || amp != oscAmp[o] || oc.shape != oscShape[o]) {
-          voct::oscSet(o, true, hz, amp, oc.shape);
-          oscHz[o] = hz;
-          oscAmp[o] = amp;
-          oscShape[o] = oc.shape;
-        }
-        {  // v3.18: TIMBRE / COLOR, each knob + amount x a CV module (0..5 V -> 0..1)
-          const patch::OscTone &t = cfg.tone[o];
-          auto modOf = [&](uint8_t m) { return m >= 1 && m <= 8 ? modV[m - 1] / 5.0f : 0.0f; };
-          voct::oscTone(o, t.timbre + t.timbreAmt * modOf(t.timbreMod), t.color + t.colorAmt * modOf(t.colorMod));
-        }
-        l.voctV[o] = hz;  // for the screen: the frequency
+      if (f == patch::VoctFunc::Samples) {  // v3.23: sampler.cpp writes this jack
+        if (!voct::audioIsOn(o)) voct::audioOn(o, true);
+        l.voctV[o] = 0;
         continue;
       }
-      if (voct::oscOn(o)) {  // it was an oscillator: give the jack back
-        voct::oscSet(o, false, 0, 0, 0);
+      if (voct::audioIsOn(o)) {  // it played samples: give the jack back
+        voct::audioOn(o, false);
         voct::setVolts(o, voct::volts(o));  // the last voltage the drift loop / MIDI asked for
         lastVoct[o] = NAN;
       }
@@ -806,6 +798,14 @@ static void task(void *) {
     }
 
     secMark(8);
+    // 6b. v3.23 sample pads: a pad starts when its trigger goes up (or fires again while high)
+    for (int p = 0; p < patch::NUM_PADS; p++) {
+      const uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
+      const bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
+      if (cfg.pads[p].file[0] && ((high && !padWas[p]) || srcRetrig[t])) sampler::trigger(p, srcVel[t]);
+      padWas[p] = high;
+    }
+
     // 7. LEDs: mute state, or the tuner meter
     int ov;
     {
@@ -847,6 +847,7 @@ static void task(void *) {
     l.lateTicks = lateTicks;
     l.gates = ps.gates;
     l.mutes = muted;
+    l.savedMutes = muted ^ gateMutes;
     l.buttons = btnOn;
     l.voice[0] = v1;
     l.voice[1] = v2;
@@ -935,6 +936,14 @@ void toggleMute(int out) {
 }
 
 void setCalMute(bool on) { calMute = on; }
+
+int takeSelect(bool &byButton) {
+  Lock lk;
+  int cv = selectReq;
+  byButton = selectByButton;
+  selectReq = -1;
+  return cv;
+}
 
 int takePatchStep() {
   Lock lk;

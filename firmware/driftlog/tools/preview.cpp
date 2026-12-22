@@ -31,6 +31,9 @@ class FakeHost : public UiHost {
   void tunerClose(int, float) override {}
   void tunerLeds(int) override {}
   void toggleMute(int) override {}
+  bool muted(int) override { return false; }
+  std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
+  void samplePlay(int) override {}
   void screenOff() override {}
   // a made-up 29x29 "QR code" (finder squares + noise): only the layout matters here
   bool qr(const std::string &t, std::vector<uint8_t> &m, int &n) override {
@@ -55,7 +58,7 @@ class FakeHost : public UiHost {
   std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
   std::vector<PatchEntry> patchList() override {
     return {{"My bass", "Saved", false, -1}, {"Live set", "Saved", false, -1, 1}, {"Drum Machine", "Drums", true, 14, 0},
-            {"Euclid Polyrhythm", "Rhythmic", true, 15}, {"Osc Test Tone", "Utilities", true, 12}};
+            {"Euclid Polyrhythm", "Rhythmic", true, 15}, {"Sample Pads", "Drums", true, 12}};
   }
   void patchToggleInList(const PatchEntry &) override {}
   bool bipolar() override { return true; }
@@ -301,5 +304,36 @@ int main(int argc, char **argv) {
   }
   ui.draw(c, l);
   save(c, dir + "20_password.ppm");
+  // v3.23: samples on a V/oct jack, a pad, the gate functions, and a "Select its CV" button
+  s.voct[0] = patch::VoctFunc::Samples;
+  const char *kit[] = {"Kick", "Snare", "Hat closed", "Hat open"};
+  for (int i = 0; i < 4; i++) snprintf(s.pads[i].file, sizeof(s.pads[i].file), "%s", kit[i]);
+  l.padsOn = 1;
+  ui.home();
+  ui.turn(-20);
+  ui.turn(8);
+  ui.draw(c, l);
+  save(c, dir + "22_home_samples.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "23_samples.ppm");
+  ui.turn(2);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "24_pad.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "25_pad_file.ppm");
+  ui.showOutput(4);
+  ui.draw(c, l);
+  save(c, dir + "26_select_cv5.ppm");
+  ui.menu();
+  ui.turn(-20);
+  ui.draw(c, l);
+  save(c, dir + "27_menu.ppm");
+  ui.turn(4);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "28_gates.ppm");
   printf("ok\n");
 }

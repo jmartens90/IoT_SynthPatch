@@ -57,7 +57,10 @@ constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
 // or an LFO can trigger an envelope once per cycle.
 constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK = 11, TRIG_SEQ = 12, TRIG_SEQ2 = 13,
                   TRIG_VOCTA = 14, TRIG_VOCTB = 15, TRIG_EOR1 = 16, TRIG_EOC1 = 24, TRIG_AUDIO_L = 32,
-                  TRIG_AUDIO_R = 33, TRIG_BTN1 = 34, TRIG_COUNT = 42;  // v3.20: the 8 panel buttons
+                  TRIG_AUDIO_R = 33, TRIG_BTN1 = 34,  // v3.20: the 8 panel buttons
+                  TRIG_HIGH1 = 42,  // v3.23: "CV n high" = module n's output is above 1 V, so a
+                                    // Drums, Clock or Logic module can trigger a sample or an envelope
+                  TRIG_COUNT = 50;
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -67,7 +70,8 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
-    "Button 5", "Button 6", "Button 7", "Button 8"};
+    "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
+    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -76,7 +80,8 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
     "CV 8 end of cycle", "Audio in L", "Audio in R", "Button 1", "Button 2", "Button 3", "Button 4",
-    "Button 5", "Button 6", "Button 7", "Button 8"};
+    "Button 5", "Button 6", "Button 7", "Button 8", "CV 1 high", "CV 2 high", "CV 3 high", "CV 4 high",
+    "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high"};
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -97,44 +102,10 @@ struct OutCfg {
 };
 
 // What a V/oct output (J23 = A, J22 = B) does.
-// v3.17 "Oscillator": the jack becomes an audio oscillator (see OscCfg), for a second voice
-// straight into a filter / VCA, or as a sub oscillator next to a VCO.
-enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Osc, COUNT };
-constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Oscillator"};
-
-// The V/oct jack as an audio oscillator (v3.17). A fast task (voct.cpp) writes the DAC
-// 20,000 times a second; the engine tells it the frequency and the level every 1 ms.
-//   pitch: Fixed = the `hz` setting; else the note of a MIDI voice or a sequencer voice
-//   (+ octave + fine, and pitch bend for MIDI)
-//   amp:   0 = always at `level`; 1..8 = CV module 1..8 works as its VCA (5 V = full level),
-//          so an envelope on that module shapes every note
-//   level: peak volts (5 = 10 Vpp, the usual Eurorack audio level)
-// v3.18: the 10 models of oscmodels.h (Braids-style macro oscillator), same order
-constexpr const char *OSC_SHAPE_NAMES[] = {"Sine", "Triangle", "Saw",   "Square", "Morph",
-                                           "Wavefold", "FM",    "Sync",  "Swarm",  "Noise"};
-constexpr int OSC_SHAPE_COUNT = 10;
-constexpr const char *OSC_PITCH_NAMES[] = {"Fixed Hz", "MIDI voice 1", "MIDI voice 2", "Sequencer 1", "Sequencer 2"};
-constexpr const char *OSC_AMP_NAMES[] = {"Always on", "Module 1", "Module 2", "Module 3", "Module 4",
-                                         "Module 5", "Module 6", "Module 7", "Module 8"};
-struct OscCfg {
-  uint8_t shape = 0;
-  uint8_t pitch = 1;  // OSC_PITCH_NAMES
-  uint8_t amp = 0;    // OSC_AMP_NAMES
-  int8_t octave = 0;  // -3..+3
-  float hz = 220.0f;
-  float fine = 0.0f;  // cents, -100..+100
-  float level = 4.0f; // volts peak
-};
-
-// v3.18: the two knobs of every oscillator model (see oscmodels.h for what they do per model),
-// each with an optional CV module as modulation: knob + amount x (module volts / 5)
-struct OscTone {
-  float timbre = 0.5f, color = 0.5f;  // 0..1
-  uint8_t timbreMod = 0, colorMod = 0;  // OSC_AMP_NAMES: 0 = none, 1..8 = module 1..8
-  float timbreAmt = 0.5f, colorAmt = 0.5f;  // -1..+1
-};
-constexpr const char *OSC_MOD_NAMES[] = {"None", "Module 1", "Module 2", "Module 3", "Module 4",
-                                         "Module 5", "Module 6", "Module 7", "Module 8"};
+// v3.23 "Samples": the jack plays drum samples from the SD card (see SampleCfg). It took the place
+// of the v3.17 oscillator, so a saved patch that used that one now gives a silent sample jack.
+enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples, COUNT };
+constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples"};
 
 // v3.19: the rhythm and logic modes (rhythm.h). One per output.
 //   Euclid: `hits` spread over `steps`, moved by `rotate`, each step = the output's note length
@@ -281,25 +252,42 @@ struct ScreenCfg {
 constexpr uint16_t AUTO_OFF_MIN[] = {0, 1, 5, 15, 60};  // 0 = never
 constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "60 min"};
 
-// v3.20: what each of the 8 buttons under the CV jacks does. "Mute" is the old behaviour.
+// v3.20: what each of the 8 buttons under the CV jacks does. v3.23: the 8 gate inputs choose from
+// the same list, where a rising gate counts as a press and a high gate as holding the button.
+// Buttons start as "Select its CV" (the screen jumps to that output), gates as "Trigger only".
 // Every button is also a trigger source ("Button n") and a cable source ("Button n", 0 or 1),
 // so a button can start an envelope, or act as a macro that turns several knobs at once.
 enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, Transpose, NextPatch, PrevPatch,
                                TransposeLatch,  // v3.22
+                               Select, None,    // v3.23
                                COUNT };
 constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
                                           "Seq reset",      "Seq run / stop",    "Tap tempo",
                                           "Transpose (held)", "Next patch",      "Previous patch",
-                                          "Transpose (on / off)"};
+                                          "Transpose (on / off)", "Select its CV", "Trigger only"};
 static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
 struct ButtonCfg {
-  BtnFunc func = BtnFunc::Mute;
+  BtnFunc func = BtnFunc::Select;
   int8_t semis = 12;  // v3.22, for the Transpose functions: how far, in semitones (12 = an octave)
   uint8_t pad[2] = {0, 0};
 };
 
+// v3.23: 8 sample pads. A pad plays one WAV file (/samples/<file>.wav on the SD card) when its
+// trigger goes high, on a V/oct jack that is set to "Samples". See sampler.h.
+constexpr int NUM_PADS = 8;
+constexpr int SAMPLE_NAME_MAX = 24;  // with the closing 0
+constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both"};
+struct SampleCfg {
+  char file[SAMPLE_NAME_MAX] = "";  // without ".wav", "" = empty pad
+  uint8_t trigger = 0;  // TRIG_... (the clock = every quarter note)
+  uint8_t out = 0;      // PAD_OUT_NAMES
+  int8_t semis = 0;     // tuning, -24..+24
+  uint8_t pad = 0;
+  float level = 0.8f;   // 0..1 (1 = 5 V peak)
+};
+
 // v3.22: a second, independent 16-step sequencer. While it is on it plays voice 2 (the trigger
-// "Sequencer 2", V/oct B on Seq, oscillator pitch "voice 2"). While it is off, voice 2 follows
+// "Sequencer 2", V/oct B on Seq). While it is off, voice 2 follows
 // sequencer 1 (the same steps, or the second voice of a song), as before.
 struct Seq2Cfg {
   uint8_t on = 0;
@@ -326,11 +314,13 @@ struct Settings {
   ScaleCfg scale;           // v3.13, quantizing in key
   PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
   GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
-  OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator
-  OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs
+  uint32_t unused[18] = {}; // was the v3.17 oscillator. It stays, so what comes after it keeps its
+                            // place in the settings that are already saved in the flash
   RhythmCfg rhythm[NUM_OUT];  // v3.19, Euclid / Drums / Logic
   ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do
-  Seq2Cfg seq2;               // v3.22, second sequencer. New settings go below, at the END.
+  Seq2Cfg seq2;               // v3.22, second sequencer
+  ButtonCfg gateFn[NUM_OUT];  // v3.23, what the gate inputs do besides triggering
+  SampleCfg pads[NUM_PADS];   // v3.23, drum samples. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -356,12 +346,17 @@ struct Settings {
     for (auto &m : mods) m = ModRoute{};  // no internal cables
     scale = ScaleCfg{};                    // chromatic
     gatein = GateInCfg{};                  // gates only trigger modules
-    osc[0] = osc[1] = OscCfg{};
-    osc[1].pitch = 2;                      // B follows MIDI voice 2
-    tone[0] = tone[1] = OscTone{};
     for (auto &r : rhythm) r = RhythmCfg{};
     for (auto &b : button) b = ButtonCfg{};
     seq2 = Seq2Cfg{};
+    for (auto &g : gateFn) {
+      g = ButtonCfg{};
+      g.func = BtnFunc::None;
+    }
+    for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
+      pads[i] = SampleCfg{};
+      pads[i].trigger = (uint8_t)i;
+    }
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;
@@ -379,21 +374,21 @@ struct Settings {
 // The part of the settings that belongs to a patch (not the screen, WiFi or calibration).
 // The web page, patch loads and "New patch" all use this ONE list. Add every new patch setting
 // here too: until v3.22 there were two lists, and the one in ui_task.cpp missed the gate inputs,
-// the oscillators, the rhythm modules and the buttons, so changes from the web page got lost.
-// buttons = false keeps the button functions of `to`.
+// the rhythm modules and the buttons, so changes from the web page got lost.
+// buttons = false keeps the button and gate functions of `to`.
 inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   for (int i = 0; i < NUM_OUT; i++) {
     to.out[i] = from.out[i];
     to.port[i] = from.port[i];
     to.rhythm[i] = from.rhythm[i];
-    if (buttons) to.button[i] = from.button[i];
+    if (buttons) {
+      to.button[i] = from.button[i];
+      to.gateFn[i] = from.gateFn[i];
+    }
   }
   for (int i = 0; i < NUM_MODS; i++) to.mods[i] = from.mods[i];
-  for (int o = 0; o < 2; o++) {
-    to.voct[o] = from.voct[o];
-    to.osc[o] = from.osc[o];
-    to.tone[o] = from.tone[o];
-  }
+  for (int i = 0; i < NUM_PADS; i++) to.pads[i] = from.pads[i];
+  for (int o = 0; o < 2; o++) to.voct[o] = from.voct[o];
   to.midi = from.midi;
   to.clock = from.clock;
   to.seq = from.seq;

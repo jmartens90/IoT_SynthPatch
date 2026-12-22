@@ -32,6 +32,7 @@ struct UiLive {
   uint8_t stage[patch::NUM_OUT] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
   float hz[patch::NUM_OUT] = {};       // LFO rate now
   uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
+  uint8_t padsOn = 0;    // v3.23: bit n = sample pad n sounds now
   bool voiceGate[2] = {};
   uint8_t voiceNote[2] = {60, 60}, voiceVel[2] = {};
   uint8_t voices = 2, modWheel = 0;
@@ -103,6 +104,9 @@ class UiHost {
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual void toggleMute(int out) = 0;
+  virtual bool muted(int out) = 0;
+  virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
+  virtual void samplePlay(int pad) = 0;                // try a pad, 0..7
   virtual void screenOff() = 0;
   // QR code of `text`: size x size modules, mods[y * size + x] = 1 for a dark square
   virtual bool qr(const std::string &text, std::vector<uint8_t> &mods, int &size) = 0;
@@ -275,6 +279,7 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
+  void showOutput(int cv);  // v3.23: straight to the home page of CV 1..8 (0..7)
 
   void draw(Canvas &c, const UiLive &l);
 
@@ -290,7 +295,7 @@ class Ui {
   Page *tunerPage() const { return tuner_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
-  Page *oscPage() const { return osc_; }
+  Page *samplesPage() const { return samples_; }
   Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
@@ -304,7 +309,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *osc_ = nullptr;
+       *samples_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

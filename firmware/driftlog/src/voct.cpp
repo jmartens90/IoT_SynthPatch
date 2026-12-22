@@ -7,7 +7,6 @@
 #include <soc/spi_struct.h>
 #include <xtensa/core-macros.h>
 
-#include "oscmodels.h"
 #include "pins.h"
 
 namespace voct {
@@ -21,7 +20,7 @@ static void taskBusLeave();
 struct BusLock {
   BusLock() {
     xSemaphoreTake(busMtx, portMAX_DELAY);
-    taskBusEnter();  // keeps the oscillator interrupt off the bus (see below)
+    taskBusEnter();  // keeps the audio interrupt off the bus (see below)
   }
   ~BusLock() {
     taskBusLeave();
@@ -111,41 +110,37 @@ void begin() {
   setVolts(1, 0);
 }
 
-// ---------------------------------------------------------------- V/oct oscillator (v3.18)
-// Two parts, like Mutable Instruments Braids:
-//   1. the task "synth" (core 0) makes the samples in blocks of 32 with oscmodels.h. It may use
-//      floats and take its time: a ring buffer of 256 samples (12.8 ms) is ahead of the output.
+// ---------------------------------------------------------------- audio on the V/oct jacks (v3.23)
+// Drum samples (sampler.cpp) come out of the 16-bit DAC. Two parts work together:
+//   1. the task "synth" (core 0) asks sampler::render() for blocks of 32 samples. It may use
+//      floats and take its time: a ring buffer of 128 samples (6 ms) is ahead of the output.
 //   2. the timer interrupt (core 1, 20,000 times a second) only takes the next sample out of
 //      the ring and writes it to the DAC8562 through the SPI registers (10 MHz). It is tiny, so
 //      nothing can delay it much, and it never uses floats (not allowed in an interrupt).
-// History: 3.17 woke a task per sample (froze core 1); 3.17.2 made the sample inside the
-// interrupt on core 0, where the screen task delayed it (plops); 3.17.8 moved it to core 1.
+// Both only run while something plays. Between two hits the timer is off, so the web page, the
+// screen and the CV outputs have the whole module to themselves. That is the big difference with
+// the oscillator of v3.17..3.22, which used this path all the time.
 //   - if a task is using the SPI bus just then, the sample waits and that task writes it when
 //     it lets go (BusLock), unless it is already out of date
 namespace {
 constexpr int BLOCK = 32;    // samples made at once
-constexpr int RING = 256;    // samples in the ring (a power of 2)
-struct Osc {
-  volatile bool on = false;
-  volatile float hz = 0;      // asked for by the engine
-  volatile float amp = 0;     // volts peak
-  volatile float timbre = 0.5f, color = 0.5f;
-  volatile uint8_t model = 0;
+constexpr int RING = 128;    // samples in the ring (a power of 2)
+struct Jack {
+  volatile bool on = false;   // this jack plays samples
   volatile uint8_t dac = 0;   // DAC8562 channel (0 = A, 1 = B), after the pairing swap
-  float ampNow = 0;           // glided level (task only)
-  oscmodels::Osc gen;         // task only
 };
-Osc osc[2];
+Jack jacks[2];
 uint32_t ring[RING];          // one frame = code A (low 16 bits) + code B (high 16 bits)
 volatile uint32_t wr = 0, rd = 0;
 uint32_t lastFrame = 0;
+AudioRender renderFn = nullptr;
 TaskHandle_t synthTask = nullptr;
-hw_timer_t *oscTimer = nullptr;
+hw_timer_t *audioTimer = nullptr;
 volatile spi_dev_t *spiDev = nullptr;  // the bus's registers
 uint32_t div10 = 0;                    // SPI clock register value for 10 MHz
-volatile uint32_t oscSkips = 0, underruns = 0;
-volatile uint32_t oscLoadPct = 0;  // share of core 0 the synth task used in the last second
-bool timerRunning = false;
+volatile uint32_t underruns = 0;
+volatile bool timerRunning = false;
+volatile bool halted = false;          // set for a firmware update: stays off until the restart
 volatile int taskBus = 0, isrBus = 0;  // who is using the SPI bus (see BusLock)
 // a sample the interrupt could not write because a task had the bus (bit 16 = waiting)
 volatile uint32_t pend[2] = {0, 0};
@@ -153,7 +148,7 @@ volatile uint32_t pendTick[2] = {0, 0};  // which timer tick that sample belongs
 volatile uint32_t tickN = 0;
 }  // namespace
 static void IRAM_ATTR spiFrame(uint32_t w);
-static void IRAM_ATTR dacModeForOsc();
+static void IRAM_ATTR dacModeForAudio();
 
 // A task's BusLock also says "I'm on the bus" so the interrupt keeps its hands off, and waits
 // for an interrupt that is already halfway through its frame (at most a few microseconds).
@@ -170,18 +165,18 @@ static void taskBusLeave() {
     if (!(p & 0x10000)) continue;
     if (tickN - pendTick[ch] > 1) continue;  // out of date: the next sample is already due
     if (!modeSet) {
-      dacModeForOsc();
+      dacModeForAudio();
       modeSet = true;
     }
     GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;
-    spiFrame(((uint32_t)(0x18 | osc[ch].dac) << 16) | (p & 0xFFFF));
+    spiFrame(((uint32_t)(0x18 | jacks[ch].dac) << 16) | (p & 0xFFFF));
     GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;
   }
   __sync_synchronize();
   taskBus = 0;
 }
 
-static void IRAM_ATTR dacModeForOsc() {
+static void IRAM_ATTR dacModeForAudio() {
   spiDev->clock.val = div10;
   spiDev->misc.ck_idle_edge = 0;  // SPI mode 1, like the DAC8562 wants
   spiDev->user.ck_out_edge = 1;
@@ -199,7 +194,7 @@ static void IRAM_ATTR spiFrame(uint32_t w) {
   }
 }
 
-static void IRAM_ATTR onOscTimer() {
+static void IRAM_ATTR onAudioTimer() {
   tickN++;
   uint32_t frame = lastFrame;
   if (rd != wr) {
@@ -214,25 +209,24 @@ static void IRAM_ATTR onOscTimer() {
   } else {
     underruns++;  // the task fell behind: hold the last sample
   }
-  bool act[2] = {osc[0].on, osc[1].on};
+  bool act[2] = {jacks[0].on, jacks[1].on};
   uint16_t code[2] = {(uint16_t)frame, (uint16_t)(frame >> 16)};
   // claim the bus, unless a task has it
   isrBus = 1;
   __sync_synchronize();
   if (taskBus) {
     isrBus = 0;
-    oscSkips++;
     for (int ch = 0; ch < 2; ch++)
       if (act[ch]) {
         pendTick[ch] = tickN;
         pend[ch] = 0x10000u | code[ch];  // the task writes it when it is done
       }
   } else {
-    dacModeForOsc();
+    dacModeForAudio();
     for (int ch = 0; ch < 2; ch++) {
       if (!act[ch]) continue;
       GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;  // chip select low
-      spiFrame(((uint32_t)(0x18 | osc[ch].dac) << 16) | code[ch]);  // write + update DAC A or B
+      spiFrame(((uint32_t)(0x18 | jacks[ch].dac) << 16) | code[ch]);  // write + update DAC A or B
       GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;  // high: the DAC takes the value
       pend[ch] = 0;
     }
@@ -241,109 +235,103 @@ static void IRAM_ATTR onOscTimer() {
   }
 }
 
-// The synth task: keeps the ring full, one block at a time.
+// -1..+1 -> DAC code. The middle of the wave is 5 V on the 0..10 V scale: 0 V at the jack when
+// SW3 is at -5..+5 V (the switch subtracts 5 V after the DAC), +5 V when it is at 0..10 V.
+static uint16_t audioCode(int dac, float x) {
+  float c = calA[dac] * (5.0f + 5.0f * x) + calB[dac];
+  return (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : (int32_t)(c + 0.5f));
+}
+
+static void makeBlock(const float *a, const float *b) {
+  const float *in[2] = {a, b};
+  uint16_t codes[2][BLOCK];
+  for (int ch = 0; ch < 2; ch++) {
+    int d = jacks[ch].dac;
+    for (int i = 0; i < BLOCK; i++) codes[ch][i] = audioCode(d, in[ch][i]);
+  }
+  for (int i = 0; i < BLOCK; i++) ring[(wr + i) & (RING - 1)] = codes[0][i] | ((uint32_t)codes[1][i] << 16);
+  __sync_synchronize();  // the samples must be in the ring before `wr` says so
+  wr += BLOCK;
+}
+
+// The synth task: sleeps until audioWake(), then keeps the ring full until all is silent again.
 static void synthLoop(void *) {
-  float buf[2][BLOCK];
-  uint32_t busyUs = 0, winStart = micros();
+  float a[BLOCK], b[BLOCK];
   for (;;) {
-    while (wr - rd <= RING - BLOCK) {
-      uint32_t t0 = micros();
-      uint16_t codes[2][BLOCK];
-      for (int ch = 0; ch < 2; ch++) {
-        Osc &o = osc[ch];
-        if (!o.on) {
-          for (int i = 0; i < BLOCK; i++) codes[ch][i] = 0;
-          continue;
-        }
-        o.gen.render(buf[ch], BLOCK, o.hz, (float)OSC_RATE, o.model, o.timbre, o.color);
-        int d = o.dac;
-        float target = o.amp;
-        for (int i = 0; i < BLOCK; i++) {
-          o.ampNow += (target - o.ampNow) * 0.03f;  // level glides (~1.6 ms): no clicks
-          // the middle of the wave is code-scale 5 V: 0 V at the jack when bipolar (SW3
-          // subtracts 5 V after the DAC), +5 V when unipolar
-          float c = calA[d] * (5.0f + o.ampNow * buf[ch][i]) + calB[d];
-          codes[ch][i] = (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : (int32_t)(c + 0.5f));
-        }
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (halted || !(jacks[0].on || jacks[1].on) || !renderFn(a, b, BLOCK)) continue;  // nothing to play
+    rd = wr = 0;  // the timer is off now, so nobody else looks at these
+    makeBlock(a, b);
+    int silent = 0;  // samples of silence made since the last sound
+    while (!halted && silent <= RING) {  // until the ring holds nothing but silence
+      while (wr - rd <= RING - BLOCK) {
+        silent = renderFn(a, b, BLOCK) ? 0 : silent + BLOCK;
+        makeBlock(a, b);
       }
-      for (int i = 0; i < BLOCK; i++) ring[(wr + i) & (RING - 1)] = codes[0][i] | ((uint32_t)codes[1][i] << 16);
-      __sync_synchronize();
-      wr += BLOCK;
-      busyUs += micros() - t0;
+      if (!timerRunning) {
+        timerWrite(audioTimer, 0);
+        timerRunning = true;
+        timerAlarmEnable(audioTimer);
+      }
+      ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(3));  // until the ring is half empty
     }
-    uint32_t now = micros();
-    if (now - winStart >= 1000000) {
-      oscLoadPct = busyUs / ((now - winStart) / 100);
-      busyUs = 0;
-      winStart = now;
-    }
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5));  // until the ring is half empty
+    timerAlarmDisable(audioTimer);
+    vTaskDelay(1);  // an interrupt that was already on its way is done after this
+    timerRunning = false;
+    xTaskNotifyGive(synthTask);  // a hit in the last few microseconds: look once more
   }
 }
 
 // runs on core 1 (through esp_ipc), so the timer interrupt is placed on core 1. On core 0 the
 // screen task kept delaying it: rhythmic plops that stopped with the screen off (3.17.7).
 static void startTimerOnCore1(void *) {
-  oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
+  audioTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
   // IRAM flag = the interrupt keeps running while the flash is being written (log, settings);
   // level 3 = the highest level a C function may use
-  timerAttachInterruptFlag(oscTimer, &onOscTimer, false, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
-  timerAlarmWrite(oscTimer, 1000000 / OSC_RATE, true);
+  timerAttachInterruptFlag(audioTimer, &onAudioTimer, false, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
+  timerAlarmWrite(audioTimer, 1000000 / AUDIO_RATE, true);
 }
 
-static bool halted = false;  // set for a firmware update: the oscillator stays off
-
-void oscHalt() {
+void audioHalt() {
   halted = true;
-  osc[0].on = osc[1].on = false;
+  jacks[0].on = jacks[1].on = false;
   pend[0] = pend[1] = 0;
-  if (oscTimer && timerRunning) timerAlarmDisable(oscTimer);
-  timerRunning = false;
+  if (audioTimer) timerAlarmDisable(audioTimer);
 }
 
-void oscSet(int ch, bool on, float hz, float amp, uint8_t model) {
+void audioBegin(AudioRender fn) { renderFn = fn; }
+
+static void centre(int ch) {  // the jack at rest: the middle of the wave
+  jacks[ch].dac = dacCh(ch);
+  dac8562(0x18 | jacks[ch].dac, audioCode(jacks[ch].dac, 0));
+}
+
+void audioOn(int ch, bool on) {
   ch &= 1;
-  if (halted) return;
-  if (!oscTimer) {  // first use: the SPI registers, the synth task and the timer
+  if (halted || !renderFn || on == jacks[ch].on) return;
+  if (on && !audioTimer) {  // first use: the SPI registers, the timer and the synth task
     spiDev = *(volatile spi_dev_t **)bus.bus();  // first member of Arduino's spi_t
     div10 = spiFrequencyToClockDiv(10000000);
-    oscmodels::sine();  // build the table now, not in the middle of the first block
-    xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 4, &synthTask, 0);
     esp_ipc_call_blocking(1, startTimerOnCore1, nullptr);
-    if (!oscTimer) return;
+    if (!audioTimer) return;
+    xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 4, &synthTask, 0);
   }
-  if (hz < 0) hz = 0;
-  if (hz > OSC_RATE * 0.4f) hz = OSC_RATE * 0.4f;
-  if (amp < 0) amp = 0;
-  if (amp > 5.0f) amp = 5.0f;
-  osc[ch].dac = dacCh(ch);
-  osc[ch].hz = hz;
-  osc[ch].amp = amp;
-  osc[ch].model = model < oscmodels::COUNT ? model : 0;
-  if (on && !osc[ch].on) osc[ch].ampNow = 0;  // fade in from silence
-  osc[ch].on = on;
+  if (on) centre(ch);
+  jacks[ch].on = on;
   if (!on) pend[ch] = 0;  // a waiting sample must not overwrite the normal V/oct voltage
-  bool any = osc[0].on || osc[1].on;
-  if (any && !timerRunning) timerAlarmEnable(oscTimer);
-  if (!any && timerRunning) timerAlarmDisable(oscTimer);
-  timerRunning = any;
 }
-void oscTone(int ch, float timbre, float color) {
-  osc[ch & 1].timbre = oscmodels::clamp01(timbre);
-  osc[ch & 1].color = oscmodels::clamp01(color);
+void audioWake() {
+  if (synthTask) xTaskNotifyGive(synthTask);
 }
-bool oscOn(int ch) { return osc[ch & 1].on; }
-float oscHz(int ch) { return osc[ch & 1].on ? osc[ch & 1].hz : 0; }
-uint32_t oscSkipped() { return oscSkips; }
-uint32_t oscUnderruns() { return underruns; }
-uint32_t oscLoad() { return oscLoadPct; }
-uint32_t oscRate() { return OSC_RATE; }
+bool audioIsOn(int ch) { return jacks[ch & 1].on; }
+bool audioPlaying() { return timerRunning; }
+uint32_t audioUnderruns() { return underruns; }
 
 void setVolts(int ch, float v) {
   ch &= 1;
   v = constrain(v, minVolts(), maxVolts());
   lastV[ch] = v;
-  if (osc[ch].on) return;  // the oscillator owns this jack now
+  if (jacks[ch].on) return;  // the samples own this jack now
   float scale = bi ? v + 5.0f : v;  // SW3 = VREF_BUF subtracts 5 V after the DAC
   int d = dacCh(ch);
   long code = lroundf(calA[d] * scale + calB[d]);  // the calibration belongs to the jack
@@ -363,6 +351,8 @@ void setBipolar(bool b) {
   }
   setVolts(0, lastV[0]);
   setVolts(1, lastV[1]);
+  for (int ch = 0; ch < 2; ch++)
+    if (jacks[ch].on) centre(ch);
 }
 bool bipolar() { return bi; }
 
@@ -375,6 +365,8 @@ void setSwapped(bool s) {
   }
   setVolts(0, lastV[0]);  // each channel's voltage moves to its new jack
   setVolts(1, lastV[1]);
+  for (int ch = 0; ch < 2; ch++)
+    if (jacks[ch].on) centre(ch);
 }
 bool swapped() { return swap_; }
 const char *jack(int ch) { return dacCh(ch & 1) == 0 ? "J23" : "J22"; }
@@ -386,10 +378,10 @@ void setCv(int i, float v) {
   v = constrain(v, cvMin(i), cvMax(i));
   long code = constrain(lroundf(cvCal[i].a * v + cvCal[i].b), 0L, 4095L);
   if (code == lastCode[i]) return;  // unchanged: save the bus time
-  // v3.17.4: while an oscillator runs, every CV frame on the shared bus can be heard as a tiny
+  // v3.17.4: while audio plays, every CV frame on the shared bus can be heard as a tiny
   // click on the audio. So small changes (LFOs, slow envelopes) are written at most every 4 ms;
   // big jumps (gates, envelope attacks) still go out at once.
-  if (osc[0].on || osc[1].on) {
+  if (timerRunning) {
     static uint32_t lastMs[8];
     uint32_t now = millis();
     if (now - lastMs[i] < 4 && abs(code - lastCode[i]) < 200) return;

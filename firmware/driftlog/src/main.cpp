@@ -36,13 +36,14 @@
 #include "secrets.h"
 #include "sht45.h"
 #include "tuner.h"
+#include "sampler.h"
 #include "ui_task.h"
 #include "voct.h"
 #include "web.h"
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.22";
+const char *FW_VERSION = "driftlog-3.23";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -238,12 +239,12 @@ static void command(String line) {
 // ---------------------------------------------------------------- setup / loop
 static bool otaRestart = false;
 
-// v3.17.5: a firmware update gets the whole module to itself. The oscillator, the engine (CV
+// v3.17.5: a firmware update gets the whole module to itself. The samples, the engine (CV
 // outs, sequencer), the screen, the frequency counter and the drift loop all stop; the jacks keep
 // their last voltage. The module restarts after the update, and also when it fails.
 void freezeForUpdate() {
   datalog::flush();  // nothing in RAM gets lost
-  voct::oscHalt();
+  voct::audioHalt();
   if (controlHandle) vTaskSuspend(controlHandle);
   for (const char *name : {"mod", "ui", "freq"}) {
     TaskHandle_t t = xTaskGetHandle(name);
@@ -319,6 +320,7 @@ void setup() {
   heapMark("freq");
 
   // Front panel: settings from flash (loaded above) -> engine (CV outs, MIDI) -> screen task
+  sampler::begin();  // drum samples on the V/oct jacks
   modengine::begin(cfg);
   heapMark("engine");
   ui_task::start();

@@ -25,6 +25,7 @@ struct Live {
   uint8_t trig;               // bit n = trigger of output n is high
   uint8_t gates;              // bit n = gate jack n is high
   uint8_t mutes;              // bit n = output n muted
+  uint8_t savedMutes;         // the same without what the gate inputs muted (v3.23)
   uint8_t buttons;            // bit n = button n is on (held, latched, ...; v3.20)
   uint8_t eor, eoc;           // bit n = module n's end-of-rise / end-of-cycle gate is high (v3.14)
   VoiceAllocator::Voice voice[2];
@@ -69,6 +70,8 @@ void setMutes(uint8_t mask);  // at boot: the saved mutes
 void setLedOverride(int mask);
 // VCO calibration: hold all CV outputs at 0 V (the modulators keep running silently).
 void setCalMute(bool on);
+// v3.23: the CV (0-7) whose "Select its CV" button or gate was pressed since the last call, else -1
+int takeSelect(bool &byButton);
 int takePatchStep();  // v3.20: +n / -n Next / Previous patch presses since the last call (then 0)
 
 }  // namespace modengine

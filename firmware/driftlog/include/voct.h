@@ -24,22 +24,18 @@ constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, tr
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);
 float cvMax(int i);
-// v3.17: a V/oct channel as an audio oscillator. Since 3.18 a task makes the samples in blocks
-// (oscmodels.h, 10 models) and a timer interrupt (core 1) plays them out of a ring buffer,
-// 20,000 samples a second, straight to the DAC8562 (only while one is on).
-// hz = frequency, amp = peak volts around the middle of the jack's range (0 V on -5..+5,
-// 5 V on 0..10), model = oscmodels::NAMES (0 sine ... 9 noise). on = false gives the jack back
-// to setVolts().
-void oscSet(int ch, bool on, float hz, float amp, uint8_t model);  // model: oscmodels::NAMES
-void oscHalt();  // both off for good (until restart): used before a firmware update
-bool oscOn(int ch);
-float oscHz(int ch);    // frequency now, 0 = off or silent
-uint32_t oscSkipped();  // samples a task had to write for the interrupt (bus busy), since boot
-uint32_t oscUnderruns();  // v3.18: samples the synth task was too late for (should stay 0)
-void oscTone(int ch, float timbre, float color);  // v3.18: the model's two knobs, 0..1
-uint32_t oscLoad();     // % of core 0 the synth task used in the last second
-uint32_t oscRate();     // samples per second (20000)
-constexpr uint32_t OSC_RATE = 20000;  // samples per second
+// v3.23: audio on a V/oct channel, for the drum samples. A task asks the render function for
+// blocks of samples and a timer interrupt (core 1) plays them out of a ring buffer, AUDIO_RATE
+// samples a second, straight to the DAC8562. Both sleep while nothing plays.
+constexpr uint32_t AUDIO_RATE = 20000;
+using AudioRender = bool (*)(float *a, float *b, int n);  // fills n samples (-1..+1) per channel; false = silence
+void audioBegin(AudioRender fn);   // once, at start-up
+void audioOn(int ch, bool on);     // true: the jack is for audio; false: back to setVolts()
+bool audioIsOn(int ch);
+void audioWake();                  // something starts to play: ask the render function again
+bool audioPlaying();
+uint32_t audioUnderruns();         // samples the task was too late for, since boot (should stay 0)
+void audioHalt();                  // off until the restart: used before a firmware update
 // Mute LEDs DS4..DS11 (bit 0 = above CV1 ... bit 7 = above CV8)
 void setLeds(uint8_t mask);
 

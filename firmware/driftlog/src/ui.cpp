@@ -237,7 +237,7 @@ class HomePage : public Page {
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
     ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage()
-            : f == VoctFunc::Osc   ? ui.oscPage() : ui.midiPage());
+            : f == VoctFunc::Samples ? ui.samplesPage() : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
@@ -247,6 +247,7 @@ class HomePage : public Page {
       ui.push(ui.outputPage(sel_));
       return true;
     }
+    if (ui.settings().voct[sel_ - NUM_OUT] == patch::VoctFunc::Samples) return false;  // no pitch
     msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
     msgFrames_ = 50;  // ~2 s
     return true;
@@ -265,8 +266,9 @@ class HomePage : public Page {
       drawVoct(c, l, ui.settings(), o);
       // The recenter offset, and how to set it
       float off = l.drift[o].offsetV * 1200.0f;
-      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
-             col::DIM, Font::Small);
+      if (ui.settings().voct[o] != patch::VoctFunc::Samples)  // samples have no pitch to recenter
+        c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
+               col::DIM, Font::Small);
     }
     if (msgFrames_ > 0) {
       msgFrames_--;
@@ -274,6 +276,11 @@ class HomePage : public Page {
     }
   }
 
+  // v3.23: a "Select its CV" button. An edit that was open is kept, like walking through it.
+  void show(int cv) {
+    edit_ = 0;
+    sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
+  }
   // Back while editing = cancel: the output goes back to how it was before the first push.
   bool back(Ui &ui) override {
     if (!edit_) return false;
@@ -476,13 +483,20 @@ class HomePage : public Page {
       c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
       return;
     }
-    if (s.voct[o] == VoctFunc::Osc) {  // v3.17: an audio oscillator
-      const OscCfg &oc = s.osc[o];
-      c.text(Canvas::W - 10, 40, "OSCILLATOR", col::LFO, Font::Small, Align::Right);
-      c.text(Canvas::W / 2, 100, l.voctV[o] > 0 ? fmt("%.1f Hz", l.voctV[o]) : std::string("silent"), col::TEXT,
-             Font::Big, Align::Center);
-      c.text(Canvas::W / 2, 160, std::string(OSC_SHAPE_NAMES[oc.shape % OSC_SHAPE_COUNT]) + "  " + OSC_PITCH_NAMES[oc.pitch % 5],
-             col::DIM, Font::Small, Align::Center);
+    if (s.voct[o] == VoctFunc::Samples) {  // v3.23: the pads on this jack, lit while they sound
+      c.text(Canvas::W - 10, 40, "SAMPLES", col::LFO, Font::Small, Align::Right);
+      int row = 0;
+      for (int p = 0; p < NUM_PADS; p++) {
+        const SampleCfg &pc = s.pads[p];
+        if (!pc.file[0] || (pc.out != 2 && pc.out != o)) continue;
+        bool on = l.padsOn >> p & 1;
+        int y = 74 + row++ * 16;
+        dot(c, 18, y + 7, on ? 1 : 0, col::ACCENT);
+        c.text(32, y, pc.file, on ? col::ACCENT : col::TEXT);
+        c.text(Canvas::W - 10, y, std::string(TRIG_NAMES[pc.trigger % TRIG_COUNT]).substr(0, 14), col::DIM, Font::Small,
+               Align::Right);
+      }
+      if (!row) c.text(Canvas::W / 2, 110, "no samples yet: push", col::DIM, Font::Small, Align::Center);
       return;
     }
     if (s.voct[o] != VoctFunc::Drift) {
@@ -543,6 +557,10 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
                                  [o](int v) { o->trigger = (uint8_t)v; }))
         ->showIf([o] { return usesTrigger(o->mode); });
+    UiHost *h = &ui.host();
+    add(std::make_unique<Choice>("Mute", std::vector<std::string>{"Off", "On (0 V)"},
+                                 [h, i] { return h->muted(i) ? 1 : 0; },
+                                 [h, i](int v) { if (h->muted(i) != (v == 1)) h->toggleMute(i); }));
     auto lfo = is({OutMode::Lfo, OutMode::LfoGated});
     add(std::make_unique<Choice>("Shape", names(SHAPE_NAMES), [o] { return (int)o->shape; },
                                  [o](int v) { o->shape = (uint8_t)v; }))->showIf(lfo);
@@ -688,60 +706,6 @@ class MidiPage : public MenuPage {
 
  private:
   const uint8_t *zero_;
-};
-
-// ---------------------------------------------------------------- V/oct oscillators (v3.17)
-// Settings of both oscillators on one page; each part only shows while that jack is set to
-// "Oscillator" (or always for the first item, which switches it on).
-class OscPage : public MenuPage {
- public:
-  explicit OscPage(Ui &ui) : MenuPage("Oscillators") {
-    Settings &s = ui.settings();
-    for (int o = 0; o < 2; o++) {
-      VoctFunc *f = &s.voct[o];
-      OscCfg *c = &s.osc[o];
-      std::string n = o ? "B " : "A ";
-      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
-                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
-      auto on = [f] { return *f == VoctFunc::Osc; };
-      add(std::make_unique<Choice>(n + "Shape", names(OSC_SHAPE_NAMES), [c] { return (int)c->shape; },
-                                   [c](int v) { c->shape = (uint8_t)v; }))->showIf(on);
-      // v3.18: the model's two knobs and their modulation
-      OscTone *t = &s.tone[o];
-      add(std::make_unique<Number>(n + "Timbre", [t] { return t->timbre * 100; },
-                                   [t](float v) { t->timbre = v / 100; }, 0, 100, 1, Number::Scale::Linear, "%", 0))
-          ->showIf(on);
-      add(std::make_unique<Number>(n + "Color", [t] { return t->color * 100; },
-                                   [t](float v) { t->color = v / 100; }, 0, 100, 1, Number::Scale::Linear, "%", 0))
-          ->showIf(on);
-      add(std::make_unique<Choice>(n + "Timbre mod", names(OSC_MOD_NAMES), [t] { return (int)t->timbreMod; },
-                                   [t](int v) { t->timbreMod = (uint8_t)v; }))->showIf(on);
-      add(std::make_unique<Number>(n + "Timbre mod amt", [t] { return t->timbreAmt * 100; },
-                                   [t](float v) { t->timbreAmt = v / 100; }, -100, 100, 1, Number::Scale::Linear, "%",
-                                   0))
-          ->showIf([f, t] { return *f == VoctFunc::Osc && t->timbreMod; });
-      add(std::make_unique<Choice>(n + "Color mod", names(OSC_MOD_NAMES), [t] { return (int)t->colorMod; },
-                                   [t](int v) { t->colorMod = (uint8_t)v; }))->showIf(on);
-      add(std::make_unique<Number>(n + "Color mod amt", [t] { return t->colorAmt * 100; },
-                                   [t](float v) { t->colorAmt = v / 100; }, -100, 100, 1, Number::Scale::Linear, "%",
-                                   0))
-          ->showIf([f, t] { return *f == VoctFunc::Osc && t->colorMod; });
-      add(std::make_unique<Choice>(n + "Pitch from", names(OSC_PITCH_NAMES), [c] { return (int)c->pitch; },
-                                   [c](int v) { c->pitch = (uint8_t)v; }))->showIf(on);
-      add(std::make_unique<Number>(n + "Frequency", [c] { return c->hz; }, [c](float v) { c->hz = v; }, 10.0f,
-                                   8000.0f, 0.03f, Number::Scale::Log, "Hz", 1))
-          ->showIf([f, c] { return *f == VoctFunc::Osc && c->pitch == 0; });
-      add(std::make_unique<Number>(n + "Octave", [c] { return (float)c->octave; },
-                                   [c](float v) { c->octave = (int8_t)v; }, -3, 3, 1, Number::Scale::Linear, "", 0))
-          ->showIf(on);
-      add(std::make_unique<Number>(n + "Fine", [c] { return c->fine; }, [c](float v) { c->fine = v; }, -100.0f,
-                                   100.0f, 1.0f, Number::Scale::Linear, "ct", 0))->showIf(on);
-      add(std::make_unique<Number>(n + "Level", [c] { return c->level; }, [c](float v) { c->level = v; }, 0.0f, 5.0f,
-                                   0.1f, Number::Scale::Linear, "V pk", 1))->showIf(on);
-      add(std::make_unique<Choice>(n + "VCA", names(OSC_AMP_NAMES), [c] { return (int)c->amp; },
-                                   [c](int v) { c->amp = (uint8_t)v; }))->showIf(on);
-    }
-  }
 };
 
 // ---------------------------------------------------------------- clock
@@ -1802,17 +1766,82 @@ class PatchesPage : public ListPage {
   std::string active_, msg_;
 };
 
-// v3.20: what the 8 buttons under the CV jacks do
-class ButtonsPage : public MenuPage {
+// v3.20: what the 8 buttons under the CV jacks do; v3.23: the same list for the 8 gate inputs
+class ControlsPage : public MenuPage {
  public:
-  explicit ButtonsPage(Ui &ui) : MenuPage("Buttons") {
+  ControlsPage(const std::string &title, const std::string &one, ButtonCfg *cfg) : MenuPage(title) {
     for (int b = 0; b < NUM_OUT; b++) {
-      ButtonCfg *c = &ui.settings().button[b];
-      add(std::make_unique<Choice>("Button " + std::to_string(b + 1), names(BTN_FUNC_NAMES),
+      ButtonCfg *c = &cfg[b];
+      add(std::make_unique<Choice>(one + " " + std::to_string(b + 1), names(BTN_FUNC_NAMES),
                                    [c] { return (int)c->func; }, [c](int v) { c->func = (BtnFunc)v; }));
       add(std::make_unique<Number>("  interval", [c] { return (float)c->semis; }, [c](float v) { c->semis = (int8_t)v; },
                                    -24, 24, 1, Number::Scale::Linear, "st", 0))
           ->showIf([c] { return c->func == BtnFunc::Transpose || c->func == BtnFunc::TransposeLatch; });
+    }
+  }
+};
+
+// ---------------------------------------------------------------- v3.23 drum samples
+// The files on the SD card, for one pad. Turning the encoder only moves; push = take this one.
+class SampleFilePage : public ListPage {
+ public:
+  std::string title() const override { return "Pad " + std::to_string(pad_ + 1) + " sample"; }
+  void setPad(int p) { pad_ = p; }
+  void enter(Ui &ui) override {
+    files_ = ui.host().sampleFiles();
+    sel_ = 0;
+    for (int i = 0; i < (int)files_.size(); i++)
+      if (files_[i] == ui.settings().pads[pad_].file) sel_ = i + 1;
+  }
+  void press(Ui &ui) override {
+    SampleCfg &p = ui.settings().pads[pad_];
+    snprintf(p.file, sizeof(p.file), "%s", sel_ ? files_[sel_ - 1].c_str() : "");
+    ui.changed();
+    ui.pop();
+  }
+
+ protected:
+  int count() const override { return (int)files_.size() + 1; }
+  std::string label(int i) const override { return i ? files_[i - 1] : std::string("(empty)"); }
+  std::string footer() const override {
+    return files_.empty() ? "no samples: add them on the web page" : "push = put it on this pad";
+  }
+  std::vector<std::string> files_;
+  int pad_ = 0;
+};
+
+class PadPage : public MenuPage {
+ public:
+  PadPage(Ui &ui, int i, SampleFilePage *files) : MenuPage("Pad " + std::to_string(i + 1)) {
+    SampleCfg *p = &ui.settings().pads[i];
+    add(std::make_unique<Action>("Sample", [i, files](Ui &u) {
+      files->setPad(i);
+      u.push(files);
+    }, [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
+    add(std::make_unique<Action>("Play it", [i](Ui &u) { u.host().samplePlay(i); }));
+    add(std::make_unique<Choice>("Trigger", names(TRIG_NAMES), [p] { return (int)p->trigger; },
+                                 [p](int v) { p->trigger = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [p] { return (int)p->out; },
+                                 [p](int v) { p->out = (uint8_t)v; }));
+    add(std::make_unique<Number>("Level", [p] { return p->level * 100; }, [p](float v) { p->level = v / 100; }, 0, 100,
+                                 2, Number::Scale::Linear, "%", 0));
+    add(std::make_unique<Number>("Tune", [p] { return (float)p->semis; }, [p](float v) { p->semis = (int8_t)v; }, -24,
+                                 24, 1, Number::Scale::Linear, "st", 0));
+  }
+};
+
+class SamplesPage : public MenuPage {
+ public:
+  SamplesPage(Ui &ui, const std::vector<Page *> &pads) : MenuPage("Samples") {
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
+    for (int i = 0; i < NUM_PADS; i++) {
+      const SampleCfg *p = &ui.settings().pads[i];
+      add(std::make_unique<Link>("Pad " + std::to_string(i + 1), pads[i],
+                                 [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
     }
   }
 };
@@ -1899,7 +1928,12 @@ void Ui::build() {
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));
   seq_ = make(std::make_unique<SeqPage>(*this));
-  osc_ = make(std::make_unique<OscPage>(*this));
+  {
+    auto *files = static_cast<SampleFilePage *>(make(std::make_unique<SampleFilePage>()));
+    std::vector<Page *> pads;
+    for (int i = 0; i < NUM_PADS; i++) pads.push_back(make(std::make_unique<PadPage>(*this, i, files)));
+    samples_ = make(std::make_unique<SamplesPage>(*this, pads));
+  }
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
@@ -1920,11 +1954,12 @@ void Ui::build() {
     return std::to_string(s_.midi.voices) + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
-  main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ButtonsPage>(*this))));
+  main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
+  main->add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
   main->add(std::make_unique<Link>("Sequencer 1", seq_));
   main->add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                    [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
-  main->add(std::make_unique<Link>("Oscillators", osc_));
+  main->add(std::make_unique<Link>("Samples", samples_));
   {
     Page *scalePg = make(std::make_unique<ScalePage>(*this));
     main->add(std::make_unique<Link>("Key / scale", scalePg, [this] {
@@ -1967,6 +2002,10 @@ void Ui::back() {
 }
 void Ui::home() {
   while (stack_.size() > 1) pop();
+}
+void Ui::showOutput(int cv) {
+  home();
+  static_cast<HomePage *>(home_)->show(cv);
 }
 void Ui::menu() {
   bool inMenu = current() == main_;

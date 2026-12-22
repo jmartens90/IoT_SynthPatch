@@ -1,0 +1,327 @@
+#include "sampler.h"
+
+#include <SD.h>
+#include <esp_heap_caps.h>
+
+#include <algorithm>
+#include <atomic>
+
+#include "datalog.h"
+#include "patchio.h"
+#include "samplemix.h"
+#include "tftbus.h"
+#include "voct.h"
+
+namespace sampler {
+
+static_assert(RATE == voct::AUDIO_RATE, "samples are stored at the rate they are played");
+static_assert(Mixer::VOICES == patch::NUM_PADS, "one voice per pad");
+
+static const char *DIR = "/samples";
+static const char *TMP = "/samples/upload.tmp";
+static constexpr size_t KEEP_FREE = 200 * 1024;  // PSRAM left for the screen and the web pages
+
+// A file in PSRAM. Two pads with the same file share one of these.
+struct Loaded {
+  char name[patch::SAMPLE_NAME_MAX] = "";  // "" = this place is free
+  int16_t *data = nullptr;                 // null = could not be loaded, see `state`
+  uint32_t len = 0;
+  const char *state = "";
+};
+
+static SemaphoreHandle_t mtx = nullptr;  // guards everything below. Only ever held for a moment:
+static Loaded loaded[patch::NUM_PADS];   // reading a file happens outside it
+static patch::SampleCfg pads[patch::NUM_PADS];
+static Mixer mixer;
+static std::atomic<uint32_t> fired{0};   // bit n = pad n must start
+static std::atomic<float> velocity[patch::NUM_PADS];
+static std::atomic<uint8_t> playMask{0};
+static std::atomic<bool> changed{true};  // the pads changed: loop() has to look
+static WebServer *srv = nullptr;
+
+struct Lock {
+  Lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(mtx); }
+};
+
+static String pathOf(const char *name) { return String(DIR) + "/" + name + ".wav"; }
+
+// ---------------------------------------------------------------- playing
+void configure(const patch::SampleCfg *p) {
+  if (!mtx) return;
+  Lock lk;
+  if (!memcmp(pads, p, sizeof(pads))) return;
+  memcpy(pads, p, sizeof(pads));
+  changed = true;
+}
+
+void trigger(int pad, float vel) {
+  if (pad < 0 || pad >= patch::NUM_PADS) return;
+  if (!voct::audioIsOn(0) && !voct::audioIsOn(1)) return;  // no jack plays samples
+  velocity[pad] = vel;
+  fired |= 1u << pad;
+  voct::audioWake();
+}
+
+bool render(float *a, float *b, int n) {
+  Lock lk;
+  uint32_t f = fired.exchange(0);
+  for (int i = 0; f; i++, f >>= 1) {
+    if (!(f & 1)) continue;
+    for (const Loaded &s : loaded)
+      if (s.data && !strcmp(s.name, pads[i].file))
+        mixer.trigger(i, s.data, s.len, pads[i].level * velocity[i], pads[i].semis, pads[i].out);
+  }
+  bool any = mixer.render(a, b, n);
+  playMask = mixer.playing();
+  return any;
+}
+
+uint8_t playing() { return playMask; }
+
+// ---------------------------------------------------------------- loading
+// Card -> PSRAM, 4 KB at a time: the screen shares the card's bus and gets its turn in between.
+static void readFile(Loaded &s) {
+  s.state = "not on the card";
+  if (!datalog::sdPresent()) {
+    s.state = "no SD card";
+    return;
+  }
+  constexpr size_t CHUNK = 4096;
+  std::vector<uint8_t> buf(CHUNK);
+  File f;
+  size_t got = 0;
+  {
+    tftbus::Lock lk;
+    if (!SD.exists(pathOf(s.name))) return;
+    f = SD.open(pathOf(s.name), FILE_READ);
+    if (!f) return;
+    got = f.read(buf.data(), CHUNK);
+  }
+  auto close = [&] {
+    tftbus::Lock lk;
+    f.close();
+  };
+  WavInfo w;
+  if (!parseWav(buf.data(), got, w)) {
+    s.state = "not a WAV file it can read";
+    return close();
+  }
+  const uint32_t fb = w.frameBytes();
+  uint64_t want = (uint64_t)(w.dataLen / fb) * RATE / w.rate + 2;
+  const uint32_t room = want > MAX_LEN ? MAX_LEN : (uint32_t)want;
+  if (heap_caps_get_free_size(MALLOC_CAP_SPIRAM) > KEEP_FREE + room * 2)
+    s.data = (int16_t *)heap_caps_malloc(room * 2, MALLOC_CAP_SPIRAM);
+  if (!s.data) {
+    s.state = "memory full";
+    return close();
+  }
+  Resampler rs(w.rate);
+  uint32_t left = w.dataLen;
+  size_t from = w.dataAt, have = got > w.dataAt ? got - w.dataAt : 0;  // sound already in the buffer
+  if (have) memmove(buf.data(), buf.data() + from, have);
+  else {
+    tftbus::Lock lk;
+    f.seek(from);
+  }
+  while (left >= fb && s.len < room) {
+    if (have < fb) {
+      tftbus::Lock lk;
+      int n = f.read(buf.data() + have, CHUNK - have);
+      if (n <= 0) break;  // the file is shorter than its header says
+      have += n;
+    }
+    size_t use = std::min<size_t>(have, left) / fb * fb;
+    if (!use) continue;  // only part of a frame so far
+    for (size_t i = 0; i < use; i += fb)
+      rs.put(frameToMono(buf.data() + i, w), [&](float x) {
+        if (s.len < room) s.data[s.len++] = toInt16(x);
+      });
+    left -= use;
+    have -= use;
+    memmove(buf.data(), buf.data() + use, have);  // the start of a frame that was cut in two
+  }
+  close();
+  // A file longer than 4 s is cut there: fade the last 10 ms, so it doesn't click
+  if (want > MAX_LEN)
+    for (uint32_t i = 0; i < RATE / 100 && i < s.len; i++) s.data[s.len - 1 - i] = s.data[s.len - 1 - i] * (int)i / (int)(RATE / 100);
+  s.state = "ok";
+}
+
+static void drop(Loaded &s) {  // take it away from the mixer first, then free the memory
+  int16_t *old;
+  {
+    Lock lk;
+    old = s.data;
+    if (old) mixer.forget(old);
+    s = Loaded{};
+  }
+  heap_caps_free(old);
+}
+
+void loop() {
+  if (!mtx || !changed.exchange(false)) return;
+  patch::SampleCfg want[patch::NUM_PADS];
+  {
+    Lock lk;
+    memcpy(want, pads, sizeof(want));
+  }
+  for (Loaded &s : loaded) {  // not in this patch any more
+    bool used = false;
+    for (const auto &p : want) used |= s.name[0] && !strcmp(p.file, s.name);
+    if (s.name[0] && !used) drop(s);
+  }
+  for (const auto &p : want) {
+    if (!p.file[0]) continue;
+    Loaded *place = nullptr;
+    bool have = false;
+    for (Loaded &s : loaded) {
+      if (!strcmp(s.name, p.file)) have = true;
+      else if (!s.name[0] && !place) place = &s;
+    }
+    if (have || !place) continue;
+    Loaded s;
+    strlcpy(s.name, p.file, sizeof(s.name));
+    readFile(s);
+    Lock lk;
+    *place = s;  // from here the pads can play it
+  }
+}
+
+// ---------------------------------------------------------------- files and the web API
+static std::vector<std::pair<std::string, uint32_t>> listFiles() {
+  std::vector<std::pair<std::string, uint32_t>> out;
+  if (!datalog::sdPresent()) return out;
+  tftbus::Lock lk;
+  File d = SD.open(DIR);
+  if (!d || !d.isDirectory()) return out;
+  for (File f = d.openNextFile(); f; f = d.openNextFile()) {
+    std::string n = f.name();
+    n = n.substr(n.rfind('/') + 1);  // npos + 1 = 0: the whole name
+    if (f.isDirectory() || n.size() < 5 || strcasecmp(n.c_str() + n.size() - 4, ".wav")) continue;
+    n.resize(n.size() - 4);
+    // only names that a patch can hold (a card filled on a PC may have others)
+    if (n.size() < patch::SAMPLE_NAME_MAX && patchio::cleanName(n) == n) out.push_back({n, (uint32_t)f.size()});
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::vector<std::string> files() {
+  std::vector<std::string> out;
+  for (auto &f : listFiles()) out.push_back(f.first);
+  return out;
+}
+
+static std::string nameArg() {
+  std::string n = patchio::cleanName(srv->arg("name").c_str());
+  if (n.size() >= patch::SAMPLE_NAME_MAX) n = patchio::cleanName(n.substr(0, patch::SAMPLE_NAME_MAX - 1));
+  return n;
+}
+
+static void sendList() {
+  loop();  // so a pad that was just changed shows its result at once
+  String j = "{\"sd\":" + String(datalog::sdPresent() ? "true" : "false") +
+             ",\"free_kb\":" + String((uint32_t)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024)) + ",\"files\":[";
+  bool first = true;
+  for (const auto &f : listFiles()) {
+    j += String(first ? "" : ",") + "{\"name\":\"" + f.first.c_str() + "\",\"bytes\":" + String(f.second) + "}";
+    first = false;
+  }
+  j += "],\"pads\":[";
+  {
+    Lock lk;
+    for (int i = 0; i < patch::NUM_PADS; i++) {
+      const char *st = "";
+      for (const Loaded &s : loaded)
+        if (s.name[0] && !strcmp(s.name, pads[i].file)) st = s.state;
+      j += String(i ? "," : "") + "\"" + st + "\"";
+    }
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+
+static void forgetFile(const std::string &name) {  // the file changed: read it again if a pad uses it
+  for (Loaded &s : loaded)
+    if (name == s.name) drop(s);
+  changed = true;
+}
+
+// The upload comes in pieces of ~1.4 KB. It goes to a temporary file first, so a broken upload
+// never replaces a good sample.
+static File upFile;
+static const char *upError = nullptr;
+
+static void uploadPiece() {
+  HTTPUpload &u = srv->upload();
+  if (u.status == UPLOAD_FILE_START) {
+    upError = !datalog::sdPresent() ? "no SD card in the module" : nameArg().empty() ? "give a name" : nullptr;
+    if (upError) return;
+    tftbus::Lock lk;
+    SD.mkdir(DIR);
+    upFile = SD.open(TMP, FILE_WRITE);
+    if (!upFile) upError = "could not write to the card";
+  } else if (u.status == UPLOAD_FILE_WRITE) {
+    if (upError || !upFile) return;
+    tftbus::Lock lk;
+    if (upFile.write(u.buf, u.currentSize) != u.currentSize) upError = "the card is full";
+  } else {  // the end, or the connection was lost
+    if (u.status == UPLOAD_FILE_ABORTED) upError = "upload stopped";
+    tftbus::Lock lk;
+    if (upFile) upFile.close();
+  }
+}
+
+static void uploadDone() {
+  std::string name = nameArg();
+  if (!upError) {
+    tftbus::Lock lk;
+    uint8_t head[512];
+    WavInfo w;
+    File f = SD.open(TMP, FILE_READ);
+    size_t n = f ? f.read(head, sizeof(head)) : 0;
+    if (f) f.close();
+    if (!parseWav(head, n, w)) upError = "that is not a WAV file it can read";
+    else {
+      SD.remove(pathOf(name.c_str()));
+      if (!SD.rename(TMP, pathOf(name.c_str()))) upError = "could not write to the card";
+    }
+  }
+  if (upError) {
+    srv->send(400, "text/plain", upError);
+    return;
+  }
+  forgetFile(name);
+  srv->send(200, "text/plain", name.c_str());
+}
+
+static void deleteFile() {
+  std::string name = nameArg();
+  if (name.empty() || !datalog::sdPresent()) return srv->send(400, "text/plain", "no such sample");
+  {
+    tftbus::Lock lk;
+    SD.remove(pathOf(name.c_str()));
+  }
+  forgetFile(name);
+  srv->send(200, "text/plain", "ok");
+}
+
+void begin() {
+  mtx = xSemaphoreCreateMutex();
+  voct::audioBegin(render);
+}
+
+void addRoutes(WebServer &server) {
+  srv = &server;
+  server.on("/api/samples", HTTP_GET, sendList);
+  server.on("/api/samples/upload", HTTP_POST, uploadDone, uploadPiece);
+  server.on("/api/samples/delete", HTTP_POST, deleteFile);
+  server.on("/api/samples/play", HTTP_POST, [] {
+    int p = srv->arg("pad").toInt();
+    if (p < 1 || p > patch::NUM_PADS) return srv->send(400, "text/plain", "pad = 1..8");
+    trigger(p - 1, 1.0f);
+    srv->send(200, "text/plain", "ok");
+  });
+}
+
+}  // namespace sampler
