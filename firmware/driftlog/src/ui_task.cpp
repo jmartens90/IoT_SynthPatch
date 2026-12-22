@@ -240,6 +240,11 @@ static UiLive collect() {
   if (l.wifi == UiLive::Wifi::Connected) {
     l.ip = WiFi.localIP().toString().c_str();
     l.rssi = WiFi.RSSI();
+    char b[64];
+    const uint8_t *bs = WiFi.BSSID();
+    snprintf(b, sizeof(b), "gw %s ch%d ..%02X%02X%s", WiFi.gatewayIP().toString().c_str(), (int)WiFi.channel(),
+             bs ? bs[4] : 0, bs ? bs[5] : 0, WiFi.getSleep() ? " SLEEP" : "");
+    l.netInfo = b;
   }
   time_t now = time(nullptr);
   if (now > 1700000000) {

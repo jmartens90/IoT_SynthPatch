@@ -70,6 +70,7 @@ struct UiLive {
   int rssi = 0;
   bool hotspot = false;  // the setup hotspot (SynthPatch-Setup) is open
   std::string ssid;      // the network it is on
+  std::string netInfo;   // v3.15.1 diagnostics: gateway, channel, last bytes of the router MAC, power save
   std::string clock;  // "14:05" local time, empty if not known yet
   uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0;
   bool sd = false;

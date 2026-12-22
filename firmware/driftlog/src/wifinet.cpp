@@ -97,8 +97,10 @@ static void apStart() {
 static void apStop() {
   if (!apOn) return;
   dns.stop();
+  // softAPdisconnect(true) already switches the AP part off and leaves the station connected.
+  // (3.10-3.15 also called WiFi.mode(WIFI_STA) here: changing the mode again can leave the
+  // station "connected" without a working network, so that's gone.)
   WiFi.softAPdisconnect(true);
-  WiFi.mode(WIFI_STA);
   apOn = false;
   Serial.println("wifi: hotspot closed");
 }
