@@ -147,7 +147,13 @@ volatile uint32_t tickN = 0;
 int16_t sineQ[257];  // one sine cycle, -32767..32767, plus the first point again
 bool timerRunning = false;
 volatile int taskBus = 0, isrBus = 0;  // who is using the SPI bus (see BusLock)
+// v3.17.3: a sample the interrupt could not write because a task had the bus. The task writes
+// it itself when it lets go of the bus, a few microseconds late instead of 50 us missing.
+// Bit 16 = "waiting", bits 0..15 = the DAC code.
+volatile uint32_t pend[2] = {0, 0};
 }  // namespace
+static void IRAM_ATTR spiFrame(uint32_t w);
+static void IRAM_ATTR dacModeForOsc();
 
 // A task's BusLock also says "I'm on the bus" so the interrupt keeps its hands off, and waits
 // for an interrupt that is already halfway through its frame (at most a few microseconds).
@@ -158,6 +164,19 @@ static void taskBusEnter() {
   }
 }
 static void taskBusLeave() {
+  // write a sample the interrupt had to leave for us (the interrupt can't touch the bus now)
+  bool modeSet = false;
+  for (int ch = 0; ch < 2; ch++) {
+    uint32_t p = __atomic_exchange_n(&pend[ch], 0u, __ATOMIC_SEQ_CST);
+    if (!(p & 0x10000)) continue;
+    if (!modeSet) {
+      dacModeForOsc();
+      modeSet = true;
+    }
+    GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;
+    spiFrame(((uint32_t)(0x18 | osc[ch].dac) << 16) | (p & 0xFFFF));
+    GPIO.out_w1ts = 1UL << PIN_CS_DAC_VOCT;
+  }
   __sync_synchronize();
   taskBus = 0;
 }
@@ -179,7 +198,13 @@ static inline int32_t IRAM_ATTR waveQ(uint32_t phase, uint8_t shape) {
   }
 }
 
-static inline void IRAM_ATTR spiFrame(uint32_t w) {
+static void IRAM_ATTR dacModeForOsc() {
+  spiDev->clock.val = div10;
+  spiDev->misc.ck_idle_edge = 0;  // SPI mode 1, like the DAC8562 wants
+  spiDev->user.ck_out_edge = 1;
+}
+
+static void IRAM_ATTR spiFrame(uint32_t w) {
   // the same steps as Arduino's spiTransferBitsNL, without its checks: 24 bits, MSB first
   spiDev->ms_dlen.ms_data_bitlen = 23;  // ESP32-S3: one length register for both directions
   spiDev->data_buf[0] = ((w >> 16) & 0xFF) | (w & 0xFF00) | ((w & 0xFF) << 16);  // byte order
@@ -209,10 +234,10 @@ static void IRAM_ATTR onOscTimer() {
   if (taskBus) {
     isrBus = 0;
     oscSkips++;
+    for (int ch = 0; ch < 2; ch++)
+      if (act[ch]) pend[ch] = 0x10000u | code[ch];  // the task writes it when it is done
   } else {
-    spiDev->clock.val = div10;
-    spiDev->misc.ck_idle_edge = 0;  // SPI mode 1, like the DAC8562 wants
-    spiDev->user.ck_out_edge = 1;
+    dacModeForOsc();
     for (int ch = 0; ch < 2; ch++) {
       if (!act[ch]) continue;
       GPIO.out_w1tc = 1UL << PIN_CS_DAC_VOCT;  // chip select low
@@ -260,7 +285,8 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   // the middle of the wave is code-scale 5 V: 0 V at the jack when bipolar (SW3 subtracts
   // 5 V after the DAC), +5 V when unipolar
   const float mid = 5.0f;
-  osc[ch].on = false;  // stop while changing the numbers
+  // v3.17.3: no longer switched off while the numbers change (that gave a click on every pitch
+  // or level update); a sample with half-old, half-new numbers is inaudible
   osc[ch].centre = lroundf(calA[d] * mid + calB[d]);
   osc[ch].gain = lroundf(calA[d] * amp);
   osc[ch].inc = (uint32_t)(hz / OSC_RATE * 4294967296.0);
@@ -268,6 +294,7 @@ void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   osc[ch].shape = shape & 3;
   osc[ch].dac = d;
   osc[ch].on = on;
+  if (!on) pend[ch] = 0;  // a waiting sample must not overwrite the normal V/oct voltage
   bool any = osc[0].on || osc[1].on;
   if (any && !timerRunning) timerAlarmEnable(oscTimer);
   if (!any && timerRunning) timerAlarmDisable(oscTimer);
