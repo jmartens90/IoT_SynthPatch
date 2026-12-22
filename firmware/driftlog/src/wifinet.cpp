@@ -44,7 +44,7 @@ static uint32_t lostAt = 0;     // when the connection dropped (0 = not lost)
 static uint32_t lastLook = 0;   // hotspot: last look for a known network
 static uint32_t apCloseAt = 0;  // connected while the hotspot is open: close it at this time
 
-static constexpr uint32_t TRY_MS = 12000;      // per network
+static constexpr uint32_t TRY_MS = 20000;      // per network (a weak signal needs longer)
 static constexpr uint32_t LOST_MS = 30000;     // connection gone this long -> look again
 static constexpr uint32_t LOOK_MS = 60000;     // hotspot: look for known networks this often
 
@@ -213,11 +213,25 @@ void loop() {
   if (apOn) dns.processNextRequest();
   uint32_t now = millis();
 
+  // 0. v3.15.3: the station can come up on its own (the ESP keeps retrying the last network in
+  //    the background), also while this state machine thinks it is in the hotspot or still
+  //    trying. Before, it then stayed "Hotspot": every minute it scanned and called WiFi.begin()
+  //    again, which dropped the working connection each time. That was the bug where the module
+  //    worked for a short while after a restart and then became unreachable.
+  bool up = WiFi.isConnected();
+  if (up && st != State::Connected) {
+    st = State::Connected;
+    curSsid = WiFi.SSID().c_str();
+    lostAt = 0;
+    Serial.printf("wifi: on %s, http://%s/\n", curSsid.c_str(), WiFi.localIP().toString().c_str());
+    if (apOn) apCloseAt = now + 30000;  // leave the hotspot open a moment: the phone sees "connected"
+  }
+
   // 1. A finished background scan
   int sc = WiFi.scanComplete();
   if (sc >= 0) {
     keepScan(sc);
-    if (st != State::Connected) {  // looking for a known network?
+    if (!up) {  // only when not connected: looking for a known network
       buildTryList(sc);
       WiFi.scanDelete();
       if (!tryList.empty()) tryNext();
@@ -264,17 +278,10 @@ void loop() {
     }
   }
 
-  // 3. The state machine
-  bool up = WiFi.isConnected();
+  // 3. The state machine (Connected is set in step 0)
   switch (st) {
     case State::Connecting:
-      if (up) {
-        st = State::Connected;
-        curSsid = WiFi.SSID().c_str();
-        lostAt = 0;
-        Serial.printf("wifi: on %s, http://%s/\n", curSsid.c_str(), WiFi.localIP().toString().c_str());
-        if (apOn) apCloseAt = now + 30000;  // leave the hotspot open a moment: the phone sees "connected"
-      } else if (now - since > TRY_MS) {
+      if (now - since > TRY_MS) {
         bool scanning;
         {
           Lock lk;
@@ -313,7 +320,7 @@ void loop() {
       break;
     case State::Hotspot:
       // Nobody on the hotspot: every minute look whether a known network has come back
-      if (now - lastLook > LOOK_MS && WiFi.softAPgetStationNum() == 0) {
+      if (!up && now - lastLook > LOOK_MS && WiFi.softAPgetStationNum() == 0) {
         lastLook = now;
         Lock lk;
         scanWanted = true;
