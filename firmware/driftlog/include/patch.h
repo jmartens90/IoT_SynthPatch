@@ -268,7 +268,7 @@ struct SeqCfg {
 
 struct MidiCfg {
   uint8_t channel;    // 0 = all channels (omni), 1..16
-  uint8_t voices;     // 1 = mono (last note wins), 2 = two voices
+  uint8_t voices;     // 1 = mono (last note wins), 2 = lowest + highest key, 3 = two voices in turn
   uint8_t zeroNote;   // MIDI note that gives 0 V on the V/oct output (36 = C2)
   uint8_t bendRange;  // semitones for full pitch bend
   uint8_t driftCorr;  // 1 = add the drift correction learned in Hold mode to the MIDI pitch

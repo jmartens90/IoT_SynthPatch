@@ -372,7 +372,7 @@ function modPanel(i,free){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod
 function setMode(i,m){const o={[K(i,'mode')]:m};if(m&&!val(i,'mode')){if(val(i,'jack')==8)o[K(i,'jack')]=i;if(val(i,'gate')==NOTRIG)o[K(i,'gate')]=i;}setMany(o).then(render);}
 function midiPanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>MIDI IN</b><i class="led" id="ledMidi"></i></div>
  <div class="trig">channel <select onchange="setv('midi.channel',this.value)"><option value="0">all</option>${opts(Array.from({length:16},(_,i)=>i+1),1,+V['midi.channel'])}</select></div>
- <div class="trig">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2 (poly)'],1,+V['midi.voices'])}</select></div>
+ <div class="trig" title="Lowest + highest: MIDI 1 plays the lowest key you hold, MIDI 2 the highest. One key plays on both.">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2: lowest + highest key','2: keys in turn'],1,+V['midi.voices'])}</select></div>
  <div class="trig" title="With SW3 at -5..+5 V the two V/oct jacks have their own 0 V note, next to SW3. This one is then only for a sequencer pitch on a CV jack">0 V note${S.bipolar?' (CV)':''} <select onchange="setv('midi.zeronote',this.value)">${Array.from({length:128},(_,n)=>`<option value="${n}"${n==+V['midi.zeronote']?' selected':''}>${note(n)}</option>`).join('')}</select></div>
  <div class="trig">drift corr. <select onchange="setv('midi.driftcorr',this.value)">${opts(['off','on'],0,+V['midi.driftcorr'])}</select></div>
  <div class="knobs">${knob({k:'midi.bend',min:0,max:24,step:1,f:v=>v+' st',label:'bend',col:'var(--gate)'})}</div>

@@ -75,7 +75,7 @@ constexpr Preset LIST[] = {
      "out2.mode=1\nout2.shape=1\nout2.rate=0.07\nout2.depth=3\nout2.offset=0\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.11\nout3.depth=0.4\nout3.offset=0\n"},
     {"MIDI Duo",
-     "Two-voice MIDI: V/oct A and B follow your keyboard, each with its own envelope (CV1, CV2). "
+     "Two-voice MIDI: V/oct A plays the lowest key you hold and V/oct B the highest, each with its own envelope (CV1, CV2). "
      "CV3 = mod wheel, CV5 = velocity of voice 1.",
      "MIDI keyboard -> MIDI in. V/oct A -> VCO 1, V/oct B -> VCO 2. VCO 1 -> VCA 1, VCO 2 -> VCA 2. "
      "CV1 -> VCA 1 CV, CV2 -> VCA 2 CV. CV3 -> filter cutoff or vibrato depth. CV5 -> filter or VCA level.",

@@ -473,7 +473,7 @@ static void task(void *) {
         outputs[i].configure(cfg.out[i]);
         outputs[i].setPorts(cfg.port[i]);
       }
-      voices.setVoices(cfg.midi.voices);
+      voices.setMode(cfg.midi.voices);
       if (cfg.clock.bpm != lastBpmSetting) {
         clk.setBpm(cfg.clock.bpm);
         lastBpmSetting = cfg.clock.bpm;
@@ -602,7 +602,7 @@ static void task(void *) {
         voices.noteOn(d1, d2);
         keyT = d1 - 60;  // for "MIDI key transposes": C4 = no change
       }
-      else if (type == 0x80 || type == 0x90) voices.noteOff(d1);  // note on with velocity 0 = off
+      else if (type == 0x80 || type == 0x90) voices.noteOff(d1, millis());  // note on with velocity 0 = off
       else if (type == 0xE0) bend = (((d2 << 7) | d1) - 8192) / 8192.0f;
       if (type == 0xB0) {
         ccVal[d1 & 127] = d2;
@@ -611,6 +611,8 @@ static void task(void *) {
       if (type == 0xB0 && d1 == 1) modWheel = d2;
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) voices.allOff();  // all notes / sound off
     }
+
+    voices.tick(millis());
 
     secMark(2);
     // 3b. clock and sequencer
@@ -1038,8 +1040,10 @@ static void task(void *) {
       } else {
         const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
         int n = midiNote(vc.note);
-        volts = (n - zero) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
+        volts = (n - zero) / 12.0f;
       }
+      volts += bend * cfg.midi.bendRange / 12.0f;  // v3.34 the pitch wheel, also on a sequencer
+      if (fabsf(bend) > 0.01f) tuner::tuners[o].bending();
       volts += tuner::tuners[o].octave();         // v3.28.4 whole octaves, 1 V each
       volts += tuner::tuners[o].linVolts(volts);  // looked up at the pitch voltage, before the rest
       // + the learned drift correction, + the quantizer's correction when it is on

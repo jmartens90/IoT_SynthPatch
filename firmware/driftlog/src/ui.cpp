@@ -717,7 +717,7 @@ class MidiPage : public MenuPage {
     for (int c = 1; c <= 16; c++) chans.push_back(std::to_string(c));
     using S = Number::Scale;
     add(std::make_unique<Choice>("Channel", chans, [m] { return (int)m->channel; }, [m](int v) { m->channel = v; }));
-    add(std::make_unique<Choice>("Voices", std::vector<std::string>{"1 (mono)", "2 (poly)"},
+    add(std::make_unique<Choice>("Voices", std::vector<std::string>{"1 (mono)", "2 low / high", "2 in turn"},
                                  [m] { return m->voices - 1; }, [m](int v) { m->voices = v + 1; }));
     for (int o = 0; o < 2; o++) {
       VoctFunc *f = &s.voct[o];
@@ -744,7 +744,7 @@ class MidiPage : public MenuPage {
       c.text(x + 24, y + 2, active ? noteName(l.voiceNote[v]) : std::string("-"), active ? col::TEXT : col::LINE);
       dot(c, x + 70, y + 10, active ? (l.voiceGate[v] ? 1 : 0) : -1, col::MIDI);
     }
-    c.text(Canvas::W - 6, y + 2, "mod " + std::to_string(l.modWheel), col::DIM, Font::Small, Align::Right);
+    c.text(Canvas::W - 6, y + 2, std::fabs(l.bend) > 0.01f ? fmt("bend %+.2f", l.bend) : "mod " + std::to_string(l.modWheel), col::DIM, Font::Small, Align::Right);
     // MIDI input check: does anything arrive at all, and on which channel?
     std::string in;
     uint16_t inCol = col::DIM;
@@ -2496,7 +2496,7 @@ void Ui::build() {
     return a.empty() ? std::string(">") : a.substr(0, 16);
   }));
   main->add(std::make_unique<Link>("MIDI", midi, [this] {
-    return std::to_string(s_.midi.voices) + (s_.midi.voices > 1 ? " voices" : " voice");
+    return std::string(s_.midi.voices > 1 ? "2" : "1") + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));

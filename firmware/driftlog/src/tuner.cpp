@@ -204,6 +204,7 @@ void Tuner::quickUpdate(const freq::Reading &r) {
     return;
   }
   if (!r.valid || r.hz <= 0) return;  // keep the last correction through a short gap
+  if (bendMs_ && millis() - bendMs_ < 200) return;  // a bend is on purpose (200 ms: old readings pass)
   // The pitch the oscillator would have WITHOUT our correction, in cents from A4.
   // (The 50 ms gate that just ended ran with the correction we have now.)
   float cents = 1200.0f * log2f(r.hz / 440.0f) - s_.qCorrV * 1200.0f;

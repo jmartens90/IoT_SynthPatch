@@ -7,7 +7,12 @@
 // Rules:
 //  - 1 voice (mono): the last pressed key wins. Release it and the voice goes back to the key you
 //    are still holding (like most mono synths), the gate only drops when no key is held.
-//  - 2 voices: a new key takes a free voice. If both are busy, the voice that has played its note
+//  - 2 voices, low / high (v3.34, the default): voice 1 always plays the LOWEST key you hold and
+//    voice 2 the HIGHEST. One key = both voices, so no note is ever missed. Keys in between are
+//    silent until they become the lowest or the highest. Letting go of a chord is never exactly at
+//    the same moment: a voice waits RELEASE_MS before it moves to a key that is still held, so
+//    you don't hear it jump to the last finger.
+//  - 2 voices, alternate: a new key takes a free voice. If both are busy, the voice that has played its note
 //    the longest is "stolen". When you release a key while another (stolen) key is still held,
 //    the freed voice goes back to that one.
 //  - Every new note bumps `trigCount`, so an envelope restarts even if the gate stayed high
@@ -28,6 +33,15 @@ class VoiceAllocator {
     uint32_t startedAt = 0;  // order counter, for "steal the oldest"
   };
 
+  static constexpr uint32_t RELEASE_MS = 40;
+
+  // The setting midi.voices: 1 = mono, 2 = low / high, 3 = alternate
+  void setMode(int m) {
+    const bool split = m == 2;
+    if (split != split_) allOff();
+    split_ = split;
+    setVoices(m >= 2 ? 2 : 1);
+  }
   void setVoices(int n) {
     n = n < 1 ? 1 : (n > MAX_VOICES ? MAX_VOICES : n);
     if (n != voices_) {
@@ -42,6 +56,15 @@ class VoiceAllocator {
   void noteOn(uint8_t note, uint8_t vel) {
     removeHeld(note);  // the same key twice (shouldn't happen): keep one entry
     if (nHeld_ < MAX_HELD) held_[nHeld_++] = {note, vel};
+    if (split_) {
+      moveAt_ = 0;
+      for (int i = 0; i < voices_; i++) {
+        const Held w = extreme(i);
+        if (w.note == note || !v_[i].gate) start(i, w.note, w.vel);
+        else glide(i, w);
+      }
+      return;
+    }
     // Already sounding on a voice? Restart it there.
     for (int i = 0; i < voices_; i++)
       if (v_[i].gate && v_[i].note == note) return start(i, note, vel);
@@ -58,8 +81,16 @@ class VoiceAllocator {
     start(pick, note, vel);
   }
 
-  void noteOff(uint8_t note) {
+  void noteOff(uint8_t note, uint32_t nowMs = 0) {
     removeHeld(note);
+    if (split_) {
+      if (!nHeld_) {
+        allOff();  // the pitch stays, for the release of the envelope
+      } else if (!moveAt_ && (v_[0].note != extreme(0).note || v_[1].note != extreme(1).note)) {
+        moveAt_ = (nowMs + RELEASE_MS) | 1;  // 0 means "nothing to do"
+      }
+      return;
+    }
     for (int i = 0; i < voices_; i++) {
       if (!v_[i].gate || v_[i].note != note) continue;
       // Is a key still held that no voice is playing? Then this voice takes it over.
@@ -75,8 +106,17 @@ class VoiceAllocator {
     }
   }
 
+  // Every millisecond: is it time to move to the keys that are still held?
+  void tick(uint32_t nowMs) {
+    if (!moveAt_ || (int32_t)(nowMs - moveAt_) < 0) return;
+    moveAt_ = 0;
+    if (split_ && nHeld_)
+      for (int i = 0; i < voices_; i++) glide(i, extreme(i));
+  }
+
   void allOff() {
     nHeld_ = 0;
+    moveAt_ = 0;
     for (auto &v : v_) v.gate = false;
   }
 
@@ -86,6 +126,17 @@ class VoiceAllocator {
     uint8_t note, vel;
   };
 
+  Held extreme(int voice) const {  // the lowest (voice 0) or highest (voice 1) key held
+    Held e = held_[0];
+    for (int i = 1; i < nHeld_; i++)
+      if (voice ? held_[i].note > e.note : held_[i].note < e.note) e = held_[i];
+    return e;
+  }
+  void glide(int i, const Held &k) {  // legato: the pitch changes, the envelope goes on
+    if (v_[i].note == k.note) return;
+    v_[i].note = k.note;
+    v_[i].velocity = k.vel;
+  }
   void start(int i, uint8_t note, uint8_t vel) {
     v_[i].gate = true;
     v_[i].note = note;
@@ -110,4 +161,6 @@ class VoiceAllocator {
   int nHeld_ = 0;
   int voices_ = 2;
   uint32_t clock_ = 0;
+  bool split_ = false;
+  uint32_t moveAt_ = 0;  // when to move after a key was let go
 };

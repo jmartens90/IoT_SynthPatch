@@ -70,6 +70,9 @@ class Tuner {
   void begin();
   void update(const freq::Reading &r);  // call once per new reading
   void quickUpdate(const freq::Reading &r);  // every 50 ms reading: the quantizer
+  // v3.34: the pitch wheel is moved. The quantizer would pull every bend back to the nearest note, so
+  // it keeps the correction it has until the wheel is back in the middle.
+  void bending() { bendMs_ = millis() | 1; }
   float quantCorr();                    // for the engine when MIDI/sequencer plays the jack
   void setQuant(float speed, float amount);
   // The key and scale the quantizer snaps to (both tuners share it). scale 0 = every semitone.
@@ -130,6 +133,7 @@ class Tuner {
   volatile uint8_t zero_ = voctcode::ZERO_NOTE;
   VcoTable table_;
   bool linOn_ = false;
+  volatile uint32_t bendMs_ = 0;  // when the wheel was last out of the middle
   int ch_;
   State s_{};
   bool changed_ = false;

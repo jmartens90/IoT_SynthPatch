@@ -383,7 +383,7 @@ static void handleStatus() {
   j += ",\"fw\":\"" + String(FW_VERSION) + "\",\"last_start\":\"" + crash::resetReason() + "\"";
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
     modengine::Live ml = modengine::live();
-    j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
+    j += ",\"midi\":{\"bend\":" + String(ml.bend, 3) + ",\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
          ",\"last_ch\":" + String(ml.midiLastCh) + ",\"cc\":" + String(ml.lastCc) +
          ",\"cc_val\":" + String(ml.lastCcVal) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
