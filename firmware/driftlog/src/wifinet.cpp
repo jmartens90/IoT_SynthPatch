@@ -11,6 +11,8 @@
 
 #include <algorithm>
 
+#include <esp_heap_caps.h>
+
 #include "secrets.h"
 
 namespace wifinet {
@@ -340,8 +342,11 @@ std::string ssid() { return st == State::Connected ? curSsid : std::string(); }
 std::string apIp() { return WiFi.softAPIP().toString().c_str(); }
 
 std::string diag() {
-  char b[48];
-  snprintf(b, sizeof(b), "drops %u (r%u) begins %u", (unsigned)nDrops, (unsigned)lastReason, (unsigned)nBegins);
+  // + free internal RAM (kB) and the lowest it has been: a steady fall means a memory leak
+  char b[64];
+  snprintf(b, sizeof(b), "drops %u r%u beg %u ram %u/%uk", (unsigned)nDrops, (unsigned)lastReason, (unsigned)nBegins,
+           (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+           (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024));
   return b;
 }
 

@@ -484,7 +484,11 @@ function transpose(d){sendNotes(V['seq.notes'].map(n=>n?Math.min(119,Math.max(24
 function randomize(){const r=rollRows().filter(n=>n<rollBase+24);sendNotes(V['seq.notes'].map(()=>Math.random()<.15?0:r[Math.floor(Math.random()*r.length)]));}  // notes of the key + scale shown
 function clearSeq(){sendNotes(V['seq.notes'].map(()=>0));}
 // ---------------------------------------------------------------- live values (LEDs, meters, step)
-async function tick(){try{S=await (await fetch('/api/status')).json();}catch(e){return}
+// v3.15.5: ask again only after the previous answer came (or 3 s passed), every 700 ms, and not
+// while this tab is hidden. setInterval(300 ms) kept firing even when the module was slow, so
+// requests piled up and could swamp its network stack.
+async function poll(){if(!document.hidden){try{await tick();}catch(e){}}setTimeout(poll,700);}
+async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abort(),3000);S=await (await fetch('/api/status',{signal:ac.signal})).json();clearTimeout(t);}catch(e){return}
  const cv=S.cv||[],tr=S.trig||0,gt=S.gates||0;
  for(let i=0;i<8;i++){const v=cv[i]||0,f=Math.min(1,Math.abs(v)/(BIP[i]?5:10));
   const l=$('led'+i);if(l){l.classList.toggle('on',f>0.05);l.style.opacity=0.35+0.65*f;}
@@ -618,7 +622,7 @@ function render(){const t=(location.hash||'#rack').slice(1);if(t=='cables')drawP
 async function reload(){await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();presets();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab'))closePop();});
-(async()=>{setTheme(document.documentElement.dataset.theme);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();tick();setInterval(tick,300);})();
+(async()=>{setTheme(document.documentElement.dataset.theme);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();poll();})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage

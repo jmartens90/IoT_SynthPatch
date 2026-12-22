@@ -12,6 +12,8 @@
 #include "ui_task.h"
 #include "voct.h"
 #include "webpatch.h"
+#include <esp_heap_caps.h>
+
 #include "webupdate.h"
 #include "wifinet.h"
 
@@ -282,6 +284,7 @@ static void handleStatus() {
   j += ",\"records\":" + String(datalog::recordCount());
   j += ",\"sd\":" + String(datalog::sdPresent() ? "true" : "false");
   j += ",\"rssi\":" + String(WiFi.RSSI());
+  j += ",\"heap\":" + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) + ",\"heap_min\":" + String((unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)) + ",\"wifi\":\"" + String(wifinet::diag().c_str()) + "\"";
   ui_task::Info si = ui_task::info();
   j += ",\"fw\":\"" + String(FW_VERSION) + "\"";
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
