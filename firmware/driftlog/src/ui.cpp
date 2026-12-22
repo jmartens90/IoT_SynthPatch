@@ -52,6 +52,7 @@ static uint16_t modeColour(OutMode m) {
     case OutMode::Envelope: return col::ENV;
     case OutMode::Gate:
     case OutMode::Velocity:
+    case OutMode::MidiPitch:
     case OutMode::ModWheel: return col::MIDI;
     case OutMode::Fixed: return col::TEXT;
     case OutMode::Clock:
@@ -504,6 +505,7 @@ class HomePage : public Page {
       c.text(x0, 166, volts(v), col::TEXT, Font::Big);
       std::string sub;
       if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      else if (o.mode == OutMode::MidiPitch) sub = "MIDI voice " + std::to_string(std::max(0, voiceOfTrig(o.trigger)) + 1) + ", 1 V/oct";
       else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
       if (!sub.empty()) {
@@ -547,8 +549,8 @@ class HomePage : public Page {
       return;
     }
     if (s.voct[o] != VoctFunc::Drift) {
-      int v = s.voct[o] == VoctFunc::Voice1 ? 0 : 1;
-      c.text(Canvas::W - 10, 40, v ? "MIDI voice 2" : "MIDI voice 1", col::MIDI, Font::Small, Align::Right);
+      const int v = std::max(0, voctVoice(s.voct[o]));
+      c.text(Canvas::W - 10, 40, "MIDI voice " + std::to_string(v + 1), col::MIDI, Font::Small, Align::Right);
       c.text(Canvas::W / 2, 110, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::MIDI : col::TEXT, Font::Big,
              Align::Center);
       return;
@@ -612,7 +614,10 @@ class OutputPage : public MenuPage {
     // The gate that starts it: GATE n by default (the jack above), or a MIDI voice.
     add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
                                  [o](int v) { o->trigger = (uint8_t)v; }))
-        ->showIf([o] { return usesTrigger(o->mode); });
+        ->showIf([o] { return usesTrigger(o->mode) && o->mode != OutMode::MidiPitch; });
+    add(std::make_unique<Choice>("MIDI voice", std::vector<std::string>{"1", "2", "3", "4"},
+                                 [o] { return std::max(0, voiceOfTrig(o->trigger)); },
+                                 [o](int v) { o->trigger = trigOfVoice(v); }))->showIf(is({OutMode::MidiPitch}));
     UiHost *h = &ui.host();
     add(std::make_unique<Choice>("Mute", std::vector<std::string>{"Off", "On (0 V)"},
                                  [h, i] { return h->muted(i) ? 1 : 0; },
@@ -717,7 +722,7 @@ class MidiPage : public MenuPage {
     for (int c = 1; c <= 16; c++) chans.push_back(std::to_string(c));
     using S = Number::Scale;
     add(std::make_unique<Choice>("Channel", chans, [m] { return (int)m->channel; }, [m](int v) { m->channel = v; }));
-    add(std::make_unique<Choice>("Voices", std::vector<std::string>{"1 (mono)", "2 low / high", "2 in turn"},
+    add(std::make_unique<Choice>("Voices", std::vector<std::string>{"1 (mono)", "2 low / high", "2 in turn", "4 voices"},
                                  [m] { return m->voices - 1; }, [m](int v) { m->voices = v + 1; }));
     for (int o = 0; o < 2; o++) {
       VoctFunc *f = &s.voct[o];
@@ -737,7 +742,12 @@ class MidiPage : public MenuPage {
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    for (int v = 0; v < 2; v++) {
+    // v3.35 four voices: only the notes, there is no room for their names
+    for (int v = 0; v < 4 && l.voices > 2; v++) {
+      c.text(6 + v * 58, y + 2, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::TEXT : col::DIM);
+      dot(c, 48 + v * 58, y + 10, l.voiceGate[v] ? 1 : 0, col::MIDI);
+    }
+    for (int v = 0; v < 2 && l.voices <= 2; v++) {
       int x = 6 + v * 110;
       bool active = v < l.voices;
       c.text(x, y + 2, "v" + std::to_string(v + 1), active ? col::DIM : col::LINE);
@@ -2496,7 +2506,7 @@ void Ui::build() {
     return a.empty() ? std::string(">") : a.substr(0, 16);
   }));
   main->add(std::make_unique<Link>("MIDI", midi, [this] {
-    return std::string(s_.midi.voices > 1 ? "2" : "1") + (s_.midi.voices > 1 ? " voices" : " voice");
+    return std::string(s_.midi.voices > 3 ? "4" : s_.midi.voices > 1 ? "2" : "1") + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));

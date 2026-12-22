@@ -132,6 +132,9 @@ class Output {
       case OutMode::SeqPitch:
         v = (seqNote - (int)zeroNote) / 12.0f;  // 1 V per octave
         break;
+      case OutMode::MidiPitch:  // v3.35: a MIDI voice, for a 3rd and 4th oscillator
+        v = pitchV_;
+        break;
       case OutMode::SampleHold:
         // Sample & hold of noise: every trigger picks a new voltage between offset - depth and
         // offset + depth around the jack's centre, and holds it until the next trigger.
@@ -209,7 +212,7 @@ class Output {
       eoc_ = ranEnv_ && st == synth::Envelope::Stage::Idle;
     } else {
       inv_ = centred ? 2 * centre - v
-             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch) ? -v : hi * level_ - v;
+             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch || cfg_.mode == OutMode::MidiPitch) ? -v : hi * level_ - v;
       eor_ = trig;
       eoc_ = ran_ && !trig;
       if (cfg_.mode == OutMode::Euclid || cfg_.mode == OutMode::Drums || cfg_.mode == OutMode::Logic) {
@@ -228,6 +231,7 @@ class Output {
     level_ = p.level;
   }
   void setRhythm(const patch::RhythmCfg &r) { rcfg_ = r; }  // v3.19
+  void setPitch(float v) { pitchV_ = v; }  // v3.35: volts for MIDI pitch
   void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
   float inverted() const { return inv_; }
   bool eor() const { return eor_; }
@@ -268,6 +272,7 @@ class Output {
   synth::Envelope env_;
   bool lastTrig_ = false, lastRt_ = false;
   bool cycle_ = false;
+  float pitchV_ = 0;
   float level_ = 1.0f;
   // the other outputs, worked out in tick()
   float inv_ = 0, lastPhase_ = 0, pulseMs_ = 0;
@@ -399,7 +404,7 @@ static void task(void *) {
   static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
   float lastBpmSetting = -1;
   uint32_t seenVersion = 0;
-  uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
+  uint32_t lastTrigCount[VoiceAllocator::MAX_VOICES + 1] = {};  // voice 1..4, any
   uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
   bool padWas[patch::NUM_PADS] = {};  // v3.23: the sample pads' triggers at the last tick
   uint8_t prevGates = 0;          // v3.16: for the edges of the gate inputs
@@ -770,9 +775,7 @@ static void task(void *) {
     auto seqIn = [&](uint8_t n) { return cfg.scale.snapSeq ? scale::snap(n, cfg.scale.key, cfg.scale.type) : n; };
 
     secMark(3);
-    // 4. triggers per source: 8 gate jacks, voice 1, voice 2, any voice, clock, sequencer
-    const auto &v1 = voices.voice(0), &v2 = voices.voice(1);
-    bool two = voices.voices() > 1;
+    // 4. triggers per source: 8 gate jacks, the MIDI voices, any voice, clock, sequencer
     bool srcTrig[patch::TRIG_COUNT];
     bool srcRetrig[patch::TRIG_COUNT] = {};
     float srcVel[patch::TRIG_COUNT];
@@ -782,18 +785,22 @@ static void task(void *) {
       srcTrig[g] = gateOnMask & (1 << g);  // the jack itself, or on / off for a Latch gate
       srcVel[g] = 1.0f;
     }
-    uint32_t tc[3] = {v1.trigCount, two ? v2.trigCount : 0, v1.trigCount + (two ? v2.trigCount : 0)};
-    srcTrig[patch::TRIG_MIDI1] = v1.gate;
-    srcTrig[patch::TRIG_MIDI2] = two && v2.gate;
-    srcTrig[patch::TRIG_MIDI_ANY] = voices.anyGate();
-    srcVel[patch::TRIG_MIDI1] = v1.velocity / 127.0f;
-    srcVel[patch::TRIG_MIDI2] = v2.velocity / 127.0f;
-    // "any": velocity of the voice that started last
-    srcVel[patch::TRIG_MIDI_ANY] = (two && v2.startedAt > v1.startedAt ? v2.velocity : v1.velocity) / 127.0f;
-    for (int k = 0; k < 3; k++) {
-      srcRetrig[patch::TRIG_MIDI1 + k] = tc[k] != lastTrigCount[k];
-      lastTrigCount[k] = tc[k];
+    constexpr int ANY = VoiceAllocator::MAX_VOICES;  // index of "any voice" in lastTrigCount
+    uint32_t allCount = 0;
+    for (int k = 0; k < VoiceAllocator::MAX_VOICES; k++) {
+      const auto &vc = voices.voice(k);
+      const uint8_t t = patch::trigOfVoice(k);
+      const uint32_t count = k < voices.voices() ? vc.trigCount : 0;
+      srcTrig[t] = k < voices.voices() && vc.gate;
+      srcVel[t] = vc.velocity / 127.0f;
+      srcRetrig[t] = count != lastTrigCount[k];
+      lastTrigCount[k] = count;
+      allCount += count;
     }
+    srcTrig[patch::TRIG_MIDI_ANY] = voices.anyGate();
+    srcVel[patch::TRIG_MIDI_ANY] = voices.newest().velocity / 127.0f;
+    srcRetrig[patch::TRIG_MIDI_ANY] = allCount != lastTrigCount[ANY];
+    lastTrigCount[ANY] = allCount;
     srcTrig[patch::TRIG_SEQ] = seq.gate(0);
     srcRetrig[patch::TRIG_SEQ] = seq.retrig(0);
     srcVel[patch::TRIG_SEQ] = 1.0f;
@@ -805,8 +812,7 @@ static void task(void *) {
       patch::VoctFunc f = cfg.voct[o];
       const int sq = patch::voctSeq(f, o);
       int from = sq                              ? (sq == 2 ? patch::TRIG_SEQ2 : patch::TRIG_SEQ)
-                 : f == patch::VoctFunc::Voice1 ? patch::TRIG_MIDI1
-                 : f == patch::VoctFunc::Voice2 ? patch::TRIG_MIDI2
+                 : patch::voctVoice(f) >= 0     ? patch::trigOfVoice(patch::voctVoice(f))
                                                 : o;  // Drift hold: GATE 1 / GATE 2
       srcTrig[patch::TRIG_VOCTA + o] = srcTrig[from];
       srcRetrig[patch::TRIG_VOCTA + o] = srcRetrig[from];
@@ -836,7 +842,7 @@ static void task(void *) {
     // v3.26 the clock's own outputs
     srcTrig[patch::TRIG_DOWNBEAT] = clk.mark((cfg.bar.beats < 1 ? 1 : cfg.bar.beats) * 24);
     srcVel[patch::TRIG_DOWNBEAT] = 1.0f;
-    for (int k = patch::TRIG_CLKDIV1; k < patch::TRIG_COUNT; k++) {
+    for (int k = patch::TRIG_CLKDIV1; k < patch::TRIG_MIDI3; k++) {
       srcTrig[k] = clk.mark(patch::CLKDIV_TICKS[k - patch::TRIG_CLKDIV1]);
       srcVel[k] = 1.0f;
     }
@@ -882,6 +888,8 @@ static void task(void *) {
       else if (src == patch::ModSrc::ModWheel) s = modWheel / 127.0f;
       else if (src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
       else if (src == patch::ModSrc::Vel2) s = srcVel[patch::TRIG_MIDI2];
+      else if (src == patch::ModSrc::Vel3) s = srcVel[patch::TRIG_MIDI3];
+      else if (src == patch::ModSrc::Vel4) s = srcVel[patch::TRIG_MIDI4];
       else if (src == patch::ModSrc::Bend) s = bend;
       else if (ms >= (int)patch::ModSrc::Mod1 && ms <= (int)patch::ModSrc::Mod8) s = prevMod[ms - (int)patch::ModSrc::Mod1] / 5.0f;
       else if (src == patch::ModSrc::AudioL) s = audioLvl[0];
@@ -892,8 +900,10 @@ static void task(void *) {
         s = (gateOnMask >> (ms - (int)patch::ModSrc::Gate1)) & 1;  // v3.21: a gate switches a value
       else if (src == patch::ModSrc::PitchSeq1 || src == patch::ModSrc::PitchSeq2)
         s = (seqIn(seqNote(src == patch::ModSrc::PitchSeq2)) - patch::PITCH_ZERO) / 60.0f;
-      else if (src == patch::ModSrc::PitchMidi1 || src == patch::ModSrc::PitchMidi2)
-        s = (midiNote(voices.voice(src == patch::ModSrc::PitchMidi2).note) - patch::PITCH_ZERO + bend * cfg.midi.bendRange) / 60.0f;
+      else if (src == patch::ModSrc::PitchMidi1 || src == patch::ModSrc::PitchMidi2 ||
+               src == patch::ModSrc::PitchMidi3 || src == patch::ModSrc::PitchMidi4)
+        s = (midiNote(voices.voice(src >= patch::ModSrc::PitchMidi3 ? ms - (int)patch::ModSrc::PitchMidi3 + 2
+                                                                    : ms - (int)patch::ModSrc::PitchMidi1).note) - patch::PITCH_ZERO + bend * cfg.midi.bendRange) / 60.0f;
       return s;
     };
     // 4b. internal cables: knob + amount x source, per module that has a cable plugged in
@@ -973,6 +983,10 @@ static void task(void *) {
         trigB = clk.pulse(patch::DIV_TICKS[d]);
       }
       float cmpV = prevMod[rc.inB % patch::NUM_OUT];
+      if (cfg.out[i].mode == patch::OutMode::MidiPitch) {  // v3.35, with the pitch wheel like the V/oct jacks
+        const auto &vc = voices.voice(patch::voiceOfTrig(src));  // not a MIDI voice: voice 1
+        outputs[i].setPitch((midiNote(vc.note) - (int)cfg.midi.zeroNote + bend * cfg.midi.bendRange) / 12.0f);
+      }
       modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
                                 cfg.midi.zeroNote, rtIn, trigB, cmpV);
       l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
@@ -1038,7 +1052,7 @@ static void task(void *) {
       if (const int sq = patch::voctSeq(f, o)) {
         volts = (seqIn(seqNote(sq - 1)) - zero) / 12.0f;  // voice 1 on A, voice 2 on B
       } else {
-        const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
+        const auto &vc = voices.voice(patch::voctVoice(f));
         int n = midiNote(vc.note);
         volts = (n - zero) / 12.0f;
       }
@@ -1074,7 +1088,7 @@ static void task(void *) {
       const bool seqHit = cfg.drum.pads && ((drumOut & ~prevDrumOut) >> p & 1);  // v3.25, the pattern
       if (cfg.pads[p].file[0] && (own || btn || seqHit)) sampler::trigger(p, own ? srcVel[t] : 1.0f);
       // Record what a person plays: gates, MIDI, buttons and audio, not other rhythm modules
-      const bool live = t <= patch::TRIG_MIDI_ANY || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1);
+      const bool live = t <= patch::TRIG_MIDI_ANY || patch::voiceOfTrig(t) >= 0 || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1);
       if (btn || (own && live && cfg.pads[p].file[0])) drums.hit(p, clk, dcfg);
     }
     prevDrumOut = drumOut;
@@ -1122,8 +1136,7 @@ static void task(void *) {
     l.mutes = muted;
     l.savedMutes = muted ^ gateMutes;
     l.buttons = btnOn;
-    l.voice[0] = v1;
-    l.voice[1] = v2;
+    for (int k = 0; k < VoiceAllocator::MAX_VOICES; k++) l.voice[k] = voices.voice(k);
     l.voices = voices.voices();
     l.modWheel = modWheel;
     l.bend = bend;

@@ -96,7 +96,7 @@ void forEachField(patch::Settings &s, F f) {
   f("voct.a", Field{Field::U8, &s.voct[0], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
   f("voct.b", Field{Field::U8, &s.voct[1], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
   f("midi.channel", Field{Field::U8, &s.midi.channel, 0, 16});
-  f("midi.voices", Field{Field::U8, &s.midi.voices, 1, 3});
+  f("midi.voices", Field{Field::U8, &s.midi.voices, 1, 4});
   f("midi.zeronote", Field{Field::U8, &s.midi.zeroNote, 0, 127});
   f("midi.bend", Field{Field::U8, &s.midi.bendRange, 0, 24});
   f("midi.driftcorr", Field{Field::U8, &s.midi.driftCorr, 0, 1});

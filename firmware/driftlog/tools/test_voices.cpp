@@ -1,6 +1,7 @@
 // PC test for the MIDI voice allocator:  g++ -std=c++17 -Iinclude tools/test_voices.cpp -o t && ./t
 #include <cstdio>
 
+#include "patch.h"
 #include "voices.h"
 
 static int fails = 0;
@@ -79,6 +80,28 @@ int main() {
   s.setMode(3);  // the old way: in turn
   s.noteOn(60, 100);
   CHECK(s.voice(0).gate != s.voice(1).gate);
+  // v3.35 four voices: a chord of four keys, each on its own voice
+  VoiceAllocator q;
+  q.setMode(4);
+  CHECK(q.voices() == 4);
+  const uint8_t chord[4] = {48, 55, 64, 71};
+  for (uint8_t n : chord) q.noteOn(n, 100);
+  for (int i = 0; i < 4; i++) {
+    int on = 0;
+    for (int k = 0; k < 4; k++) on += q.voice(k).gate && q.voice(k).note == chord[i];
+    CHECK(on == 1);
+  }
+  CHECK(q.newest().note == 71);
+  q.noteOn(76, 100);  // a fifth key takes the voice of the oldest one ...
+  CHECK(q.voice(0).note == 76 && q.voice(1).note == 55);
+  q.noteOff(76);      // ... and gives it back
+  CHECK(q.voice(0).note == 48 && q.voice(0).gate);
+  for (uint8_t n : chord) q.noteOff(n);
+  CHECK(!q.anyGate());
+  q.noteOn(60, 100);
+  q.setMode(2);  // another mode: nothing keeps hanging
+  CHECK(!q.anyGate() && q.voices() == 2);
+  for (int v = 0; v < 4; v++) CHECK(patch::voiceOfTrig(patch::trigOfVoice(v)) == v);
   printf(fails ? "%d checks failed\n" : "all voice checks passed\n", fails);
   return fails != 0;
 }

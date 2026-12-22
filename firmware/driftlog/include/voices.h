@@ -1,7 +1,7 @@
-// voices.h - turns MIDI notes into 1 or 2 "voices" (max 2-voice polyphony).
+// voices.h - turns MIDI notes into 1 to 4 "voices".
 //
 // A voice is what one oscillator plays: a note number, a gate (key held) and a velocity.
-// V/oct A or B can follow a voice (its pitch), CV outputs can follow its gate / velocity or use
+// V/oct A or B can follow a voice (its pitch), and so can a CV jack ("MIDI pitch"). CV outputs can follow its gate / velocity or use
 // it as the trigger of an envelope or gated LFO.
 //
 // Rules:
@@ -12,7 +12,7 @@
 //    silent until they become the lowest or the highest. Letting go of a chord is never exactly at
 //    the same moment: a voice waits RELEASE_MS before it moves to a key that is still held, so
 //    you don't hear it jump to the last finger.
-//  - 2 voices, alternate: a new key takes a free voice. If both are busy, the voice that has played its note
+//  - 2 voices in turn, or 4 voices (v3.35): a new key takes a free voice. If all are busy, the voice that has played its note
 //    the longest is "stolen". When you release a key while another (stolen) key is still held,
 //    the freed voice goes back to that one.
 //  - Every new note bumps `trigCount`, so an envelope restarts even if the gate stayed high
@@ -33,14 +33,15 @@ class VoiceAllocator {
     uint32_t startedAt = 0;  // order counter, for "steal the oldest"
   };
 
+  static constexpr int MAX_VOICES = 4;
   static constexpr uint32_t RELEASE_MS = 40;
 
-  // The setting midi.voices: 1 = mono, 2 = low / high, 3 = alternate
+  // The setting midi.voices: 1 = mono, 2 = low / high, 3 = two in turn, 4 = four in turn
   void setMode(int m) {
     const bool split = m == 2;
     if (split != split_) allOff();
     split_ = split;
-    setVoices(m >= 2 ? 2 : 1);
+    setVoices(m >= 4 ? 4 : m >= 2 ? 2 : 1);
   }
   void setVoices(int n) {
     n = n < 1 ? 1 : (n > MAX_VOICES ? MAX_VOICES : n);
@@ -51,7 +52,17 @@ class VoiceAllocator {
   }
   int voices() const { return voices_; }
   const Voice &voice(int i) const { return v_[i < 0 ? 0 : (i >= MAX_VOICES ? MAX_VOICES - 1 : i)]; }
-  bool anyGate() const { return v_[0].gate || (voices_ > 1 && v_[1].gate); }
+  bool anyGate() const {
+    for (int i = 0; i < voices_; i++)
+      if (v_[i].gate) return true;
+    return false;
+  }
+  const Voice &newest() const {  // the voice that started last
+    int n = 0;
+    for (int i = 1; i < voices_; i++)
+      if (v_[i].startedAt > v_[n].startedAt) n = i;
+    return v_[n];
+  }
 
   void noteOn(uint8_t note, uint8_t vel) {
     removeHeld(note);  // the same key twice (shouldn't happen): keep one entry
@@ -121,7 +132,7 @@ class VoiceAllocator {
   }
 
  private:
-  static constexpr int MAX_VOICES = 2, MAX_HELD = 16;
+  static constexpr int MAX_HELD = 16;
   struct Held {
     uint8_t note, vel;
   };

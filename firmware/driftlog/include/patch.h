@@ -32,12 +32,14 @@ enum class OutMode : uint8_t {
   Drums,       // v3.19: a drum part from a map of styles (RhythmCfg: voice, map, fill)
   Logic,       // v3.19: two gates in, one out (RhythmCfg: op, input B, chance, level)
   Noise,       // v3.26: white noise (offset +- depth, a new value every ms), e.g. into an S&H
+  MidiPitch,   // v3.35: the note of a MIDI voice at 1 V/oct (the voice = the trigger setting), 12-bit
   COUNT
 };
 constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
                                           "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
-                                          "S&H random", "Euclid", "Drums",  "Logic", "Noise"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE"};
+                                          "S&H random", "Euclid", "Drums",  "Logic", "Noise",
+                                          "MIDI pitch"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE", "PITCH"};
 
 // Note lengths, in MIDI clock ticks (24 ticks = one quarter note).
 // "." = dotted (1.5x), "T" = triplet (2/3x). Longest first.
@@ -67,9 +69,15 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                   TRIG_NONE = 62,   // v3.25.1: nothing plugged in, so a new module needs no gate jack
                   TRIG_DOWNBEAT = 63,  // v3.26: the first beat of every bar (BarCfg), then the clock at
                   TRIG_CLKDIV1 = 64,   // fixed note lengths (CLKDIV_TICKS): the outputs of the clock block
-                  TRIG_COUNT = 72;
+                  TRIG_MIDI3 = 72, TRIG_MIDI4 = 73,  // v3.35: 4-voice MIDI
+                  TRIG_COUNT = 74;
 constexpr uint16_t CLKDIV_TICKS[] = {384, 48, 24, 12, 6, 3, 8, 4};
-static_assert(TRIG_CLKDIV1 + sizeof(CLKDIV_TICKS) / sizeof(CLKDIV_TICKS[0]) == TRIG_COUNT, "a source per clock output");
+static_assert(TRIG_CLKDIV1 + sizeof(CLKDIV_TICKS) / sizeof(CLKDIV_TICKS[0]) == TRIG_MIDI3, "a source per clock output");
+// The trigger source of MIDI voice v (0..3), and back (-1 = not a MIDI voice)
+constexpr uint8_t trigOfVoice(int v) { return v < 2 ? TRIG_MIDI1 + v : TRIG_MIDI3 + v - 2; }
+constexpr int voiceOfTrig(uint8_t t) {
+  return t == TRIG_MIDI1 || t == TRIG_MIDI2 ? t - TRIG_MIDI1 : t == TRIG_MIDI3 || t == TRIG_MIDI4 ? t - TRIG_MIDI3 + 2 : -1;
+}
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -84,7 +92,8 @@ constexpr const char *TRIG_NAMES[] = {
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
     "Drum seq 7", "Drum seq 8", "None",
-    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T"};
+    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T",
+    "MIDI voice 3", "MIDI voice 4"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -98,7 +107,8 @@ constexpr const char *RETRIG_NAMES[] = {
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
     "Drum seq 7", "Drum seq 8", "None",  // = trigger 62 + 1: also nothing
-    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T"};
+    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T",
+    "MIDI voice 3", "MIDI voice 4"};
 static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
@@ -124,9 +134,14 @@ struct OutCfg {
 // of the v3.17 oscillator, so a saved patch that used that one now gives a silent sample jack.
 enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples,
                                 Seq1, Seq2,  // v3.26: that sequencer, on either jack ("Sequencer" = 1 on A, 2 on B)
+                                Voice3, Voice4,  // v3.35
                                 COUNT };
 constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples",
-                                          "Sequencer 1", "Sequencer 2"};
+                                          "Sequencer 1", "Sequencer 2", "MIDI voice 3", "MIDI voice 4"};
+// Which MIDI voice (0..3) a V/oct jack plays, -1 = none
+inline int voctVoice(VoctFunc f) {
+  return f == VoctFunc::Voice1 ? 0 : f == VoctFunc::Voice2 ? 1 : f == VoctFunc::Voice3 ? 2 : f == VoctFunc::Voice4 ? 3 : -1;
+}
 // Which sequencer voice (1 or 2) V/oct jack o (0 = A, 1 = B) plays, 0 = none
 inline int voctSeq(VoctFunc f, int o) {
   return f == VoctFunc::Seq ? o + 1 : f == VoctFunc::Seq1 ? 1 : f == VoctFunc::Seq2 ? 2 : 0;
@@ -176,6 +191,7 @@ enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, M
                               // v3.27, notes: 0 = C3 (note 48), 1 = five octaves up. So with an amount
                               // of 60 semitones a sample plays them in tune
                               PitchSeq1, PitchSeq2, PitchMidi1, PitchMidi2,
+                              Vel3, Vel4, PitchMidi3, PitchMidi4,  // v3.35
                               COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
@@ -187,8 +203,8 @@ constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",
                                          "Button 8", "Gate 1", "Gate 2", "Gate 3", "Gate 4",
                                          "Gate 5", "Gate 6", "Gate 7", "Gate 8",
                                          "Sequencer 1 pitch", "Sequencer 2 pitch", "MIDI 1 pitch",
-                                         "MIDI 2 pitch"};
-constexpr int PITCH_ZERO = 48;  // the note that is 0 on those four
+                                         "MIDI 2 pitch", "Velocity 3", "Velocity 4", "MIDI 3 pitch", "MIDI 4 pitch"};
+constexpr int PITCH_ZERO = 48;  // the note that is 0 on the pitch sources
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 static_assert(sizeof(MOD_SRC_NAMES) / sizeof(MOD_SRC_NAMES[0]) == (int)ModSrc::COUNT, "a name per cable source");
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
@@ -268,7 +284,7 @@ struct SeqCfg {
 
 struct MidiCfg {
   uint8_t channel;    // 0 = all channels (omni), 1..16
-  uint8_t voices;     // 1 = mono (last note wins), 2 = lowest + highest key, 3 = two voices in turn
+  uint8_t voices;     // 1 = mono (last note wins), 2 = lowest + highest key, 3 = two voices in turn, 4 = four in turn
   uint8_t zeroNote;   // MIDI note that gives 0 V on the V/oct output (36 = C2)
   uint8_t bendRange;  // semitones for full pitch bend
   uint8_t driftCorr;  // 1 = add the drift correction learned in Hold mode to the MIDI pitch
@@ -634,7 +650,7 @@ inline bool swings(OutMode m) {  // goes up and down around the middle of the ou
 }
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||
-         m == OutMode::SampleHold || m == OutMode::Logic;
+         m == OutMode::SampleHold || m == OutMode::Logic || m == OutMode::MidiPitch;
 }
 
 }  // namespace patch

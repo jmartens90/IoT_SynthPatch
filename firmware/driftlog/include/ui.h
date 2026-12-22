@@ -35,8 +35,8 @@ struct UiLive {
   float hz[patch::NUM_OUT] = {};       // LFO rate now
   uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
   uint8_t padsOn = 0;    // v3.23: bit n = sample pad n sounds now
-  bool voiceGate[2] = {};
-  uint8_t voiceNote[2] = {60, 60}, voiceVel[2] = {};
+  bool voiceGate[4] = {};
+  uint8_t voiceNote[4] = {60, 60, 60, 60}, voiceVel[4] = {};
   uint8_t voices = 2, modWheel = 0;
   float bend = 0;
   uint32_t midiMessages = 0;

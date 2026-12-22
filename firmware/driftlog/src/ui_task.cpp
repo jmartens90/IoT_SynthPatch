@@ -267,11 +267,11 @@ static UiLive collect() {
   l.gates = m.gates;
   l.mutes = m.mutes;
   l.padsOn = sampler::playing();
-  for (int v = 0; v < 2; v++) {
+  for (int v = 0; v < 2; v++) l.voctV[v] = m.voctV[v];
+  for (int v = 0; v < 4; v++) {
     l.voiceGate[v] = m.voice[v].gate && v < m.voices;
     l.voiceNote[v] = m.voice[v].note;
     l.voiceVel[v] = m.voice[v].velocity;
-    l.voctV[v] = m.voctV[v];
   }
   l.voices = m.voices;
   l.modWheel = m.modWheel;

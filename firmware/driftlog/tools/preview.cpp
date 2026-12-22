@@ -222,6 +222,7 @@ int main(int argc, char **argv) {
   ui.menu();  // top button
   ui.draw(c, l);
   save(c, dir + "09_menu.ppm");
+  ui.turn(1);  // past Start / Stop
   ui.press();  // Patches (v3.20)
   ui.turn(1);
   ui.draw(c, l);
@@ -236,6 +237,11 @@ int main(int argc, char **argv) {
   ui.press();  // MIDI
   ui.draw(c, l);
   save(c, dir + "10_midi.ppm");
+  l.voices = 4;  // v3.35
+  l.voiceNote[1] = 66, l.voiceNote[2] = 73, l.voiceNote[3] = 106, l.voiceGate[2] = true;
+  ui.draw(c, l);
+  save(c, dir + "10b_midi4.ppm");
+  l.voices = 2;
   ui.back();
   ui.turn(1);
   ui.press();  // clock

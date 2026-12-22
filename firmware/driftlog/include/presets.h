@@ -5,9 +5,10 @@
 // Load one, then "Save current as" to keep your own version of it.
 //
 // Index cheat sheet (see patch.h):
-//   out mode: 0 Off, 1 LFO, 2 LFO gated, 3 Envelope, 4 Gate, 5 Velocity, 6 Mod wheel, 7 Fixed, 8 Clock, 9 Seq pitch
+//   out mode: 0 Off, 1 LFO, 2 LFO gated, 3 Envelope, 4 Gate, 5 Velocity, 6 Mod wheel, 7 Fixed, 8 Clock, 9 Seq pitch,
+//             15 MIDI pitch (its gate = the voice)
 //   gate:     0..7 GATE 1..8, 8 MIDI voice 1, 9 MIDI voice 2, 10 MIDI any, 11 Clock, 12 Sequencer 1, 13 Sequencer 2,
-//             14 V/oct A, 15 V/oct B (= whatever plays that jack)
+//             14 V/oct A, 15 V/oct B (= whatever plays that jack), 72 / 73 MIDI voice 3 / 4
 //   div:      2 1/1, 5 1/2, 8 1/4, 11 1/8, 13 1/8T, 14 1/16, 15 1/16T, 16 1/32 (0 = 4 bars, 1 = 2 bars)
 //   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer, 4 Samples
 //   btn/gate func: 10 Select its CV, 11 Trigger only (all: BTN_FUNC_NAMES)   pad trig: like gate, 42..49 = CV 1..8 high
@@ -26,16 +27,26 @@ struct Preset {
 
 constexpr Preset LIST[] = {
     {"Acid Run",
-     "16-step bass line at 124 BPM, 1/16. CV1 = snappy VCA envelope, CV2 = shorter filter envelope "
-     "(both fire on every step), CV3 = slow triangle LFO for a moving cutoff.",
-     "V/oct A -> VCO 1 1V/oct. VCO 1 saw -> filter -> VCA -> out. CV1 -> VCA CV. CV2 -> filter cutoff CV "
-     "(attenuator about halfway). CV3 -> filter resonance or a second cutoff input, small amount. "
-     "Optional: VCO 1 (a mult) -> IN L so recenter/hold can see its pitch.",
-     "voct.a=3\nclock.source=1\nclock.bpm=124\nseq.steps=16\nseq.div=14\nseq.gate=45\nseq.source=0\n"
-     "seq.notes=36,36,48,36,39,36,46,36,36,43,36,48,34,36,46,41\n"
-     "out1.mode=3\nout1.gate=12\nout1.attack_ms=2\nout1.decay_ms=180\nout1.sustain=0.35\nout1.release_ms=60\nout1.peak=5\n"
-     "out2.mode=3\nout2.gate=12\nout2.attack_ms=1\nout2.decay_ms=120\nout2.sustain=0\nout2.release_ms=80\nout2.peak=6\n"
+     "A mono bass for your MIDI keyboard or DAW: the last key you press wins, and both V/oct jacks play it. CV1 = snappy "
+     "VCA envelope, CV2 = shorter filter envelope that opens further when you play harder, CV3 = slow triangle LFO.",
+     "MIDI -> MIDI in. V/oct A -> VCO 1 1V/oct (V/oct B -> VCO 2 for a fatter sound). VCO saw -> filter -> VCA -> out. "
+     "CV1 -> VCA CV. CV2 -> filter cutoff CV (attenuator about halfway). CV3 -> filter resonance, small amount.",
+     "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\nclock.source=1\nclock.bpm=124\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=2\nout1.decay_ms=180\nout1.sustain=0.35\nout1.release_ms=60\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=8\nout2.attack_ms=1\nout2.decay_ms=120\nout2.sustain=0\nout2.release_ms=80\nout2.peak=3\n"
+     "mod1.src=11\nmod1.to=1\nmod1.param=7\nmod1.amount=5\n"
      "out3.mode=1\nout3.shape=1\nout3.sync=1\nout3.div=0\nout3.depth=2\nout3.offset=0\n"},
+    {"Mono Lead",
+     "A solo sound for MIDI: both oscillators play the last key you press. CV1 = VCA envelope, CV2 = filter envelope, "
+     "CV3 = vibrato that comes in with the mod wheel, CV4 = brightness from how hard you play.",
+     "MIDI keyboard -> MIDI in. V/oct A -> VCO 1, V/oct B -> VCO 2 (tune it a few cents or an octave off). Both -> filter -> "
+     "VCA. CV1 -> VCA CV, CV2 -> filter cutoff, CV3 -> FM of both VCOs (attenuators almost closed), CV4 -> a second cutoff input.",
+     "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=300\nout1.sustain=0.75\nout1.release_ms=200\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=8\nout2.attack_ms=3\nout2.decay_ms=450\nout2.sustain=0.3\nout2.release_ms=250\nout2.peak=5\n"
+     "out3.mode=1\nout3.shape=0\nout3.rate=5.5\nout3.depth=0\nout3.offset=0\n"
+     "mod1.src=10\nmod1.to=2\nmod1.param=1\nmod1.amount=1\n"
+     "out4.mode=5\nout4.gate=8\n"},
     {"Two-Voice Song",
      "Plays the loaded song (Song tab: import a .mid with \"2 voices\"). Voice 1 on V/oct A with its "
      "envelope on CV1, voice 2 on V/oct B with its envelope on CV2. Follows MIDI clock if there is one.",
@@ -48,7 +59,7 @@ constexpr Preset LIST[] = {
      "The complete two-part Invention no. 1 in C major (BWV 772), without the trills. The right hand plays on "
      "V/oct A with its envelopes on CV1 and CV2, the left hand on V/oct B with CV5 and CV6. It starts at bar 1 "
      "when you load it, takes about a minute and then repeats.",
-     "Tune both VCOs to C2 at 0 V. V/oct A -> VCO 1, V/oct B -> VCO 2. VCO 1 -> VCA 1 with CV1, VCO 2 -> VCA 2 "
+     "Tune both VCOs to the 0 V note (C4 with SW3 at -5..+5 V, C2 at 0..10 V). V/oct A -> VCO 1, V/oct B -> VCO 2. VCO 1 -> VCA 1 with CV1, VCO 2 -> VCA 2 "
      "with CV5, then mix them. Optional: a filter per voice, with CV2 and CV6 on its cutoff.",
      "voct.a=3\nvoct.b=3\nclock.source=1\nclock.bpm=80\nseq.source=1\nseq.gate=50\nseq.song=Bach Invention 1\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=3\nout1.decay_ms=350\nout1.sustain=0.55\nout1.release_ms=120\nout1.peak=5\n"
@@ -83,6 +94,19 @@ constexpr Preset LIST[] = {
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=10\nout1.decay_ms=400\nout1.sustain=0.6\nout1.release_ms=500\nout1.peak=5\n"
      "out2.mode=3\nout2.gate=9\nout2.attack_ms=10\nout2.decay_ms=400\nout2.sustain=0.6\nout2.release_ms=500\nout2.peak=5\n"
      "out3.mode=6\nout5.mode=5\nout5.gate=8\n"},
+    {"MIDI Quad",
+     "Four-voice MIDI. Pitch: V/oct A and B = voices 1 and 2, CV3 and CV4 = voices 3 and 4 (12-bit, about 3 cents a step). "
+     "Envelopes: CV1, CV2, CV5, CV6 = voices 1, 2, 3, 4. Free for modulation: CV7 = slow LFO, CV8 = mod wheel. "
+     "Tune all four VCOs to C4 at 0 V, with SW3 at -5..+5 V.",
+     "MIDI keyboard -> MIDI in. V/oct A -> VCO 1, V/oct B -> VCO 2, CV3 -> VCO 3 1V/oct, CV4 -> VCO 4 1V/oct. Each VCO "
+     "into its own VCA, CV1 -> VCA 1, CV2 -> VCA 2, CV5 -> VCA 3, CV6 -> VCA 4. CV7 -> filter cutoff, CV8 -> vibrato or brightness.",
+     "voct.a=1\nvoct.b=2\nmidi.channel=0\nmidi.voices=4\nmidi.zeronote=60\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out3.mode=15\nout3.gate=72\nout4.mode=15\nout4.gate=73\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=10\nout1.decay_ms=400\nout1.sustain=0.6\nout1.release_ms=500\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=9\nout2.attack_ms=10\nout2.decay_ms=400\nout2.sustain=0.6\nout2.release_ms=500\nout2.peak=5\n"
+     "out5.mode=3\nout5.gate=72\nout5.attack_ms=10\nout5.decay_ms=400\nout5.sustain=0.6\nout5.release_ms=500\nout5.peak=5\n"
+     "out6.mode=3\nout6.gate=73\nout6.attack_ms=10\nout6.decay_ms=400\nout6.sustain=0.6\nout6.release_ms=500\nout6.peak=5\n"
+     "out7.mode=1\nout7.shape=0\nout7.rate=0.2\nout7.depth=2\nout7.offset=0\nout8.mode=6\n"},
     {"Clock Hub",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
      "locked to 1 bar, CV8 = an LFO locked to 2 bars. Follows MIDI clock, else 120 BPM.",
@@ -93,30 +117,30 @@ constexpr Preset LIST[] = {
      "out7.mode=1\nout7.shape=0\nout7.sync=1\nout7.div=2\nout7.depth=4\nout7.offset=0\n"
      "out8.mode=1\nout8.shape=1\nout8.sync=1\nout8.div=1\nout8.depth=4\nout8.offset=0\n"},
     {"Wobble Bass",
-     "A slow 8-step bass in 1/8 at 140 BPM, with a 1/8-triplet LFO on the filter (CV3) for the wobble and "
-     "a slower 1-bar LFO (CV4) that moves the wobble depth or resonance.",
-     "V/oct A -> VCO 1. VCO 1 (saw or square) -> low-pass filter -> VCA. CV1 -> VCA CV. CV3 -> filter cutoff "
-     "(open the attenuator wide). CV4 -> resonance, or a second cutoff input with a smaller amount.",
-     "voct.a=3\nclock.source=1\nclock.bpm=140\nseq.steps=8\nseq.div=11\nseq.gate=85\n"
-     "seq.notes=31,31,31,34,31,31,38,36\n"
-     "out1.mode=3\nout1.gate=14\nout1.attack_ms=5\nout1.decay_ms=400\nout1.sustain=0.8\nout1.release_ms=80\nout1.peak=5\n"
-     "out3.mode=1\nout3.shape=0\nout3.sync=1\nout3.div=13\nout3.depth=3\nout3.offset=0\n"
+     "Play a bass line from MIDI, one note at a time, with a 1/8-triplet LFO on the filter (CV3) for the wobble and "
+     "a slower 1-bar LFO (CV4). The mod wheel makes the wobble deeper. Follows MIDI clock, else 140 BPM.",
+     "MIDI -> MIDI in. V/oct A -> VCO 1 (V/oct B plays the same note, for a second VCO). VCO (saw or square) -> low-pass "
+     "filter -> VCA. CV1 -> VCA CV. CV3 -> filter cutoff (open the attenuator wide). CV4 -> resonance.",
+     "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\nclock.source=1\nclock.bpm=140\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=400\nout1.sustain=0.8\nout1.release_ms=80\nout1.peak=5\n"
+     "out3.mode=1\nout3.shape=0\nout3.sync=1\nout3.div=13\nout3.depth=2\nout3.offset=0\n"
+     "mod1.src=10\nmod1.to=2\nmod1.param=1\nmod1.amount=3\n"
      "out4.mode=1\nout4.shape=1\nout4.sync=1\nout4.div=2\nout4.depth=2\nout4.offset=0\n"},
     {"Random Pentatonic",
      "8 notes of a minor pentatonic scale, played in random order at 1/16: an endless melody that never "
-     "leaves the key. Transpose it live with + / - on the Sequencer tab.",
+     "leaves the key. A key on your MIDI keyboard transposes it (C4 = as written).",
      "V/oct A -> VCO 1. VCO 1 -> filter -> VCA. CV1 -> VCA CV. CV3 (slow sine) -> filter cutoff for some "
      "movement. Add a delay or reverb after the VCA.",
-     "voct.a=3\nclock.source=1\nclock.bpm=100\nseq.steps=8\nseq.div=14\nseq.gate=50\nseq.direction=3\n"
+     "voct.a=3\nclock.source=1\nclock.bpm=100\nseq.steps=8\nseq.div=14\nseq.gate=50\nseq.direction=3\nseq.keytranspose=1\n"
      "seq.notes=48,51,53,55,58,60,63,65\n"
      "out1.mode=3\nout1.gate=14\nout1.attack_ms=3\nout1.decay_ms=220\nout1.sustain=0.2\nout1.release_ms=300\nout1.peak=5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.08\nout3.depth=2\nout3.offset=0\n"},
     {"Octave Bounce",
      "A two-note pattern jumping octaves (ping-pong) on V/oct A, while V/oct B holds VCO 2 a fifth up in tune "
-     "with the drift loop. CV1 = short pluck, CV5 = 1/8 clock for drums.",
+     "with the drift loop. CV1 = short pluck, CV5 = 1/8 clock for drums. A MIDI key transposes the pattern (C4 = as written).",
      "V/oct A -> VCO 1, V/oct B -> VCO 2, VCO 2 -> IN R (for the hold). VCO 1 + VCO 2 -> mixer -> filter -> VCA. "
      "CV1 -> VCA CV. CV5 -> a drum module's clock or trigger input.",
-     "voct.a=3\nvoct.b=0\nclock.source=1\nclock.bpm=118\nseq.steps=6\nseq.div=14\nseq.gate=40\nseq.direction=2\n"
+     "voct.a=3\nvoct.b=0\nclock.source=1\nclock.bpm=118\nseq.steps=6\nseq.div=14\nseq.gate=40\nseq.direction=2\nseq.keytranspose=1\n"
      "seq.notes=36,48,60,43,55,67\n"
      "out1.mode=3\nout1.gate=14\nout1.attack_ms=1\nout1.decay_ms=150\nout1.sustain=0\nout1.release_ms=100\nout1.peak=5\n"
      "out5.mode=8\nout5.div=11\n"},
@@ -138,13 +162,13 @@ constexpr Preset LIST[] = {
      "clock.source=1\nclock.bpm=120\n"
      "out1.mode=8\nout1.div=8\nout2.mode=8\nout2.div=14\nout5.mode=8\nout5.div=13\nout6.mode=8\nout6.div=1\n"},
     {"Tape Wow",
-     "Both oscillators held in tune, with two tiny, slow LFOs into their FM inputs for a warm, slightly "
-     "detuned tape feel. Play them from MIDI on V/oct A and B, or leave the drift loop on.",
-     "V/oct A -> VCO 1, V/oct B -> VCO 2. VCO 1 -> IN L, VCO 2 -> IN R. CV3 -> VCO 1 FM, CV4 -> VCO 2 FM, "
-     "attenuators almost closed (a few cents of wobble is enough). CV1/CV2 follow GATE 1/GATE 2 into the VCAs.",
-     "voct.a=0\nvoct.b=0\n"
-     "out1.mode=3\nout1.gate=14\nout1.attack_ms=20\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=600\nout1.peak=5\n"
-     "out2.mode=3\nout2.gate=15\nout2.attack_ms=20\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=600\nout2.peak=5\n"
+     "Two MIDI voices (lowest and highest key) with a tiny, slow LFO each into the FM inputs, for a warm, slightly "
+     "detuned tape feel.",
+     "MIDI keyboard -> MIDI in. V/oct A -> VCO 1, V/oct B -> VCO 2, each into its own VCA. CV1 -> VCA 1, CV2 -> VCA 2. "
+     "CV3 -> VCO 1 FM, CV4 -> VCO 2 FM, attenuators almost closed (a few cents of wobble is enough).",
+     "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=20\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=600\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=9\nout2.attack_ms=20\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=600\nout2.peak=5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.6\nout3.depth=0.15\nout3.offset=0\n"
      "out4.mode=1\nout4.shape=1\nout4.rate=0.43\nout4.depth=0.15\nout4.offset=0\n"},
     {"Sample Pads",
@@ -161,17 +185,16 @@ constexpr Preset LIST[] = {
      "out2.mode=3\nout2.gate=35\nout2.attack_ms=1\nout2.decay_ms=200\nout2.sustain=0\nout2.release_ms=80\n"},
     {"Sample Groove",
      "A drum computer in the module: the drum map plays kick, snare and hats from the SD card on V/oct A, "
-     "and the sequencer plays a bass line on V/oct B with its envelope on CV 5. CV 1-4 also carry the "
+     "and you play the bass over it from MIDI: V/oct B, with its envelope on CV 5. CV 1-4 also carry the "
      "triggers. Uses the starter kit (Samples on the Rack tab).",
-     "V/oct A -> mixer. V/oct B -> VCO 1V/oct, CV5 -> its VCA. Set SW3 to -5..+5 V. Nothing goes in: "
-     "it plays by itself.",
-     "voct.a=4\nvoct.b=3\nclock.source=1\nclock.bpm=112\n"
-     "seq2.on=1\nseq2.steps=16\nseq2.div=14\nseq2.gate=50\nseq2.notes=36,0,36,48,0,36,0,39,36,0,43,0,46,0,41,0\n"
+     "V/oct A -> mixer. V/oct B -> VCO 1V/oct, CV5 -> its VCA. Set SW3 to -5..+5 V. MIDI "
+     "keyboard -> MIDI in; the drums play by themselves.",
+     "voct.a=4\nvoct.b=1\nmidi.voices=1\nmidi.driftcorr=1\nclock.source=1\nclock.bpm=112\n"
      "out1.mode=12\nout1.voice=0\nout1.div=14\nout1.map=0.25\nout1.fill=0.5\n"
      "out2.mode=12\nout2.voice=1\nout2.div=14\nout2.map=0.25\nout2.fill=0.5\n"
      "out3.mode=12\nout3.voice=2\nout3.div=14\nout3.map=0.25\nout3.fill=0.6\n"
      "out4.mode=12\nout4.voice=3\nout4.div=14\nout4.map=0.25\nout4.fill=0.4\n"
-     "out5.mode=3\nout5.gate=13\nout5.attack_ms=3\nout5.decay_ms=180\nout5.sustain=0.3\nout5.release_ms=100\n"
+     "out5.mode=3\nout5.gate=8\nout5.attack_ms=3\nout5.decay_ms=180\nout5.sustain=0.3\nout5.release_ms=100\n"
      "pad1.file=Kick\npad1.trig=42\npad2.file=Snare\npad2.trig=43\npad3.file=Hat closed\npad3.trig=44\npad3.level=0.5\n"
      "pad4.file=Hat open\npad4.trig=45\npad4.level=0.5\n"},
     {"Drum Recorder",
@@ -256,18 +279,18 @@ constexpr Preset LIST[] = {
     {"Live Performer",
      "The sequencer plays V/oct A with an envelope on CV1, an LFO on CV3. The buttons become transport: "
      "5 = run / stop, 6 = back to step 1, 7 = octave up while held, 8 = tap tempo (two taps = one beat). "
-     "Buttons 1-4 select CV 1-4 on the screen.",
+     "Buttons 1-4 select CV 1-4 on the screen. A MIDI key transposes it (C4 = as written).",
      "V/oct A -> VCO 1V/oct, CV1 -> VCA, CV3 -> filter cutoff.",
      "btn1.func=10\nbtn2.func=10\nbtn3.func=10\nbtn4.func=10\nbtn5.func=4\nbtn6.func=3\nbtn7.func=6\nbtn8.func=5\n"
-     "voct.a=3\nclock.source=1\nclock.bpm=112\nseq.steps=16\nseq.div=14\nseq.gate=55\nseq.source=0\n"
+     "voct.a=3\nclock.source=1\nclock.bpm=112\nseq.steps=16\nseq.div=14\nseq.gate=55\nseq.source=0\nseq.keytranspose=1\n"
      "seq.notes=48,0,55,48,60,0,58,55,48,0,63,48,60,55,0,51\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=3\nout1.decay_ms=180\nout1.sustain=0.4\nout1.release_ms=150\nout1.peak=5\n"
      "out3.mode=1\nout3.shape=1\nout3.rate=0.3\nout3.depth=2.5\n"},
     {"Macro Swell",
      "Button 5 is a macro (latch): press once and the envelope on CV1 gets a long attack and release "
      "and the LFO on CV3 speeds up, press again to go back. A pad that turns into a pluck with one button.",
-     "CV1 -> VCA, CV3 -> filter cutoff. Play notes from MIDI (voice 1) or a gate on GATE 1.",
-     "btn5.func=2\n"
+     "MIDI keyboard -> MIDI in. V/oct A -> VCO 1 (V/oct B plays the same note, for a second VCO). CV1 -> VCA, CV3 -> filter cutoff.",
+     "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\nbtn5.func=2\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=300\nout1.sustain=0.6\nout1.release_ms=200\nout1.peak=5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.4\nout3.depth=2\n"
      "mod1.src=24\nmod1.to=0\nmod1.param=3\nmod1.amount=1500\n"
@@ -305,13 +328,41 @@ constexpr Preset LIST[] = {
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
+// "Generative" = plays by itself (a sequencer or song); the other pitched ones are played from MIDI.
 // The category of each preset (same order as LIST), for the cards on the Patches tab.
 // Saved patches carry theirs in the file: a line "meta.category=Bass".
-constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
+constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Generative", "Utilities"};
 constexpr const char *CATEGORY[] = {
-    "Bass", "Lead", "Lead", "Lead", "Drone", "Lead", "Utilities", "Bass", "Experimental", "Rhythmic", "Pad", "Drums",
-    "Experimental", "Drums", "Drums", "Drums", "Drums", "Drums", "Drums", "Rhythmic", "Experimental", "Drums",
-    "Lead", "Pad", "Experimental", "Utilities", "Experimental"};
+    "Bass",          // Acid Run
+    "Lead",          // Mono Lead
+    "Generative",    // Two-Voice Song
+    "Generative",    // Bach
+    "Generative",    // Ping-Pong Arp
+    "Drone",         // Slow Drone
+    "Lead",          // MIDI Duo
+    "Lead",          // MIDI Quad
+    "Utilities",     // Clock Hub
+    "Bass",          // Wobble Bass
+    "Generative",    // Random Pentatonic
+    "Generative",    // Octave Bounce
+    "Pad",           // Pad Swell
+    "Drums",         // Drum Triggers
+    "Pad",           // Tape Wow
+    "Drums",         // Sample Pads
+    "Drums",         // Sample Groove
+    "Drums",         // Drum Recorder
+    "Generative",    // Three Banks
+    "Drums",         // Drum Kit Player
+    "Drums",         // Drum Machine
+    "Rhythmic",      // Euclid Polyrhythm
+    "Experimental",  // Logic Playground
+    "Drums",         // Finger Drums
+    "Generative",    // Live Performer
+    "Pad",           // Macro Swell
+    "Experimental",  // Gate Logic
+    "Utilities",     // Clock Divider
+    "Experimental",  // Speed Switch
+};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets
