@@ -99,7 +99,7 @@ static void handleSet() {
   patch::Settings s = ui_task::settingsForEdit();  // includes an edit that isn't applied yet
   String bad;
   for (int i = 0; i < srv->args(); i++) {
-    if (srv->argName(i) == "plain") continue;  // the (empty) body
+    if (srv->argName(i) == "plain" || srv->argName(i) == "brief") continue;  // the (empty) body, see below
     if (!patchio::set(s, srv->argName(i).c_str(), srv->arg(i).c_str())) bad += " " + srv->argName(i);
   }
   ui_task::requestPatch(s);
@@ -108,6 +108,8 @@ static void handleSet() {
     srv->send(400, "text/plain", "unknown setting or not a number:" + bad);
     return;
   }
+  // While a slider moves the page sends up to 10 changes a second and knows its own values
+  if (srv->hasArg("brief")) return srv->send(200, "text/plain", "ok");
   sendPatch();
 }
 

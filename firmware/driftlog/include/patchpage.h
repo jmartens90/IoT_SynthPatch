@@ -82,7 +82,7 @@ button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .shapes svg path{stroke:var(--dim)!important}.shapes svg.on{background:var(--panel2);box-shadow:inset 0 0 0 1px var(--c,var(--hi))}.shapes svg.on path{stroke:var(--c,var(--hi))!important}
 .small{font-size:11px}.tog{cursor:pointer;flex:0 0 auto}
 /* ---- patch view */
-#pv{width:100%;max-width:1240px;background:var(--panel2);display:block;touch-action:none;border-radius:3px;border:1px solid var(--line)}
+#pv{width:100%;background:var(--panel2);display:block;touch-action:none;border-radius:3px;border:1px solid var(--line)}
 .blk rect.b{fill:var(--panel);stroke:var(--line)}.blk text{fill:var(--txt);font-size:12px}.blk text.t{font-weight:800;letter-spacing:2px;font-size:11px;fill:var(--dim)}
 .port{cursor:crosshair}.port circle.o{fill:var(--jack);stroke:var(--ring);stroke-width:2}.port:hover circle.o{stroke:var(--txt)}
 .port.ok circle.o{stroke:var(--hi);stroke-width:3}.port text{font-size:11px;fill:var(--dim)}
@@ -236,10 +236,14 @@ const opts=(list,start=0,sel)=>list.map((t,i)=>`<option value="${i+start}"${i+st
 async function send(q){const r=await fetch('/api/patch?'+q,{method:'POST'});if(!r.ok){toast(await r.text());return}P=await r.json();V=P.values;head();}
 const setv=(k,v)=>send(encodeURIComponent(k)+'='+encodeURIComponent(v));
 const setMany=o=>send(Object.entries(o).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&'));
-// While a knob turns: collect the values and send them together, at most every 100 ms
+// While a knob turns: collect the values and send them together, at most every 100 ms and never two
+// requests at once. brief=1 (v3.24.4): the module only answers "ok", not the whole patch (6 KB).
 let pend={},pendT=0;
 function queueSet(k,v){pend[k]=v;V[k]=v;if(!pendT)pendT=setTimeout(flush,100);}
-async function flush(){pendT=0;const o=pend;pend={};if(Object.keys(o).length)await setMany(o);}
+async function flush(){const o=pend;pend={};let e='';
+ try{const r=await fetch('/api/patch?brief=1&'+Object.entries(o).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&'),{method:'POST'});if(!r.ok)e=await r.text();}catch(x){e='no answer from the module';}
+ if(e)toast(e);else if(!P.modified){P.modified=true;head();}
+ pendT=Object.keys(pend).length?setTimeout(flush,100):0;}
 const post=async u=>{const r=await fetch(u,{method:'POST'});if(!r.ok)toast(await r.text());return r.ok;}
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(e.t);e.t=setTimeout(()=>e.style.display='none',2600);}
 function head(){$('pname').innerHTML=(P.name?`<span>patch <b>${P.name}</b></span>`:'<span class="hint">unsaved patch</span>')+
@@ -495,12 +499,17 @@ function port(id,x,y,dir,kind,label,extra){PORTS[id]=Object.assign({id,x,y,dir,k
 // CV / V/oct / audio jacks along the bottom, software sources (MIDI, clock, sequencer) on the
 // left, and the modules that are in use free in the space between (drag them; positions are
 // kept in this browser). Adding a module = giving one of the 8 free (Off) slots a function.
-const COLX=i=>330+i*112;  // the 8 panel columns
-const WS={x0:260,y0:200,x1:1230,y1:880};  // the free space for modules
+// The drawing always fills the window (v3.24.4): its height is fixed (1120 units, scaled to the window
+// height) and its width PW follows from the shape of the window, so a wide screen gives more room.
+let PW=1240;
+const COLX=i=>330+i*(PW-420)/7;  // the 8 panel columns, spread over the width
+const WS={x0:260,y0:200,x1:1230,y1:880};  // the free space for modules (x1 follows PW)
+function fitPatch(sv,H){const w=sv.clientWidth||1240,h=Math.max(780,innerHeight-60);PW=Math.max(1240,Math.round(w*H/h));WS.x1=PW-10;}
 let NPOS=JSON.parse(localStorage.getItem('npos')||'{}');
 const NW=260;  // module width in the editor
-const defPos=i=>({x:WS.x0+20+(i%3)*335,y:WS.y0+10+Math.floor(i/3)*140});
-const nodePos=id=>NPOS[id]||defPos(id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
+const defPos=i=>({x:WS.x0+20+(i%3)*Math.floor((WS.x1-WS.x0)/3),y:WS.y0+10+Math.floor(i/3)*140});
+// A position saved on a wider window is pulled back inside this one
+const nodePos=id=>{const p=NPOS[id]||defPos(id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
 const drumMod=()=>N8.findIndex(i=>val(i,'mode')==M.DRUM);  // the first Drums module also has an output per drum
 const nodeH=id=>id[0]=='p'?232:id=='m'+drumMod()?128:92;
 // The two sequencers are blocks in the editor too: shown when something uses them, or when added
@@ -529,7 +538,7 @@ async function addModule(m,x,y){let i=-1;for(let k=0;k<8;k++)if(!val(k,'mode')){
  toast(`Module ${i+1} is now ${C['out.mode'][m]}. It is internal: drag its "out" to a CV jack or to another module`);render();}
 async function removeModule(i){const o={[K(i,'mode')]:0};N8.forEach(j=>{if(val(j,'jack')==i&&j!=i)o[K(j,'jack')]=8;});if(val(i,'jack')==8)o[K(i,'jack')]=i;
  await setMany(o);closePop();toast(`Module ${i+1} removed`);}
-function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';const H=1120;
+function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';const H=1120;fitPatch(sv,H);
  // ---- the panel: top row (buttons, gate jacks)
  h+=`<rect class="panelrow" x="${COLX(0)-60}" y="6" width="${COLX(7)-COLX(0)+120}" height="170" rx="3"/><text x="${COLX(0)-50}" y="24" class="small" style="fill:var(--dim);letter-spacing:2px">BUTTONS</text><text x="${COLX(0)-50}" y="100" class="small" style="fill:var(--dim);letter-spacing:2px">GATE IN</text>`;
  // the function under a button or next to a gate's name; clicking opens a menu to change it
@@ -594,7 +603,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  for(const x of mods()){const s=srcPort(x.src);if(s)cab+=cable(s,'i'+x.to,CM,'',`mod:${x.n}`);}
  [0,1].forEach(o=>{const f=+V[o?'voct.b':'voct.a'],src=Object.values(PORTS).find(p=>p.kind=='pitch'&&p.voct==f&&(!p.seq||p.seq==o+1));if(src)cab+=cable(src.id,o?'vb':'va',CP,'',`voct:${o}`);});
  [['gck','gatein.clock'],['grs','gatein.reset'],['grn','gatein.run']].forEach(([id,k])=>{if(+V[k])cab+=cable('g'+(+V[k]-1),id,CT,'',`${k}:0`);});
- sv.setAttribute('viewBox',`0 0 1240 ${H}`);
+ sv.setAttribute('viewBox',`0 0 ${PW} ${H}`);
  sv.innerHTML=h+`<g id="cabs">${cab}</g><path id="tmp" class="cable" style="stroke:var(--txt);pointer-events:none" d=""/>`;}
 function modSummary(i){const m=val(i,'mode');
  if(m==M.LFO||m==M.LFOG)return (+V[K(i,'sync')]?C['out.div'][val(i,'div')]:fHz(val(i,'rate')))+'  ±'+val(i,'depth').toFixed(1)+' V';

@@ -131,7 +131,7 @@ canvas{width:100%;height:120px;display:block}
 .days a{margin-right:10px}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
-<nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#seq">Sequencer</a><a href="/patch#song">Song</a><a href="/patch#patches">Patches</a><a href="/" class="on">Drift log</a></nav>
+<nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/" class="on">Drift log</a></nav>
 <button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <div class="transport">
