@@ -8,7 +8,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <initializer_list>
+// Small functions in the innermost loops: always written out in place, a call would cost more than the work
+#define HOT __attribute__((always_inline))
 
 namespace sampler {
 
@@ -101,15 +102,6 @@ inline int16_t toInt16(float x) {
   return (int16_t)lroundf(x * 32767.0f);
 }
 
-// Loud sums are rounded off instead of cut off: below 0.6 nothing changes, above it bends
-// towards 1.0. Kick + snare + hat together then stay inside the DAC's range.
-inline float softClip(float x) {
-  float a = fabsf(x);
-  if (a <= 0.6f) return x;
-  float y = 0.6f + 0.4f * tanhf((a - 0.6f) / 0.4f);
-  return x < 0 ? -y : y;
-}
-
 // ---------------------------------------------------------------- what a pad does to its sample (v3.27)
 constexpr float WHOLE = 4000.0f;  // a decay of 4 s or more = play the whole sample
 struct Fx {
@@ -121,10 +113,19 @@ struct Fx {
   bool keep = false;     // true: the pitch leaves the length alone. false: like a tape, higher = shorter
 };
 // Distortion: a soft S-curve (close to tanh, but cheap), flat at +-1 from +-3 on
-inline float saturate(float x) {
+HOT inline float saturate(float x) {
   if (x > 3) return 1;
   if (x < -3) return -1;
   return x * (27 + x * x) / (27 + 9 * x * x);
+}
+// Loud sums are rounded off instead of cut off: below 0.6 nothing changes, above it bends
+// towards 1.0. Kick + snare + hat together then stay inside the DAC's range.
+// (v3.28: with saturate() instead of tanhf(), which cost more than playing the sample itself)
+HOT inline float softClip(float x) {
+  const float a = fabsf(x);
+  if (a <= 0.6f) return x;
+  const float y = 0.6f + 0.4f * saturate((a - 0.6f) * 2.5f);
+  return x < 0 ? -y : y;
 }
 
 // ---------------------------------------------------------------- the mixer: one voice per pad
@@ -163,6 +164,7 @@ class Mixer {
       o.now.att = 0;
     }
     o.now.set(fx);
+    o.now.arrive();
     o.age = 0;
     o.out = (uint8_t)out;
   }
@@ -172,33 +174,45 @@ class Mixer {
   }
   // The memory behind this sample is about to go away: stop reading it at once
   void forget(const int16_t *data) {
-    for (Voice &o : v_)
-      for (Play *p : {&o.now, &o.old})
-        if (p->data == data) stop(o, *p, p == &o.old ? (float)o.fade / FADE : 1.0f);
+    for (Voice &o : v_) {
+      if (o.now.data == data) stop(o, o.now, 1.0f);
+      if (o.old.data == data) stop(o, o.old, (float)o.fade / FADE);
+    }
   }
-  // Fills n samples for both jacks, -1..+1. false = it was all silence.
+  static constexpr int MAX_BLOCK = 32;
+  // Fills n (up to MAX_BLOCK) samples for both jacks, -1..+1. false = it was all silence.
+  // v3.28: a pad is worked out a block at a time instead of sample by sample. The checks ("does it
+  // stretch? has it a decay?") are then done once per block, and the loops stay short and fast.
   bool render(float *a, float *b, int n) {
     for (int i = 0; i < n; i++) a[i] = b[i] = 0;
     bool any = false;
     looked_ = false;
+    thinOut();
     for (Voice &o : v_) {
       if (!o.now.data && !o.old.data && o.tail == 0) continue;
       any = true;
-      for (int i = 0; i < n; i++) {
-        float x = 0;
-        if (o.now.data && !next(o.now, x)) stop(o, o.now, 1);
-        if (o.old.data) {
-          float y = 0;
-          if (o.fade <= 0) o.old.data = nullptr;
-          else if (next(o.old, y)) x += y * o.fade-- / FADE;
-          else stop(o, o.old, (float)o.fade / FADE);
-        }
-        o.age++;
-        o.tail *= 0.96f;  // gone in ~6 ms
-        x += o.tail;
-        if (o.out != 1) a[i] += x;
-        if (o.out != 0) b[i] += x;
+      float x[MAX_BLOCK] = {}, y[MAX_BLOCK];
+      const float tailWas = o.tail;
+      if (o.now.data) {
+        const int m = run(o.now, x, n);
+        if (m < n) end(o, o.now, 1, x, m, n);
       }
+      if (o.old.data) {
+        const int want = o.fade < n ? o.fade : n, m = run(o.old, y, want);
+        for (int i = 0; i < m; i++) x[i] += y[i] * o.fade-- * (1.0f / FADE);
+        if (m < want) end(o, o.old, (float)o.fade / FADE, x, m, n);
+        else if (o.fade <= 0) o.old.data = nullptr;
+      }
+      if (tailWas != 0) {  // of a sound that had to stop in an earlier block (gone in ~6 ms)
+        float t = tailWas;
+        for (int i = 0; i < n; i++) x[i] += t *= 0.96f;
+        o.tail += t - tailWas;
+      }
+      o.age += n;
+      if (o.out != 1)
+        for (int i = 0; i < n; i++) a[i] += x[i];
+      if (o.out != 0)
+        for (int i = 0; i < n; i++) b[i] += x[i];
       if (fabsf(o.tail) < 1e-4f) o.tail = 0;
     }
     if (any)
@@ -208,6 +222,9 @@ class Mixer {
       }
     return any;
   }
+  // The most pads that may sound together (1..8). When more play, the softest one fades out in 10 ms.
+  void setLimit(int n) { limit_ = n < 1 ? 1 : n > VOICES ? VOICES : n; }
+  int limit() const { return limit_; }
   uint8_t playing() const {
     uint8_t m = 0;
     for (int i = 0; i < VOICES; i++) m |= v_[i].now.data ? 1 << i : 0;
@@ -215,6 +232,8 @@ class Mixer {
   }
 
  private:
+  // align() compares POINTS points, EVERY samples apart (at the original pitch)
+  static constexpr int POINTS = 48, EVERY = 8, MAX_GAP = 16;
   struct Play {  // one sample being played
     const int16_t *data = nullptr;
     uint32_t len = 0;
@@ -224,7 +243,9 @@ class Mixer {
     int solo = 0, fade = -1; // samples since head a took over; how far the fade to head b is, -1 = none
     float gain = 1, last = 0;
     float att = 1, attInc = 0, dec = 1, decMul = 1;  // the envelope
-    float drive = 0, norm = 1;                       // gain into the S-curve, and back to full level
+    // The S-curve: gain into it, gain after it (back to full level), and how much of it is mixed in.
+    // [0] = now, [1] = where it is going: it glides there, because a jump would be a click.
+    float pre[2] = {1, 1}, post[2] = {1, 1}, wet[2] = {0, 0};
 
     void set(const Fx &fx) {
       const float p = exp2f(fx.semis / 12.0f);
@@ -232,46 +253,59 @@ class Mixer {
       adv = fx.stretch == 1.0f && !fx.keep ? step : (uint32_t)(65536.0f * (fx.keep ? 1.0f : p) / fx.stretch);
       // Down to 1/1000 (-60 dB) in `decay` ms: every sample a tiny bit softer
       decMul = fx.decay >= WHOLE ? 1.0f : expf(-6.9078f * 1000.0f / ((fx.decay < 1 ? 1 : fx.decay) * RATE));
-      drive = fx.drive > 0.001f ? 1 + fx.drive * fx.drive * 20 : 0;
-      norm = drive > 0 ? 1 / saturate(drive) : 1;
+      pre[1] = 1 + fx.drive * fx.drive * 20;
+      post[1] = 1 / saturate(pre[1]);
+      wet[1] = fx.drive >= 0.1f ? 1 : fx.drive * 10;  // the first 10 % of the slider fades it in
+    }
+    void arrive() {  // a new hit starts with the right drive
+      pre[0] = pre[1];
+      post[0] = post[1];
+      wet[0] = wet[1];
     }
     // The wave at position p: between two samples a straight line, after the end silence
-    float read(uint64_t p) const {
+    HOT float read(uint64_t p) const {
       const uint32_t k = (uint32_t)(p >> 16);
       if (k + 1 >= len) return 0;
-      return (data[k] + (data[k + 1] - data[k]) * ((p & 0xFFFF) / 65536.0f)) / 32768.0f;
+      return (data[k] + (data[k + 1] - data[k]) * ((float)(uint32_t)(p & 0xFFFF) * (1 / 65536.0f))) * (1 / 32768.0f);
     }
-    // Where head b must start: near `at`, where the wave looks most like what head a plays next
-    uint64_t align() const {
-      constexpr int N = 48, EVERY = 8;  // compare 48 points, 8 samples apart
+    // Where head b must start: near `at`, where the wave looks most like what head a plays next.
+    // v3.28: the piece of sound it searches is first copied from the (slow) PSRAM to `w` in the
+    // internal RAM, and compared with whole numbers instead of floats: many times less work.
+    uint64_t align(int16_t *w) const {
       const int64_t here = (int64_t)(at >> 16), from = (int64_t)(a >> 16);
-      const int gap = (int)(((uint64_t)step * EVERY) >> 16) < 1 ? 1 : (int)(((uint64_t)step * EVERY) >> 16);
-      auto x = [&](int64_t k) { return k >= 0 && k < (int64_t)len ? data[k] / 32768.0f : 0.0f; };
-      auto score = [&](int64_t c) {
-        float same = 0, power = 1e-6f;
-        for (int i = 0; i < N; i++) {
-          const float y = x(c + i * gap);
-          same += x(from + i * gap) * y;
-          power += y * y;
-        }
-        return same * fabsf(same) / power;
-      };
+      const uint32_t g = (uint32_t)(((uint64_t)step * EVERY) >> 16);
+      const int gap = g < 1 ? 1 : g > MAX_GAP ? MAX_GAP : (int)g;
       const int64_t lo = here - 100 < 60 ? 60 : here - 100, hi = here + 300;  // never the punch again
-      int64_t best = here;
+      if (hi < lo) return at;
+      const int range = (int)(hi - lo);
+      // >> 3 leaves 13 bits: 48 products of 24 bits still fit in 32 bits
+      auto x = [&](int64_t k) { return (int16_t)(k >= 0 && k < (int64_t)len ? data[k] >> 3 : 0); };
+      for (int i = 0; i < range + 7 + (POINTS - 1) * gap; i++) w[i] = x(lo + i);
+      int16_t ref[POINTS];
+      for (int i = 0; i < POINTS; i++) ref[i] = x(from + i * gap);
+      int best = (int)(here - lo);
+      if (best < 0) best = 0;
       float top = 0;
-      auto tryAt = [&](int64_t c) {
-        const float s = score(c);
+      auto tryAt = [&](int c) {
+        int32_t same = 0, power = 1;
+        const int16_t *p = w + c;
+        for (int i = 0; i < POINTS; i++, p += gap) {
+          same += ref[i] * *p;
+          power += *p * *p;
+        }
+        if (same <= 0) return;
+        const float s = (float)same * (float)same / (float)power;
         if (s > top) {
           top = s;
           best = c;
         }
       };
-      for (int64_t c = lo; c <= hi; c += 8) tryAt(c);
-      const int64_t mid = best;
+      for (int c = 0; c <= range; c += 8) tryAt(c);
+      const int mid = best;
       if (top > 0)
-        for (int64_t c = mid - 6; c <= mid + 6; c += 2)
-          if (c != mid && c >= lo) tryAt(c);
-      return (uint64_t)best << 16;
+        for (int c = mid - 6; c <= mid + 6; c += 2)
+          if (c != mid && c >= 0) tryAt(c);
+      return (uint64_t)(lo + best) << 16;
     }
   };
   struct Voice {
@@ -281,42 +315,104 @@ class Mixer {
     float tail = 0;    // what is left of a sound that had to stop at once: fades to 0
     uint8_t out = 0;
   };
-  // The next sample of p. false = it has ended
-  bool next(Play &p, float &x) {
-    if ((uint32_t)(p.at >> 16) + 1 >= p.len || p.dec < 0.001f) return false;
+  // The next n samples of p, into y. Fewer than n = it has ended there.
+  int run(Play &p, float *y, int n) {
+    if (p.dec < 0.001f) return 0;
+    int m = 0;
+    if (p.adv == p.step && p.fade < 0) {  // it simply plays: one head, one speed
+      const int16_t *d = p.data;
+      const uint32_t last = p.len ? p.len - 1 : 0, step = p.step;
+      uint32_t k = (uint32_t)(p.a >> 16), f = (uint32_t)(p.a & 0xFFFF);
+      const float s = 1 / 32768.0f, u = 1 / 65536.0f;
+      if ((uint32_t)(p.at >> 16) >= last) return 0;
+      for (; m < n && k < last; m++) {
+        const int d0 = d[k];
+        y[m] = ((float)d0 + (float)(d[k + 1] - d0) * ((float)f * u)) * s;
+        f += step;
+        k += f >> 16;
+        f &= 0xFFFF;
+      }
+      p.a = p.at = (uint64_t)k << 16 | f;
+    } else {
+      for (; m < n && (uint32_t)(p.at >> 16) + 1 < p.len; m++) y[m] = stretched(p);
+    }
+    if (p.wet[0] > 0 || p.wet[1] > 0) {  // drive, gliding to its setting in a few ms
+      float v[3] = {p.pre[0], p.post[0], p.wet[0]}, inc[3];
+      const float to[3] = {p.pre[1], p.post[1], p.wet[1]};
+      for (int k = 0; k < 3; k++) inc[k] = (to[k] - v[k]) * (0.25f / n);
+      for (int i = 0; i < m; i++) {
+        y[i] += (saturate(y[i] * v[0]) * v[1] - y[i]) * v[2];
+        for (int k = 0; k < 3; k++) v[k] += inc[k];
+      }
+      p.pre[0] = v[0];
+      p.post[0] = v[1];
+      p.wet[0] = v[2] < 0.001f && p.wet[1] == 0 ? 0 : v[2];
+    }
+    int i = 0;
+    for (; i < m && p.att < 1; i++, p.att += p.attInc) y[i] *= p.att * p.gain;
+    if (p.decMul < 1) {
+      float g = p.dec * p.gain;
+      const float mul = p.decMul;
+      for (; i < m; i++, g *= mul) {
+        y[i] *= g;
+        p.dec *= mul;
+      }
+    } else {
+      const float g = p.gain * p.dec;
+      for (; i < m; i++) y[i] *= g;
+    }
+    if (m) p.last = y[m - 1];
+    return m;
+  }
+  // One sample of a sound that is made longer or shorter
+  float stretched(Play &p) {
     float y = p.read(p.a);
     p.a += p.step;
-    if (p.adv == p.step && p.fade < 0) {
-      p.at = p.a;
+    p.at += p.adv;
+    if (p.fade < 0) {
+      // Looking for the right spot is the most work: one pad per block, the others wait 1 ms
+      if (++p.solo >= SOLO && !looked_) {
+        looked_ = true;
+        p.b = p.align(window_);
+        p.fade = 0;
+      }
     } else {
-      p.at += p.adv;
-      if (p.fade < 0) {
-        // Looking for the right spot is a lot of work: one pad per block, the others wait 1 ms
-        if (++p.solo >= SOLO && !looked_) {
-          looked_ = true;
-          p.b = p.align();
-          p.fade = 0;
-        }
-      } else {
-        y += (p.read(p.b) - y) * (p.fade + 1) / (XFADE + 1);
-        p.b += p.step;
-        if (++p.fade >= XFADE) {
-          p.a = p.b;
-          p.fade = -1;
-          p.solo = 0;
-        }
+      y += (p.read(p.b) - y) * (p.fade + 1) * (1.0f / (XFADE + 1));
+      p.b += p.step;
+      if (++p.fade >= XFADE) {
+        p.a = p.b;
+        p.fade = -1;
+        p.solo = 0;
       }
     }
-    if (p.drive > 0) y = saturate(y * p.drive) * p.norm;
-    if (p.att < 1) {
-      y *= p.att;
-      p.att += p.attInc;
-    } else if (p.decMul < 1) {
-      y *= p.dec;
-      p.dec *= p.decMul;
+    return y;
+  }
+  // p ended at sample m of this block: what is left of its level fades to 0 from there
+  static void end(Voice &o, Play &p, float level, float *x, int m, int n) {
+    float t = p.last * level;
+    for (int i = m; i < n; i++) x[i] += t *= 0.96f;
+    o.tail += t;
+    p.data = nullptr;
+    p.last = 0;
+  }
+  void thinOut() {
+    for (;;) {
+      int count = 0;
+      Voice *soft = nullptr;
+      float least = 1e9f;
+      for (Voice &o : v_) {
+        if (!o.now.data) continue;
+        count++;
+        const float loud = o.now.gain * o.now.dec * (o.age < (uint32_t)SOLO ? 10 : 1);  // a new hit stays
+        if (loud < least) {
+          least = loud;
+          soft = &o;
+        }
+      }
+      if (count <= limit_) return;
+      retire(*soft);
+      soft->now.data = nullptr;
     }
-    x = p.last = y * p.gain;
-    return true;
   }
   static void stop(Voice &o, Play &p, float level) {
     o.tail += p.last * level;
@@ -331,7 +427,9 @@ class Mixer {
     o.now.last = 0;
   }
   Voice v_[VOICES];
+  int limit_ = VOICES;
   bool looked_ = false;  // align() ran in this block
+  int16_t window_[400 + 7 + (POINTS - 1) * MAX_GAP];  // its workspace (2.3 KB)
 };
 
 }  // namespace sampler

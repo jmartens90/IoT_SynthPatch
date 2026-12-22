@@ -184,5 +184,23 @@ int main() {
     printf("moving pitch and length: biggest step %.3f\n", big);
     assert(big < 0.13f);
   }
+  {  // v3.28 the limit: a third pad pushes the softest one out, without a jump
+    static int16_t d[20000];
+    for (int i = 0; i < 20000; i++) d[i] = (int16_t)(8000 * sinf(i * 0.05f));
+    Mixer m;
+    float a[16], b[16], last = 0, jump = 0;
+    m.setLimit(2);
+    for (int k = 0; k < 100; k++) {
+      if (k == 0) m.trigger(0, d, 20000, 0.3f, 0, 0);
+      if (k == 0) m.trigger(1, d, 20000, 0.9f, 0, 0);
+      if (k == 40) m.trigger(2, d, 20000, 0.6f, 0, 0);
+      m.render(a, b, 16);
+      for (float x : a) {
+        jump = fmaxf(jump, fabsf(x - last));
+        last = x;
+      }
+    }
+    assert(m.playing() == 0b110 && jump < 0.05f);
+  }
   printf("all samplemix tests passed\n");
 }

@@ -24,6 +24,9 @@ bool read(const String &path, String &out);   // path like "/songs/bass.txt"
 bool write(const String &path, const String &text);
 bool remove(const String &path);
 bool exists(const String &path);
+// A piece of memory as a file, on the SD card only (writing there does not disturb the sound)
+bool writeBlob(const char *path, const void *data, size_t len);
+size_t readBlob(const char *path, void *data, size_t max);  // the bytes read, 0 = no good file
 std::vector<Entry> list(const char *dir);     // the .txt files in "/songs" or "/patches"
 
 }  // namespace storage

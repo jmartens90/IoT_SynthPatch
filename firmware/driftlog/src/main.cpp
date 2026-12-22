@@ -43,7 +43,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.27";
+const char *FW_VERSION = "driftlog-3.28";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -316,6 +316,7 @@ void setup() {
   datalog::begin();
   heapMark("log");
   storage::begin();  // patches + songs: SD card if there is one
+  ui_task::recover();
   heapMark("storage");
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");

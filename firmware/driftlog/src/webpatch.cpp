@@ -480,7 +480,7 @@ static void loadEntry(bool preset, int index, const String &name) {
 
 void loop() {
   if (!qMtx) return;
-  if (rememberMs && millis() - rememberMs > (voct::flashQuiet() ? 5000u : 300000u)) rememberNow();  // not during a sample
+  if (rememberMs && millis() - rememberMs > (voct::flashQuiet() ? 5000u : 3600000u)) rememberNow();  // not during a sample
   int kind, index;
   String name;
   {
@@ -568,6 +568,12 @@ void begin(WebServer &server) {
     int p = srv->arg("p").toInt();
     if (p < 1 || p > patch::DRUM_PATTERNS) return srv->send(400, "text/plain", "p = 1..8");
     modengine::drumPattern(p - 1);
+    srv->send(200, "text/plain", "ok");
+  });
+  server.on("/api/seqbank", HTTP_POST, [] {  // v3.28: sequencer s = 1, 2 plays bank b = 1..8, from the next bar
+    int q = srv->arg("s").toInt(), b = srv->arg("b").toInt();
+    if (q < 1 || q > 2 || b < 1 || b > patch::SEQ_BANKS) return srv->send(400, "text/plain", "s = 1..2, b = 1..8");
+    modengine::sequencerBank(q - 1, b - 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/mute", HTTP_POST, [] {  // the same as pressing that mute button

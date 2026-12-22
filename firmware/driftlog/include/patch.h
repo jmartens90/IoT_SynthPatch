@@ -294,12 +294,13 @@ enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, Tr
                                TransposeLatch,  // v3.22
                                Select, None,    // v3.23
                                DrumPad, Record, // v3.25: plays sample pad n / the drum record button
+                               NextBank, PrevBank,  // v3.28: both sequencers and the drums together
                                COUNT };
 constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
                                           "Seq reset",      "Seq run / stop",    "Tap tempo",
                                           "Transpose (held)", "Next patch",      "Previous patch",
                                           "Transpose (on / off)", "Select its CV", "Trigger only",
-                                          "Drum pad", "Record drums"};
+                                          "Drum pad", "Record drums", "Next bank", "Previous bank"};
 static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
 struct ButtonCfg {
   BtnFunc func = BtnFunc::Select;
@@ -388,6 +389,18 @@ struct DrumBankCfg {
   uint8_t hit[DRUM_PATTERNS - 1][NUM_PADS][DRUM_STEPS / 8] = {};
 };
 
+// v3.28 the step sequencers have 8 banks too: a bank is a complete sequence (its notes and length).
+// Bank 1 is SeqCfg itself, 2..8 are here. The other settings (step length, gate, direction ...)
+// are shared by all banks.
+constexpr int SEQ_BANKS = 8;
+static_assert(SEQ_BANKS == DRUM_PATTERNS, "the Next bank button counts them together");
+struct SeqBankCfg {
+  uint8_t next = TRIG_NONE, prev = TRIG_NONE;  // inputs: to the next / previous bank that has notes
+  uint8_t bank = 0;                            // the bank it starts with, 0..7
+  uint8_t steps[SEQ_BANKS - 1] = {16, 16, 16, 16, 16, 16, 16};
+  uint8_t note[SEQ_BANKS - 1][SEQ_MAX] = {};
+};
+
 struct BarCfg {
   uint8_t beats = 4;  // quarter notes in a bar: where the downbeat is
   uint8_t pad[3] = {0, 0, 0};
@@ -421,7 +434,8 @@ struct Settings {
   SeqPortCfg seqPort[2];      // v3.26, inputs of sequencer 1 and 2
   DrumBankCfg bank;           // v3.26, inputs and patterns 2..8 of the drum sequencer
   BarCfg bar;                 // v3.26, the measure
-  PadFxCfg padFx[NUM_PADS];   // v3.27, what a pad does to its sample. New settings go below, at the END.
+  PadFxCfg padFx[NUM_PADS];   // v3.27, what a pad does to its sample
+  SeqBankCfg seqBank[2];      // v3.28, inputs and banks 2..8 of sequencer 1 and 2. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -457,6 +471,7 @@ struct Settings {
     drum = DrumSeqCfg{};
     seqPort[0] = seqPort[1] = SeqPortCfg{};
     bank = DrumBankCfg{};
+    seqBank[0] = seqBank[1] = SeqBankCfg{};
     bar = BarCfg{};
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
@@ -505,6 +520,8 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.seqPort[0] = from.seqPort[0];
   to.seqPort[1] = from.seqPort[1];
   to.bank = from.bank;
+  to.seqBank[0] = from.seqBank[0];
+  to.seqBank[1] = from.seqBank[1];
   to.bar = from.bar;
   to.scale = from.scale;
   to.gatein = from.gatein;
@@ -539,6 +556,42 @@ inline int patStep(Settings &s, int p, int dir) {
     if (!patEmpty(s, q)) return q;
   }
   return p;
+}
+
+// v3.28 the same for the step sequencers: q = 0 or 1 (sequencer 1 / 2), b = bank 0..7
+inline SeqCfg &seqOf(Settings &s, int q) { return q ? s.seq2.s : s.seq; }
+inline uint8_t (&bankNotes(Settings &s, int q, int b))[SEQ_MAX] {
+  return b > 0 && b < SEQ_BANKS ? s.seqBank[q].note[b - 1] : seqOf(s, q).note;
+}
+inline uint8_t &bankSteps(Settings &s, int q, int b) {
+  return b > 0 && b < SEQ_BANKS ? s.seqBank[q].steps[b - 1] : seqOf(s, q).steps;
+}
+inline SeqCfg seqWith(Settings &s, int q, int b) {  // the sequencer's settings with bank b in them
+  SeqCfg c = seqOf(s, q);
+  for (int i = 0; i < SEQ_MAX; i++) c.note[i] = bankNotes(s, q, b)[i];
+  c.steps = bankSteps(s, q, b);
+  return c;
+}
+inline bool bankEmpty(Settings &s, int q, int b) {
+  for (uint8_t n : bankNotes(s, q, b))
+    if (n) return false;
+  return true;
+}
+inline int bankStep(Settings &s, int q, int b, int dir) {  // the next / previous one that has notes
+  for (int k = 1; k < SEQ_BANKS; k++) {
+    const int to = ((b + dir * k) % SEQ_BANKS + SEQ_BANKS) % SEQ_BANKS;
+    if (!bankEmpty(s, q, to)) return to;
+  }
+  return b;
+}
+// The Next bank button: the next bank in which a sequencer or the drums have something. A part
+// that is empty in that bank keeps playing what it plays.
+inline int allStep(Settings &s, int b, int dir) {
+  for (int k = 1; k < SEQ_BANKS; k++) {
+    const int to = ((b + dir * k) % SEQ_BANKS + SEQ_BANKS) % SEQ_BANKS;
+    if (!bankEmpty(s, 0, to) || (s.seq2.on && !bankEmpty(s, 1, to)) || (s.drum.on && !patEmpty(s, to))) return to;
+  }
+  return b;
 }
 
 // Outputs J10, J11, J14, J15 are 0..10 V; J12, J13, J16, J17 are -5..+5 V (see pins / schematic).

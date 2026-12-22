@@ -10,6 +10,7 @@
 namespace ui_task {
 
 const patch::Settings &begin();  // loads the settings from flash, starts the screen
+void recover();                  // v3.28: settings that were saved on the SD card (after storage::begin)
 void start();                    // starts the task (after modengine::begin)
 patch::Settings settings();      // a copy of the current settings
 // From the web page (another task): replace the patch part of the settings (outputs, V/oct,

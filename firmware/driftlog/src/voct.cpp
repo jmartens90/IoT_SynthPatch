@@ -1,3 +1,6 @@
+// v3.28: this file runs 1250 times a second. The project is built for small code (-Os); -O2 makes the
+// compiler choose the fastest code here.
+#pragma GCC optimize("O2")
 #include "voct.h"
 
 #include <Preferences.h>
@@ -296,12 +299,17 @@ static void streamStop() {
 const char *volatile busyWith = "";
 static const char *volatile why = "";
 const char *audioWhy() { return why; }
+static volatile int loadNow = 0, loadPeak = 0;
+int audioLoad() { return loadNow; }
+int audioLoadPeak() { return streaming ? loadPeak : 0; }
 uint32_t audioQuietMs() { return streaming && soundMs ? millis() - soundMs : UINT32_MAX; }
 
 static void synthLoop(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);  // until audioOn() starts the stream
     uint32_t startUs = micros(), lastUs = startUs, rateUs = startUs, blocks = 0;
+    uint32_t busyUs = 0, busyBlocks = 0;  // v3.28 the time that filling takes
+    int peak = 0;
     bool moved = false;
     while (streaming) {
       const uint32_t now = micros();
@@ -322,13 +330,22 @@ static void synthLoop(void *) {
           } else idleLate++;  // ... silence: not heard
         }
         for (int n = blocksToFill(nextBlock, p, BLOCKS); n > 0; n--, blocks++) {
+          const uint32_t t = micros();
           fillBlock(nextBlock);
+          busyUs += micros() - t;
+          if (++busyBlocks == 64) {  // 64 blocks are 51.2 ms of sound: 512 us = 1 %
+            loadNow = busyUs / 512;
+            if (loadNow > peak) peak = loadNow;
+            busyUs = busyBlocks = 0;
+          }
           nextBlock = (nextBlock + 1) % BLOCKS;
         }
         if (now - rateUs >= 1000000) {  // how many samples a second really go out
           slotRate = (uint32_t)((uint64_t)blocks * BLOCK * 1000000 / (now - rateUs));
           rateUs = now;
           blocks = 0;
+          loadPeak = peak;
+          peak = 0;
         }
       }
       lastUs = now;

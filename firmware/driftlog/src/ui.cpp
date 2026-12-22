@@ -815,22 +815,37 @@ static std::vector<std::string> seqNoteNames() {
 }
 
 // One box per step: filled = a note, empty = rest, accent colour = playing now. Returns its height.
-static int drawSteps(Canvas &c, const SeqCfg &q, int now, int y) {
+static int drawSteps(Canvas &c, Settings &s, int seq, const UiLive &l, int now, int y) {
+  // the bank that plays, or the chosen one while it stands still
+  const int b = now >= 0 ? l.seqBank[seq] : s.seqBank[seq].bank;
+  const auto &note = bankNotes(s, seq, b);
   int w = (Canvas::W - 12) / SEQ_MAX;
-  for (int i = 0; i < q.steps; i++) {
+  for (int i = 0; i < bankSteps(s, seq, b); i++) {
     int x = 6 + i * w;
-    uint16_t cc = i == now ? col::ACCENT : q.note[i] ? col::DIM : col::LINE;
-    if (q.note[i] || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
+    uint16_t cc = i == now ? col::ACCENT : note[i] ? col::DIM : col::LINE;
+    if (note[i] || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
     else c.rect(x + 1, y + 4, w - 3, 14, cc);
   }
-  c.hline(0, y + 23, Canvas::W, col::LINE);
-  return 26;
+  c.text(6, y + 21, "bank " + std::to_string(b + 1), col::DIM, Font::Small);
+  c.hline(0, y + 38, Canvas::W, col::LINE);
+  return 41;
 }
 
-// Length, speed, gate and the 16 notes: the same items for both sequencers
-static void addSteps(MenuPage &p, SeqCfg *q) {
-  p.add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
-                               SEQ_MAX, 1, Number::Scale::Linear, "", 0));
+// Bank, length, speed, gate and the 16 notes: the same items for both sequencers.
+// The length and the notes are those of the chosen bank (v3.28).
+static void addSteps(MenuPage &p, Settings *s, int n) {
+  SeqCfg *q = &seqOf(*s, n);
+  SeqBankCfg *b = &s->seqBank[n];
+  p.add(std::make_unique<Number>("Bank", [b] { return b->bank + 1.0f; }, [b](float v) { b->bank = (uint8_t)(v - 1); }, 1,
+                               SEQ_BANKS, 1, Number::Scale::Linear, "", 0));
+  auto trig = [&](const char *name, uint8_t *v) {
+    p.add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+  };
+  trig("Next bank in", &b->next);
+  trig("Prev. bank in", &b->prev);
+  p.add(std::make_unique<Number>("Steps", [s, n, b] { return (float)bankSteps(*s, n, b->bank); },
+                               [s, n, b](float v) { bankSteps(*s, n, b->bank) = (uint8_t)v; }, 1, SEQ_MAX, 1,
+                               Number::Scale::Linear, "", 0));
   p.add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
                                [q](int v) { q->div = (uint8_t)v; }));
   p.add(std::make_unique<Number>("Gate length", [q] { return (float)q->gateLen; },
@@ -838,9 +853,12 @@ static void addSteps(MenuPage &p, SeqCfg *q) {
   std::vector<std::string> notes = seqNoteNames();
   for (int i = 0; i < SEQ_MAX; i++) {
     p.add(std::make_unique<Choice>("Step " + std::to_string(i + 1), notes,
-                                 [q, i] { return q->note[i] ? q->note[i] - SEQ_LOW + 1 : 0; },
-                                 [q, i](int v) { q->note[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
-        ->showIf([q, i] { return i < q->steps; });
+                                 [s, n, b, i] {
+                                   const int x = bankNotes(*s, n, b->bank)[i];
+                                   return x ? x - SEQ_LOW + 1 : 0;
+                                 },
+                                 [s, n, b, i](int v) { bankNotes(*s, n, b->bank)[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
+        ->showIf([s, n, b, i] { return i < bankSteps(*s, n, b->bank); });
   }
 }
 
@@ -867,7 +885,7 @@ class SeqPage : public MenuPage {
                                    [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
     }
     SeqCfg *q = &ui.settings().seq;
-    seq_ = q;
+    set_ = &ui.settings();
     add(std::make_unique<Choice>("Plays", names(SEQ_SOURCE_NAMES), [q] { return (int)q->source; },
                                  [q](int v) { q->source = (uint8_t)v; }));  // Song = imported on the web page
     // Live: these change the sequence while it runs
@@ -879,16 +897,16 @@ class SeqPage : public MenuPage {
     add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
                                  [pl] { return (int)pl->keyTranspose; }, [pl](int v) { pl->keyTranspose = (uint8_t)v; }));
     addSeqPorts(*this, &ui.settings().seqPort[0]);
-    addSteps(*this, q);
+    addSteps(*this, set_, 0);
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    return drawSteps(c, *seq_, l.seqStep, y);
+    return drawSteps(c, *set_, 0, l, l.seqStep, y);
   }
 
  private:
-  const SeqCfg *seq_;
+  Settings *set_;
 };
 
 // v3.22 sequencer 2: plays voice 2 (trigger "Sequencer 2", V/oct B) while it is on
@@ -896,8 +914,7 @@ class Seq2Page : public MenuPage {
  public:
   explicit Seq2Page(Ui &ui) : MenuPage("Sequencer 2") {
     Seq2Cfg *t = &ui.settings().seq2;
-    cfg_ = t;
-    SeqCfg *q = &t->s;
+    set_ = &ui.settings();
     add(std::make_unique<Choice>("Sequencer 2", std::vector<std::string>{"Off", "On"}, [t] { return (int)t->on; },
                                  [t](int v) { t->on = (uint8_t)v; }));
     add(std::make_unique<Number>("Transpose", [t] { return (float)t->transpose; },
@@ -905,14 +922,14 @@ class Seq2Page : public MenuPage {
     add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [t] { return (int)t->direction; },
                                  [t](int v) { t->direction = (uint8_t)v; }));
     addSeqPorts(*this, &ui.settings().seqPort[1]);
-    addSteps(*this, q);
+    addSteps(*this, set_, 1);
   }
 
  protected:
-  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, cfg_->s, l.seqStep2, y); }
+  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, *set_, 1, l, l.seqStep2, y); }
 
  private:
-  const Seq2Cfg *cfg_;
+  Settings *set_;
 };
 
 // v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. Single steps are

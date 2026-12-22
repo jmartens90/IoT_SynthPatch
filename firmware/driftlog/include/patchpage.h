@@ -206,7 +206,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  <p class="hint" id="seqInfo"></p>
 </div>
 <div id="drums"><div class="seqtop" id="drTop"></div><div class="pscroll"><div class="dgrid" id="drGrid"></div></div>
- <p class="hint">Click a cell to put a hit there, drag to paint. Record: press it (here or on the module), it waits for the next downbeat, then what you play on the buttons, gates or MIDI lands on the nearest step. The grid shows a recording when it is finished.</p></div>
+ <p class="hint">Click a cell to put a hit there, drag to paint. Record: press it (here or on the module), it waits for the next downbeat, then everything you play lands on the nearest step, each drum on its own row. Under a drum's name you see what plays it: from the start GATE 1 plays drum 1, GATE 2 drum 2 and so on (change it at the sample pads in the rack). The grid shows a recording when it is finished.</p></div>
 <div id="song">
  <h2>Song (long sequence)</h2>
  <div class="row">Sequencer plays <select id="sSrc"></select> Gate <input id="sGate2" type="number" min="5" max="100">%
@@ -384,7 +384,7 @@ function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class
 // Everything that listens to trigger source t (gate jack, button, sequencer ...)
 function trigUsers(t){const u=[];for(let i=0;i<8;i++){const m=val(i,'mode');if(!m)continue;if((usesTrig(m)&&val(i,'gate')==t)||val(i,'retrig')==t+1||(m==M.LOGIC&&val(i,'op')<=4&&val(i,'inb')==t))u.push('CV '+(i+1));}return u;}
 // v3.26: the trigger inputs that are one setting each: {id: port, k: setting, b: block, l: label}
-const TIN=[...[1,2].flatMap(n=>[['run','run'],['dir_in','reverse'],['reset','reset']].map(([k,l])=>({id:'s'+n+k,k:(n==2?'seq2.':'seq.')+k,b:'s'+n,l}))),
+const TIN=[...[1,2].flatMap(n=>[['run','run'],['dir_in','reverse'],['reset','reset'],['next','next bank'],['prev','previous bank']].map(([k,l])=>({id:'s'+n+k,k:(n==2?'seq2.':'seq.')+k,b:'s'+n,l}))),
  {id:'qnext',k:'drum.next',b:'q0',l:'next pattern'},{id:'qprev',k:'drum.prev',b:'q0',l:'previous pattern'},...[1,2,3,4,5,6,7,8].map(n=>({id:'qm'+n,k:'drum.mute'+n,b:'q0',l:'mute '+n}))];
 const TBLK={s1:'sequencer 1',s2:'sequencer 2',q0:'drum sequencer'},tinName=t=>TBLK[t.b]+': '+t.l;
 const tinUsers=x=>TIN.filter(t=>+V[t.k]==x).map(tinName),tinUsed=b=>TIN.some(t=>t.b==b&&+V[t.k]!=NOTRIG);
@@ -500,11 +500,11 @@ function cvCard(i){const m=val(i,'mode'),jm=val(i,'jack'),jo=val(i,'jackout');
   <div class="jack" style="margin-top:8px"><span class="hole"></span><div class="meter"><i id="cmt${i}"></i></div></div>
   <div style="margin-top:4px">${BIP[i]?'&minus;5..+5 V':'0..10 V'}${jm==i&&!jo?'':jm>7?' &middot; '+(m?'internal, not on this jack':'nothing plugged in'):` &middot; plays ${mName(jm)}${jo?' '+C['out.jackout'][jo].toLowerCase():''}`}</div></div>`;}
 function pick(i){SELM=i;localStorage.selm=i;drawRack();}
-function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...trigUsers(11+n),...tinUsers(11+n)],ns=V[p+'notes']||[],k=+V[p+'steps'],vo=seqJacks(n),run=+V[p+'run']!=NOTRIG;
- return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>SEQUENCER ${n}</b><span class="rng">${on?(n==1&&+V['seq.source']?'plays the song':k+' x '+C['seq.div'][+V[p+'div']]):'off'}</span></div>
+function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...trigUsers(11+n),...tinUsers(11+n)],B=playBank(n),ns=V[bKey(n,B,'notes')]||[],k=+V[bKey(n,B,'steps')],vo=seqJacks(n),run=+V[p+'run']!=NOTRIG;
+ return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>SEQUENCER ${n}</b><span class="rng">${on?(n==1&&+V['seq.source']?'plays the song':'bank '+B+', '+k+' x '+C['seq.div'][+V[p+'div']]):'off'}</span></div>
  <div class="steps" style="margin-top:12px;cursor:pointer" onclick="openSeq(${n})">${Array.from({length:k},(_,s)=>`<i class="${ns[s]?'on':''}" style="height:22px"></i>`).join('')}</div>
  <p class="hint small">Triggers: ${u.length?u.join(', '):'nothing yet'}. Pitch: ${vo.join(', ')||'no V/oct jack'}.</p>
- ${tinSel(p+'run','run while high')}${run?`<div class="trig">on start <select onchange="setv('${p}start',this.value).then(render)">${opts(C['seq.start'],0,+V[p+'start'])}</select></div>`:''}${tinSel(p+'dir_in','reverse while high')}${tinSel(p+'reset','reset to step 1')}
+ ${tinSel(p+'run','run while high')}${run?`<div class="trig">on start <select onchange="setv('${p}start',this.value).then(render)">${opts(C['seq.start'],0,+V[p+'start'])}</select></div>`:''}${tinSel(p+'dir_in','reverse while high')}${tinSel(p+'reset','reset to step 1')}${tinSel(p+'next','next bank')}${tinSel(p+'prev','previous bank')}
  <div class="row"><button class="pri" onclick="openSeq(${n})">Edit steps</button>${n==2?`<button onclick="setv('seq2.on',${on?0:1}).then(render)">Turn ${on?'off':'on'}</button>`:`<button onclick="openSeq(3)">Song / MIDI file</button>`}</div></div>`;}
 function setAdv(on){ADV=on;localStorage.adv=on?'1':'0';drawRack();}
 // SW3 = the panel switch for the range of both V/oct outputs. No wire tells the ESP where it is.
@@ -545,13 +545,13 @@ let AP={};  // blocks that were never dragged: placed where there is room, see p
 // A position saved on a wider window is pulled back inside this one
 const nodePos=id=>{const p=NPOS[id]||AP[id]||defPos(id[0]=='q'?'q':id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
 const drumMod=()=>N8.findIndex(i=>val(i,'mode')==M.DRUM);  // the first Drums module also has an output per drum
-const nodeH=id=>id[0]=='u'?140:id[0]=='q'?282:id[0]=='p'?44+24*Math.max(1,8-plys().length):id=='m'+drumMod()?128:92;
+const nodeH=id=>id[0]=='u'||id[0]=='s'?140:id[0]=='q'?282:id[0]=='p'?44+24*Math.max(1,8-plys().length):id=='m'+drumMod()?128:92;
 // The two sequencers are blocks in the editor too: shown when something uses them, or when added
 const seqUsed=n=>trigUsers(11+n).length>0||seqJacks(n).length>0||tinUsed('s'+n)||tinUsers(11+n).length>0||pinUsed(39+n)||mods().some(x=>x.src==39+n)||(n==2&&!!+V['seq2.on'])||N8.some(i=>V[`pad${i+1}.file`]&&+V[`pad${i+1}.trig`]==11+n)||(n==1&&N8.some(i=>val(i,'mode')==M.SEQP));
 const seqShown=n=>seqUsed(n)||!!NPOS['s'+n+'on'];
 const keepPos=()=>localStorage.setItem('npos',JSON.stringify(NPOS));
 function addSeq(x,y){const n=!seqShown(1)?1:!seqShown(2)?2:0;if(!n)return toast('Both sequencers are already here');NPOS['s'+n+'on']=1;
- if(x!==undefined)NPOS['s'+n]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-92,y-20))};keepPos();
+ if(x!==undefined)NPOS['s'+n]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-140,y-20))};keepPos();
  if(n==2)setv('seq2.on',1).then(render);else render();toast(`Sequencer ${n} added: drag its gate and pitch to where you want them, click it to edit the steps`);}
 async function removeSeq(n){const o={},t=11+n;N8.forEach(i=>{if(val(i,'gate')==t)o[K(i,'gate')]=NOTRIG;if(val(i,'retrig')==t+1)o[K(i,'retrig')]=0;if(val(i,'inb')==t)o[K(i,'inb')]=NOTRIG;if(n==1&&val(i,'mode')==M.SEQP)o[K(i,'mode')]=0;});
  [0,1].forEach(j=>{if(vSeq(j)==n)o[j?'voct.b':'voct.a']=0;});TIN.forEach(x=>{if(x.b=='s'+n||+V[x.k]==t)o[x.k]=NOTRIG;});N8.forEach(i=>{const k=`pad${i+1}.trig`;if(+V[k]==t)o[k]=isPly(i)?NOTRIG:i;});pinClear(o,[39+n]);mods().forEach(x=>{if(x.src==39+n)o[`mod${x.n}.src`]=0;});if(n==2)o['seq2.on']=0;delete NPOS['s'+n+'on'];keepPos();if(Object.keys(o).length)await setMany(o);closePop();}
@@ -629,10 +629,10 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  // ---- the free space + the modules in use
  h+=`<rect x="${WS.x0}" y="${WS.y0-8}" width="${WS.x1-WS.x0}" height="${WS.y1-WS.y0+8}" rx="3" style="fill:none;stroke:var(--line);stroke-dasharray:4 4" id="ws"/>`;
  let used=0;
- for(const n of [1,2]){if(!seqShown(n))continue;used++;const {x,y:yy}=nodePos('s'+n),p=n==2?'seq2.':'seq.',k=+V[p+'steps'],ns=V[p+'notes']||[],off=n==2&&!+V['seq2.on'],song=n==1&&+V['seq.source'];
-  h+=`<g class="blk mblk" data-n="s${n}"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="92"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv('--clk')}"/>
-   <text x="${x+66}" y="${yy+24}" style="font-weight:800">SEQUENCER ${n}</text><text x="${x+66}" y="${yy+44}" class="small" style="fill:var(--dim)">${off?'off: follows sequencer 1':song?'plays the song':`${k} steps, ${C['seq.div'][+V[p+'div']]}`}</text>
-   ${Array.from({length:k},(_,s)=>`<rect x="${x+66+s*10.5}" y="${yy+84-(ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2)}" width="8.5" height="${ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2}" style="fill:${ns[s]?'var(--clk)':'var(--ring)'}"/>`).join('')}</g>`;
+ for(const n of [1,2]){if(!seqShown(n))continue;used++;const {x,y:yy}=nodePos('s'+n),B=playBank(n),k=+V[bKey(n,B,'steps')],ns=V[bKey(n,B,'notes')]||[],off=n==2&&!+V['seq2.on'],song=n==1&&+V['seq.source'];
+  h+=`<g class="blk mblk" data-n="s${n}"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="140"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv('--clk')}"/>
+   <text x="${x+66}" y="${yy+24}" style="font-weight:800">SEQUENCER ${n}</text><text x="${x+66}" y="${yy+44}" class="small" style="fill:var(--dim)">${off?'off: follows sequencer 1':song?'plays the song':`bank ${B}: ${k} steps`}</text>
+   ${Array.from({length:k},(_,s)=>`<rect x="${x+66+s*10.5}" y="${yy+88-(ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2)}" width="8.5" height="${ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2}" style="fill:${ns[s]?'var(--clk)':'var(--ring)'}"/>`).join('')}</g>`;
   h+=port('s'+n+'g',x+NW,yy+20,'out','trig','gate',{trig:11+n,seq:n});h+=port('s'+n+'p',x+NW,yy+42,'out','pitch','pitch',{seq:n,src:39+n});
   TIN.filter(t=>t.b=='s'+n).forEach((t,k)=>h+=port(t.id,x,yy+22+k*24,'in','tin',t.l,{key:t.k}));}
  if(dseqUsed()){used++;const {x,y:yy}=nodePos('q0'),P0=playPat(),n=+V[pSteps(P0)],w=132/n,mu=+V['drum.mutes'];
@@ -805,13 +805,25 @@ const SCALES={'Chromatic':[0,1,2,3,4,5,6,7,8,9,10,11],'Major/Ionian':[0,2,4,5,7,
 const KEYS=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'],NAME=n=>KEYS[n%12]+(Math.floor(n/12)-1);
 // The grid's key + scale are the module's own (scale.key / scale.type): the quantizer, MIDI and
 // the sequencer on the module use the same one, so the grid shows what the module plays.
-let SQ=1;const Q=k=>(SQ==2?'seq2.':'seq.')+k;  // which of the two sequencers the grid shows
+// v3.28: 8 banks per sequencer, each with its own notes and length. Bank 1 is seq.notes / seq.steps,
+// bank n is seq.b<n> / seq.b<n>steps; everything else is shared by the banks.
+const bKey=(n,b,k)=>(n==2?'seq2.':'seq.')+(b>1&&k=='notes'?'b'+b:b>1&&k=='steps'?'b'+b+'steps':k);
+const playBank=n=>(S.seq&&S.seq[n==2?'bank2':'bank'])||+V[(n==2?'seq2':'seq')+'.bank']+1||1;
+let SQ=1,EB=[0,0];const bankOf=()=>EB[SQ-1]||(EB[SQ-1]=playBank(SQ));  // which sequencer and which bank the grid shows
+const Q=k=>bKey(SQ,bankOf(),k),QN=()=>Array.from({length:16},(_,i)=>(V[Q('notes')]||[])[i]||0);
+const bFull=(n,b)=>(V[bKey(n,b,'notes')]||[]).some(x=>x);
+// Choosing a bank shows it here, and the module goes to it at the next bar
+async function bankSel(b){EB[SQ-1]=b;if(S.seq)S.seq[SQ==2?'bank2':'bank']=b;await setv((SQ==2?'seq2':'seq')+'.bank',b-1);post(`/api/seqbank?s=${SQ}&b=${b}`);drawSeqTop();fitRoll();drawRoll2();}
+async function bankCopy(){const to=[1,2,3,4,5,6,7,8].find(b=>!bFull(SQ,b));if(!to)return toast('All 8 banks are in use');await setMany({[bKey(SQ,to,'notes')]:QN().join(','),[bKey(SQ,to,'steps')]:V[Q('steps')]});await bankSel(to);toast('Copied to bank '+to);}
+async function bankButton(){await setMany({'btn8.func':14});drawSeqTop();toast('Button 8 goes to the next bank, on the bar');}
 let rollKey=0,rollScale='Chromatic',rollBase=+(localStorage.sb||36),rollDrag=null;
 function rollRows(){const sc=SCALES[rollScale]||SCALES.Chromatic,r=[];for(let n=rollBase;n<=rollBase+24;n++)if(sc.includes(((n-rollKey)%12+12)%12))r.push(n);return r.reverse();}
 function drawSeqTop(){syncScale();knN=1000;$('seqTop').innerHTML=`
  ${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1)+' bpm',label:'Tempo',col:'var(--hi)'})}
  <div class="seg">${KEYS.map((k,i)=>`<span class="${i==rollKey?'on':''}" onclick="setKey(${i})">${k}</span>`).join('')}</div>
  <div class="seg">${Object.keys(SCALES).map(k=>`<span class="${k==rollScale?'on':''}" onclick="setScale('${k}')">${k}</span>`).join('')}</div>
+ <div class="seqrow"><div><label>bank</label><div class="seg" id="sqBank">${[1,2,3,4,5,6,7,8].map(b=>`<span class="${b==bankOf()?'on':''}" style="${bFull(SQ,b)?'font-weight:800':'opacity:.6'}" onclick="bankSel(${b})">${b}</span>`).join('')}</div></div>
+  <button onclick="bankCopy()">Copy to a free one</button><button onclick="bankButton()">Panel button 8 = next bank</button><span class="hint">${N8.some(b=>+V[`btn${b+1}.func`]==14)?'Next bank is on button '+N8.filter(b=>+V[`btn${b+1}.func`]==14).map(b=>b+1).join(', ')+': both sequencers and the drums move together':'Empty banks are skipped'}</span></div>
  <div class="seqrow">
   <div><label>clock</label><div class="seg">${C['clock.source'].map((n,k)=>`<span class="${k==+V['clock.source']?'on':''}" onclick="setv('clock.source',${k}).then(drawSeqTop)">${n}</span>`).join('')}</div></div>
   <div><label>step</label><select onchange="setv('${Q('div')}',this.value)">${opts(C['seq.div'],0,+V[Q('div')])}</select></div>
@@ -822,7 +834,7 @@ function drawSeqTop(){syncScale();knN=1000;$('seqTop').innerHTML=`
  <div class="seqrow"><div><label>gate triggers</label><div class="seg">${N8.map(n=>`<span class="${usesTrig(val(n,'mode'))&&val(n,'gate')==11+SQ?'on':''}" onclick="seqTrig(${n})">CV ${n+1}</span>`).join('')}</div></div>
   ${SQ==2?`<div><label>sequencer 2</label><div class="seg"><span class="${+V['seq2.on']?'on':''}" onclick="setv('seq2.on',1).then(drawSeqTop)">on</span><span class="${+V['seq2.on']?'':'on'}" onclick="setv('seq2.on',0).then(drawSeqTop)">off (follows sequencer 1)</span></div></div>`
    :+V['seq.source']?`<div class="bad">The song plays now. <button onclick="setv('seq.source',0).then(drawSeqTop)">Play these 16 steps</button></div>`:''}</div>
- <div class="seqrow">${tinSel(Q('run'),'run while high','drawSeqTop')}${+V[Q('run')]!=NOTRIG?`<div class="trig">on start <select onchange="setv('${Q('start')}',this.value)">${opts(C['seq.start'],0,+V[Q('start')])}</select></div>`:''}${tinSel(Q('dir_in'),'reverse while high','drawSeqTop')}${tinSel(Q('reset'),'reset to step 1','drawSeqTop')}</div>
+ <div class="seqrow">${tinSel(Q('run'),'run while high','drawSeqTop')}${+V[Q('run')]!=NOTRIG?`<div class="trig">on start <select onchange="setv('${Q('start')}',this.value)">${opts(C['seq.start'],0,+V[Q('start')])}</select></div>`:''}${tinSel(Q('dir_in'),'reverse while high','drawSeqTop')}${tinSel(Q('reset'),'reset to step 1','drawSeqTop')}${tinSel(Q('next'),'next bank','drawSeqTop')}${tinSel(Q('prev'),'previous bank','drawSeqTop')}</div>
  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px">
   ${knob({k:Q('steps'),min:1,max:16,step:1,f:v=>v+' steps',label:'Length',col:'var(--hi)',on:drawRoll2})}
   ${knob({k:Q('gate'),min:5,max:100,step:1,f:v=>v+' %',label:'Gate',col:'var(--hi)'})}
@@ -832,10 +844,10 @@ function setKey(k){setv('scale.key',k).then(()=>{syncScale();drawSeqTop();drawRo
 function setScale(k){setv('scale.type',Object.keys(SCALES).indexOf(k)).then(()=>{syncScale();drawSeqTop();drawRoll2();});}
 function rollGeo(){const c=$('roll2'),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
  const rows=rollRows(),KW=60*dpr,g=2*dpr,cw=(c.width-KW)/16,rh=c.height/rows.length;return {c,dpr,KW,cw,rh,rows,g};}
-function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('2d'),ns=V[Q('notes')]||[],steps=+V[Q('steps')];
+function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('2d'),ns=QN(),steps=+V[Q('steps')];
  const cl={};['--panel2','--cell','--cell2','--root','--rootoff','--now','--note','--noteoff','--notenow','--txt','--dim','--hi','--raise','--panel'].forEach(k=>cl[k]=cssv(k));
  g.fillStyle=cl['--panel2'];g.fillRect(0,0,c.width,c.height);
- const now=S.seq&&S.seq.running?(SQ==2?S.seq.step2??-1:S.seq.step):-1;
+ const now=S.seq&&S.seq.running?(playBank(SQ)!=bankOf()?-1:SQ==2?S.seq.step2??-1:S.seq.step):-1;
  rows.forEach((n,r)=>{const y=r*rh,root=((n-rollKey)%12+12)%12==0;
   g.fillStyle=cl['--raise'];g.fillRect(0,y+gp/2,KW-gp,rh-gp);if(root){g.fillStyle=cl['--hi'];g.fillRect(0,y+gp/2,3*dpr,rh-gp);}
   g.fillStyle=root?cl['--hi']:cl['--dim'];g.font=`${root?700:500} ${Math.min(13,rh/dpr*0.5)*dpr}px 'Segoe UI',system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(rollScale=='Chromatic'?NAME(n):KEYS[n%12]+(root?Math.floor(n/12)-1:''),KW/2,y+rh/2);
@@ -849,22 +861,22 @@ function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('
 function rollHit(ev){const {c,dpr,KW,cw,rh,rows}=rollGeo(),r=c.getBoundingClientRect(),x=(ev.clientX-r.left)*dpr,y=(ev.clientY-r.top)*dpr;
  const k=Math.max(0,Math.min(rows.length-1,Math.floor(y/rh)));return {s:Math.floor((x-KW)/cw),n:rows[k]};}
 function initRoll(){const c=$('roll2');
- c.addEventListener('pointerdown',ev=>{const h=rollHit(ev);if(h.s<0||h.s>15)return;c.setPointerCapture(ev.pointerId);const ns=[...V[Q('notes')]];
+ c.addEventListener('pointerdown',ev=>{const h=rollHit(ev);if(h.s<0||h.s>15)return;c.setPointerCapture(ev.pointerId);const ns=QN();
   const erase=ns[h.s]==h.n;ns[h.s]=erase?0:h.n;rollDrag={ns,s:h.s,erase};V[Q('notes')]=ns;drawRoll2();});
  c.addEventListener('pointermove',ev=>{if(!rollDrag)return;const h=rollHit(ev);if(h.s<0||h.s>15)return;const d=rollDrag;
   const want=d.erase?0:h.n;if(d.ns[h.s]!=want&&(h.s!=d.s||!d.erase)){d.ns[h.s]=want;d.s=h.s;V[Q('notes')]=d.ns;drawRoll2();}});
  c.addEventListener('pointerup',()=>{const d=rollDrag;rollDrag=null;if(d)sendNotes(d.ns);});
  c.addEventListener('wheel',ev=>{ev.preventDefault();rollOct(ev.deltaY<0?1:-1);},{passive:false});}
 function rollOct(d){rollBase=Math.max(12,Math.min(96,rollBase+(Math.abs(d)>=12?d:d*12)));localStorage.sb=rollBase;drawRoll2();}
-function fitRoll(){const ns=(V[Q('notes')]||[]).filter(n=>n);if(!ns.length)return;const mn=Math.min(...ns),mx=Math.max(...ns);if(mn>=rollBase&&mx<=rollBase+24)return;rollBase=Math.max(12,Math.floor(mn/12)*12);}
+function fitRoll(){const ns=QN().filter(n=>n);if(!ns.length)return;const mn=Math.min(...ns),mx=Math.max(...ns);if(mn>=rollBase&&mx<=rollBase+24)return;rollBase=Math.max(12,Math.floor(mn/12)*12);}
 const sendNotes=ns=>setv(Q('notes'),ns.join(',')).then(drawRoll2);
-function shift(d){const k=+V[Q('steps')],ns=[...V[Q('notes')]],a=ns.slice(0,k);for(let i=0;i<k;i++)ns[i]=a[(i-d+k)%k];sendNotes(ns);}
-function transpose(d){sendNotes(V[Q('notes')].map(n=>n?Math.min(119,Math.max(24,n+d)):0));}
-function randomize(){const r=rollRows().filter(n=>n<rollBase+24);sendNotes(V[Q('notes')].map(()=>Math.random()<.15?0:r[Math.floor(Math.random()*r.length)]));}  // notes of the key + scale shown
-function clearSeq(){sendNotes(V[Q('notes')].map(()=>0));}
+function shift(d){const k=+V[Q('steps')],ns=QN(),a=ns.slice(0,k);for(let i=0;i<k;i++)ns[i]=a[(i-d+k)%k];sendNotes(ns);}
+function transpose(d){sendNotes(QN().map(n=>n?Math.min(119,Math.max(24,n+d)):0));}
+function randomize(){const r=rollRows().filter(n=>n<rollBase+24);sendNotes(QN().map(()=>Math.random()<.15?0:r[Math.floor(Math.random()*r.length)]));}  // notes of the key + scale shown
+function clearSeq(){sendNotes(QN().map(()=>0));}
 // ---- the window with sequencer 1, sequencer 2 and the song; opened from the rack and the patch cables
 let SEQWIN=0;  // 0 = closed, 1 / 2 = that sequencer, 3 = song
-function openSeq(n){SEQWIN=n;if(n<3)SQ=n;closePopQuiet();$('seqdlg').style.display='block';drawSeqWin();}
+function openSeq(n){SEQWIN=n;if(n<3){SQ=n;EB[n-1]=playBank(n);}closePopQuiet();$('seqdlg').style.display='block';drawSeqWin();}
 function closeSeq(){SEQWIN=0;$('seqdlg').style.display='none';render();}
 function drawSeqWin(){if(!SEQWIN)return;$('seqTabs').innerHTML=['Sequencer 1','Sequencer 2','Song / MIDI file','Drum sequencer'].map((t,k)=>`<span class="${k+1==SEQWIN?'on':''}" onclick="openSeq(${k+1})">${t}</span>`).join('');
  $('seq').style.display=SEQWIN<3?'':'none';$('song').style.display=SEQWIN==3?'':'none';$('drums').style.display=SEQWIN==4?'':'none';if(SEQWIN==4)return drawDrums();if(SEQWIN<3){drawSeqTop();fitRoll();drawRoll2();}else{drawSongCtl();showSong();}}
@@ -878,6 +890,9 @@ const dseqUsed=()=>+V['drum.on']||tinUsed('q0')||N8.some(l=>trigUsers(54+l).leng
 async function patSel(p){EP=p;S.drum_pat=p;await setv('drum.pattern',p-1);post('/api/drumpat?p='+p);drawDrums();}
 async function patCopy(){const to=[1,2,3,4,5,6,7,8].find(p=>!pFull(p));if(!to)return toast('All 8 patterns are in use');const o={[pSteps(to)]:V[pSteps(EP)]};N8.forEach(l=>o[pKey(l,to)]=lane(l));await setMany(o);await patSel(to);toast('Copied to pattern '+to);}
 async function laneMute(l){await setv('drum.mutes',+V['drum.mutes']^1<<l);drawDrums();}
+// v3.28: what a person can play drum l with (that is also what Record listens to)
+const isLive=t=>t<=10||(t>=32&&t<=41);  // gates, MIDI, audio in, panel buttons: the same list as in modengine.cpp
+function playedBy(l){const t=+V[`pad${l+1}.trig`],u=[];if(V[`pad${l+1}.file`]&&isLive(t))u.push(trigNames()[t]);if(+V[`btn${l+1}.func`]==12)u.push('Button '+(l+1));if(+V[`gate${l+1}.func`]==12&&t!=l)u.push('Gate '+(l+1));return u.join(' + ');}
 let DRIN=false;
 function drawDrums(){if(!EP)EP=playPat();const n=+V[pSteps(EP)],mu=+V['drum.mutes'],rb=+V['drum.recbeats'],pb=N8.filter(b=>+V[`btn${b+1}.func`]==13),sel=(a,k)=>a.map(([v,t])=>`<span class="${+V[k]==v?'on':''}" onclick="setv('${k}',${v}).then(drawDrums)">${t}</span>`).join('');
  $('drTop').innerHTML=`<div class="seqrow"><button id="recBtn" onclick="recPress()"></button>
@@ -892,8 +907,8 @@ function drawDrums(){if(!EP)EP=playPat();const n=+V[pSteps(EP)],mu=+V['drum.mute
  <div class="seqrow"><button onclick="drumButtons()">Panel buttons 1-7 = drums, 8 = record</button><span class="hint">${pb.length?'Record is on button '+pb.map(b=>b+1).join(', '):'No panel button records yet'}</span></div>
  <details id="drIn"${DRIN?' open':''} ontoggle="DRIN=this.open"><summary class="hint">Inputs: next / previous pattern and a mute per drum</summary><div class="seqrow">${tinSel('drum.next','next pattern','drawDrums')}${tinSel('drum.prev','previous pattern','drawDrums')}<div class="trig">mute inputs <select onchange="setv('drum.mutemode',this.value)">${opts(C['drum.mutemode'],0,+V['drum.mutemode'])}</select></div></div>
   <div class="seqrow">${N8.map(l=>tinSel('drum.mute'+(l+1),'mute '+esc(padName(l)),'drawDrums')).join('')}</div></details>`;
- const g=$('drGrid');g.style.gridTemplateColumns=`110px repeat(${n},minmax(14px,1fr))`;
- g.innerHTML=N8.map(l=>`<span class="nm" title="click = mute" style="cursor:pointer${mu>>l&1?';opacity:.45;text-decoration:line-through':''}" onclick="laneMute(${l})">${esc(padName(l))}</span>`+Array.from({length:n},(_,s)=>`<i data-l="${l}" data-s="${s}" class="${(s>>2)%2?'b':''}${dHit(l,s)?' on':''}"></i>`).join('')).join('');recShow();}
+ const g=$('drGrid');g.style.gridTemplateColumns=`150px repeat(${n},minmax(14px,1fr))`;
+ g.innerHTML=N8.map(l=>`<span class="nm" title="click = mute" style="cursor:pointer${mu>>l&1?';opacity:.45;text-decoration:line-through':''}" onclick="laneMute(${l})">${esc(padName(l))}<br><small class="hint">${playedBy(l)||(V[`pad${l+1}.file`]?'not played by hand':'no sample yet')}</small></span>`+Array.from({length:n},(_,s)=>`<i data-l="${l}" data-s="${s}" class="${(s>>2)%2?'b':''}${dHit(l,s)?' on':''}"></i>`).join('')).join('');recShow();}
 function dPut(l,s,on){const a=lane(l).padEnd(64,'-').split('');a[s]=on?'x':'-';const o={};queueSet(pKey(l,EP),a.join('').replace(/-+$/,''));
  if(on&&!+V['drum.on']){queueSet('drum.on',1);setTimeout(drawDrums,0);}const e=$('drGrid').querySelector(`i[data-l="${l}"][data-s="${s}"]`);if(e)e.classList.toggle('on',on);}
 function initDrums(){const g=$('drGrid'),at=ev=>{const e=document.elementFromPoint(ev.clientX,ev.clientY);return e&&e.dataset.l!==undefined&&g.contains(e)?[+e.dataset.l,+e.dataset.s]:null;};
@@ -902,7 +917,7 @@ function initDrums(){const g=$('drGrid'),at=ev=>{const e=document.elementFromPoi
 async function drumClear(){const o={};N8.forEach(l=>o[pKey(l,EP)]='');await setMany(o);drawDrums();}
 async function drumButtons(){const o={};N8.forEach(b=>o[`btn${b+1}.func`]=b<7?12:13);await setMany(o);drawDrums();toast('Buttons 1-7 play the pads, button 8 records');}
 // Recording: only while it runs the page asks how far it is, once a second, with a tiny question
-function recShow(){const b=$('recBtn');if(!b)return;b.classList.toggle('rec',REC[0]>0);b.textContent=REC[0]==1?'Waiting for the downbeat (press = cancel)':REC[0]==2?`Recording, beat ${REC[1]+1} (press = stop)`:'Record';}
+function recShow(){const b=$('recBtn');if(!b)return;b.classList.toggle('rec',REC[0]>0);b.textContent=REC[0]==1?`Pattern ${playPat()}: waiting for the downbeat (press = cancel)`:REC[0]==2?`Recording pattern ${playPat()}, beat ${REC[1]+1} (press = stop)`:`Record into pattern ${EP||playPat()}`;}
 async function recPress(){if(await post('/api/drumrec')){clearTimeout(recT);recT=setTimeout(recPoll,150);}}
 async function recPoll(){let r;try{r=(await (await fetch('/api/drumrec')).text()).split(' ').map(Number);}catch(e){r=REC;}
  if(r[3]!==undefined)S.drum_pat=r[3]+1;if(REC[2]>=0&&r[2]!=REC[2]&&r[3]!==undefined)EP=r[3]+1;await recTake(r[2]);REC=r;recShow();clearTimeout(recT);if(REC[0])recT=setTimeout(recPoll,1000);}
@@ -958,7 +973,7 @@ function patchDetail(name,text,about,wiring){const o=parsePatch(text),g=k=>o[k]!
  const gi=[['gatein.clock','clock in'],['gatein.reset','reset'],['gatein.run','run']].filter(([k])=>g(k)).map(([k,l])=>`${l} = Gate ${g(k)}`);if(gi.length)row('Gate inputs',gi.join(', ')+(g('gatein.clock')?` (one pulse = ${nm('out.div','gatein.div')||'1/16'})`:''),'var(--gate)');
  if(o['seq.notes']){const n=o['seq.notes'].split(',').map(Number).slice(0,g('seq.steps')||16);row('Sequencer',`${n.length} steps, ${nm('out.div','seq.div')||'1/16'}: `+n.map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');}
  if(g('seq2.on')&&o['seq2.notes'])row('Sequencer 2',`${g('seq2.steps')||16} steps, ${nm('out.div','seq2.div')||'1/16'}: `+o['seq2.notes'].split(',').map(Number).slice(0,g('seq2.steps')||16).map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');
- ['seq','seq2'].forEach((q,k)=>{const l=[['run','runs while'],['dir_in','reverse on'],['reset','reset on']].filter(([n])=>g(q+'.'+n)!==undefined&&g(q+'.'+n)!=NOTRIG).map(([n,t])=>t+' '+nm('out.gate',q+'.'+n));if(l.length)row(`Sequencer ${k+1} inputs`,l.join(', '),'var(--clk)');});
+ ['seq','seq2'].forEach((q,k)=>{const bn=[2,3,4,5,6,7,8].filter(b=>/[1-9]/.test(o[`${q}.b${b}`]||''));if(bn.length)row(`Sequencer ${k+1} banks`,'1, '+bn.join(', '),'var(--clk)');const l=[['run','runs while'],['dir_in','reverse on'],['reset','reset on'],['next','next bank on'],['prev','previous bank on']].filter(([n])=>g(q+'.'+n)!==undefined&&g(q+'.'+n)!=NOTRIG).map(([n,t])=>t+' '+nm('out.gate',q+'.'+n));if(l.length)row(`Sequencer ${k+1} inputs`,l.join(', '),'var(--clk)');});
  if(o['seq.song'])row('Song',o['seq.song'],'var(--clk)');
  ['a','b'].forEach((ab,k)=>{const f=g('voct.'+ab);if(f!==undefined)row(`V/oct ${ab.toUpperCase()}`,(C['voct.a']||[])[f],'var(--pitch)');});
  for(let i=1;i<=8;i++){const m=g(`out${i}.mode`);if(!m)continue;const P=`out${i}.`,bits=[];
@@ -1109,7 +1124,7 @@ function tab(){let t=(location.hash||'#rack').slice(1);if(t=='seq'||t=='song'){l
 function closePopQuiet(){$('pop').style.display='none';}
 function render(){const t=(location.hash||'#rack').slice(1);if(t=='rack'||t=='')drawRack();else $('ed').innerHTML='';  // its ids are reused by the pop-up in the cables tab
  if(t=='cables')drawPatch();if(t=='patches')drawList();drawSeqWin();}
-async function reload(){EP=0;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();drawList();}
+async function reload(){EP=0;EB=[0,0];if(S.seq)delete S.seq.bank,delete S.seq.bank2;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();drawList();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab,.ctl'))closePop();});
 (async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();

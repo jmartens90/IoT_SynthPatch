@@ -56,6 +56,40 @@ bool exists(const String &path) {
   return fsNow().exists(path);
 }
 
+// The file = the data, then a 4-byte checksum. A power cut halfway the write gives a file that
+// does not add up, and that is ignored.
+static uint32_t checksum(const uint8_t *p, size_t n) {  // FNV-1a
+  uint32_t h = 2166136261u;
+  while (n--) h = (h ^ *p++) * 16777619u;
+  return h;
+}
+bool writeBlob(const char *path, const void *data, size_t len) {
+  if (!onSd()) return false;
+  const uint32_t sum = checksum((const uint8_t *)data, len);
+  MaybeLock lk;
+  File f = SD.open(path, FILE_WRITE);
+  if (!f) return false;
+  const size_t n = f.write((const uint8_t *)data, len) + f.write((const uint8_t *)&sum, 4);
+  f.close();
+  return n == len + 4;
+}
+size_t readBlob(const char *path, void *data, size_t max) {
+  if (!onSd()) return 0;
+  MaybeLock lk;
+  if (!SD.exists(path)) return 0;
+  File f = SD.open(path, FILE_READ);
+  if (!f) return 0;
+  const size_t size = f.size();
+  uint32_t sum = 0;
+  size_t n = 0;
+  if (size > 4 && size - 4 <= max) {
+    n = f.read((uint8_t *)data, size - 4);
+    if (n != size - 4 || f.read((uint8_t *)&sum, 4) != 4 || sum != checksum((const uint8_t *)data, n)) n = 0;
+  }
+  f.close();
+  return n;
+}
+
 std::vector<Entry> list(const char *dir) {
   std::vector<Entry> out;
   MaybeLock lk;

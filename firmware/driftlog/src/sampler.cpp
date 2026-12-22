@@ -1,3 +1,6 @@
+// v3.28: this file runs 1250 times a second. The project is built for small code (-Os); -O2 makes the
+// compiler choose the fastest code here.
+#pragma GCC optimize("O2")
 #include "sampler.h"
 
 #include <SD.h>
@@ -38,6 +41,7 @@ static Mixer mixer;
 static std::atomic<uint32_t> fired{0};   // bit n = pad n must start
 static std::atomic<float> velocity[patch::NUM_PADS];
 static std::atomic<uint8_t> playMask{0};
+static volatile int limitNow = patch::NUM_PADS;  // pads that may sound together now
 static std::atomic<bool> changed{true};  // the pads changed: loop() has to look
 static WebServer *srv = nullptr;
 
@@ -97,6 +101,16 @@ bool render(float *a, float *b, int n) {
       if (s.data && !strcmp(s.name, pads[i].file))
         mixer.trigger(i, s.data, s.len, pads[i].level * velocity[i], fxOf(i), pads[i].out);
   }
+  // v3.28 protection: when mixing gets close to all the time there is, fewer pads may sound together
+  // (the softest one fades out), because a late refill is a crackle in everything.
+  static int calm = 0;
+  if (++calm >= 64) {  // every 51 ms, as often as audioLoad() is measured
+    calm = 0;
+    const int load = voct::audioLoad(), now = __builtin_popcount(mixer.playing());
+    if (load > 70) mixer.setLimit(now > 3 ? now - 1 : 2);
+    else if (load < 50 && mixer.limit() < patch::NUM_PADS) mixer.setLimit(mixer.limit() + 1);
+    limitNow = mixer.limit();
+  }
   // Pads that sound follow their sliders and inputs, one of them per block: every pad 150 x a second
   static int turn = 0;
   turn = (turn + 1) % patch::NUM_PADS;
@@ -107,6 +121,7 @@ bool render(float *a, float *b, int n) {
 }
 
 uint8_t playing() { return playMask; }
+int limit() { return limitNow; }
 
 // ---------------------------------------------------------------- loading
 // Card -> PSRAM, 4 KB at a time: the screen shares the card's bus and gets its turn in between.

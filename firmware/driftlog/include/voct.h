@@ -52,6 +52,8 @@ struct Busy {
   const char *what;
 };
 const char *audioWhy();
+int audioLoad();                   // v3.28: how much of core 0 the sound takes, in % (the last 50 ms)
+int audioLoadPeak();               // the highest of the last second
 uint32_t audioUnderruns();         // times the task was too late, since boot (should stay 0)
 uint32_t audioIdleLate();          // the same, but during silence
 uint32_t audioWorstGapMs();        // the longest time between two refills (over ~8 is too late)

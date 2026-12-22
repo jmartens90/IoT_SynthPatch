@@ -197,3 +197,31 @@ static struct V3251Check {
     printf("v3.25.1: empty trigger ok\n");
   }
 } v3251Check;
+
+// v3.28: banks of the sequencers
+static struct V328Check {
+  V328Check() {
+    patch::Settings s;
+    assert(patchio::set(s, "seq.b3", "60,0,62") && patchio::set(s, "seq.b3steps", "3"));
+    assert(patchio::set(s, "seq2.b5", "40") && patchio::set(s, "seq2.bank", "4") && s.seqBank[1].bank == 4);
+    const patch::SeqCfg c = patch::seqWith(s, 0, 2);
+    assert(c.steps == 3 && c.note[0] == 60 && c.note[1] == 0 && c.note[2] == 62 && c.div == s.seq.div);
+    assert(patch::seqWith(s, 0, 0).note[0] == s.seq.note[0]);
+    // next / previous skip the empty banks and go round
+    assert(patch::bankStep(s, 0, 0, 1) == 2 && patch::bankStep(s, 0, 2, 1) == 0 && patch::bankStep(s, 0, 0, -1) == 2);
+    // the button: sequencer 2 and the drums only count while they are on
+    assert(patch::allStep(s, 0, 1) == 2 && patch::allStep(s, 2, 1) == 0);
+    s.seq2.on = 1;
+    assert(patch::allStep(s, 2, 1) == 4);
+    s.drum.on = 1;
+    assert(patchio::set(s, "pat4.1", "x") && patch::allStep(s, 2, 1) == 3);
+    // an empty bank is empty text, and reads back as empty
+    const std::string t = patchio::toText(s);
+    assert(t.find("seq.b2=\n") != std::string::npos);
+    patch::Settings r;
+    r.seqBank[0].note[0][3] = 50;
+    patchio::fromText(r, t);
+    assert(patch::bankEmpty(r, 0, 1) && patch::bankNotes(r, 0, 2)[2] == 62);
+    printf("v3.28: sequencer banks ok\n");
+  }
+} v328Check;

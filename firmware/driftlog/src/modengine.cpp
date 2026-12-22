@@ -306,6 +306,7 @@ static patch::DrumSeqCfg recorded;  // a finished recording, until takeDrums()
 static bool recordedNew = false;
 static int recordedPat = 0;  // the pattern it was recorded into
 static int patReq = -1;      // v3.26: pattern asked for by the web page, -1 = none
+static int seqReq[2] = {-1, -1};  // v3.28: a bank for each sequencer, asked for by the web page
 static volatile uint32_t drumTakeCount = 0;
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
@@ -379,6 +380,10 @@ static void task(void *) {
   static patch::DrumSeqCfg dcfg;  // v3.26: the drum settings with the pattern that plays in them
   int drumPat = 0, nextPat = -1;  // the pattern that plays, and the one that waits for the next bar
   int lastPatSetting = -1;
+  static patch::SeqCfg scfg[2];   // v3.28: the sequencers' settings with the bank that plays in them
+  int seqBank[2] = {0, 0}, nextSeq[2] = {-1, -1}, lastSeqSetting[2] = {-1, -1};
+  int allBank = 0;                // where the Next bank button is
+  bool seqPortWas[2][2] = {};
   uint8_t trigMutes = 0;          // lanes muted by their mute input
   bool portWas[2 + patch::NUM_PADS] = {};  // the drum inputs at the last tick, for their edges
   double lastBarPos = 0;
@@ -438,6 +443,12 @@ static void task(void *) {
       } else if (nextPat < 0 && patch::patEmpty(cfg, drumPat)) {
         nextPat = cfg.bank.pattern;  // the pattern that played is gone
       }
+      for (int q = 0; q < 2; q++) {  // v3.28 the same for the sequencers' banks
+        if (cfg.seqBank[q].bank != lastSeqSetting[q]) nextSeq[q] = allBank = lastSeqSetting[q] = cfg.seqBank[q].bank;
+        else if (nextSeq[q] < 0 && patch::bankEmpty(cfg, q, seqBank[q]) && !patch::bankEmpty(cfg, q, cfg.seqBank[q].bank))
+          nextSeq[q] = cfg.seqBank[q].bank;  // the bank that played was cleared
+        scfg[q] = patch::seqWith(cfg, q, seqBank[q]);
+      }
       // While it records (or the ui task has not fetched the result yet) the engine has the newest pattern
       if (drums.state() != DrumSeq::Rec::Recording && !recordedNew) dcfg = patch::drumWith(cfg, drumPat);
       padsNew = true;
@@ -478,6 +489,7 @@ static void task(void *) {
     uint16_t on16 = 0;
     uint8_t padHits = 0;   // v3.25: sample pads played by a "Drum pad" button or gate
     bool recPress = false;
+    int bankPress = 0;     // v3.28: Next / Previous bank
     int btnTranspose = 0;  // semitones added by the Transpose controls that are on now
     for (int k = 0; k < 16; k++) {
       using F = patch::BtnFunc;
@@ -541,6 +553,10 @@ static void task(void *) {
         case F::Record:
           if (down) recPress = true;
           on = drums.state() != DrumSeq::Rec::Idle;
+          break;
+        case F::NextBank:
+        case F::PrevBank:
+          if (down) bankPress += c.func == F::NextBank ? 1 : -1;
           break;
         default: break;  // Gate, None: only the trigger
       }
@@ -606,8 +622,12 @@ static void task(void *) {
         recReq = 0;
         pr = patReq;
         patReq = -1;
+        for (int q = 0; q < 2; q++) {
+          if (seqReq[q] >= 0) nextSeq[q] = allBank = seqReq[q];
+          seqReq[q] = -1;
+        }
       }
-      if (pr >= 0) nextPat = pr;
+      if (pr >= 0) nextPat = allBank = pr;
       drums.setBar(cfg.bar.beats);
       const double bar = (cfg.bar.beats < 1 ? 1 : cfg.bar.beats) * 24;
       // v3.26 inputs: next / previous pattern, and a mute per lane
@@ -619,6 +639,21 @@ static void task(void *) {
       const int from = nextPat >= 0 ? nextPat : drumPat;  // two presses in one bar = two patterns on
       if (rose(0, cfg.bank.next)) nextPat = patch::patStep(cfg, from, 1);
       if (rose(1, cfg.bank.prev)) nextPat = patch::patStep(cfg, from, -1);
+      // v3.28 banks of the sequencers: their own inputs, or the button that moves everything
+      for (int q = 0; q < 2; q++) {
+        const uint8_t src[2] = {cfg.seqBank[q].next, cfg.seqBank[q].prev};
+        for (int k = 0; k < 2; k++) {
+          const bool now = src[k] < patch::TRIG_COUNT && prevTrig[src[k]], up = now && !seqPortWas[q][k];
+          seqPortWas[q][k] = now;
+          if (up) nextSeq[q] = allBank = patch::bankStep(cfg, q, nextSeq[q] >= 0 ? nextSeq[q] : seqBank[q], k ? -1 : 1);
+        }
+      }
+      if (bankPress) {
+        allBank = patch::allStep(cfg, allBank, bankPress > 0 ? 1 : -1);
+        for (int q = 0; q < 2; q++)
+          if (!patch::bankEmpty(cfg, q, allBank)) nextSeq[q] = allBank;
+        if (!patch::patEmpty(cfg, allBank)) nextPat = allBank;
+      }
       for (int p = 0; p < patch::NUM_PADS; p++) {
         const bool up = rose(2 + p, cfg.bank.mute[p]);
         if (!cfg.bank.muteMode || cfg.bank.mute[p] == patch::TRIG_NONE) {
@@ -631,6 +666,12 @@ static void task(void *) {
       const double pos = clk.pos();
       const bool newBar = std::floor(pos / bar) != std::floor(lastBarPos / bar);
       lastBarPos = pos;
+      for (int q = 0; q < 2; q++)
+        if (nextSeq[q] >= 0 && (newBar || !clk.running())) {
+          seqBank[q] = nextSeq[q];
+          nextSeq[q] = -1;
+          scfg[q] = patch::seqWith(cfg, q, seqBank[q]);
+        }
       if (nextPat >= 0 && drums.state() == DrumSeq::Rec::Idle && !recordedNew) {
         const bool still = !clk.running() || !dcfg.on;
         if (nextPat == drumPat) {
@@ -685,13 +726,13 @@ static void task(void *) {
       in.cont = p.cont;
       return in;
     };
-    seq.tick(clk, cfg.seq, songBank.current(), play, moveT, seqInputs(cfg.seqPort[0]));
+    seq.tick(clk, scfg[0], songBank.current(), play, moveT, seqInputs(cfg.seqPort[0]));
     // v3.22 second sequencer: its own steps, length, speed and direction on the same clock
     const bool two2 = cfg.seq2.on;
     patch::PlayCfg play2;
     play2.transpose = cfg.seq2.transpose;
     play2.direction = cfg.seq2.direction;
-    seqB.tick(clk, cfg.seq2.s, nullptr, play2, moveT, seqInputs(cfg.seqPort[1]));
+    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(cfg.seqPort[1]));
     // Voice 1 = sequencer 1. Voice 2 = sequencer 2 when it is on, else voice 2 of sequencer 1.
     auto seqNote = [&](int k) { return k == 1 && two2 ? seqB.note(0) : seq.note(k); };
     auto midiNote = [&](uint8_t n) {  // MIDI note + the Transpose buttons, then into the key
@@ -1070,6 +1111,8 @@ static void task(void *) {
     l.seqStep2 = two2 ? seqB.step() : -1;
     l.drumStep = drums.step();
     l.drumPat = (uint8_t)drumPat;
+    l.seqBank[0] = (uint8_t)seqBank[0];
+    l.seqBank[1] = (uint8_t)seqBank[1];
     l.drumMuted = drumMuted;
     l.rec = (uint8_t)drums.state();
     l.recBeat = drums.beats(clk);
@@ -1140,6 +1183,11 @@ bool takeDrums(patch::DrumSeqCfg &out, int &pattern) {
 void drumPattern(int p) {
   Lock lk;
   patReq = p;
+}
+
+void sequencerBank(int q, int b) {
+  Lock lk;
+  seqReq[q & 1] = b;
 }
 
 uint32_t drumTakes() { return drumTakeCount; }

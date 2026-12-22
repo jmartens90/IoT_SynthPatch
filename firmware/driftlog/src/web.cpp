@@ -343,6 +343,7 @@ static void handleStatus() {
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
   j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
        ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
+       ",\"smp_load\":" + String(voct::audioLoadPeak()) + ",\"smp_max\":" + String(sampler::limit()) +
        ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
   j += ",\"rec\":" + String(modengine::live().rec) + ",\"drum_takes\":" + String(modengine::drumTakes()) +
        ",\"drum_pat\":" + String(modengine::live().drumPat + 1);  // v3.25, v3.26
@@ -372,7 +373,8 @@ static void handleStatus() {
          ",\"late\":" + String(ml.lateTicks) + "}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
-         ",\"step2\":" + String(ml.seqStep2) +
+         ",\"step2\":" + String(ml.seqStep2) + ",\"bank\":" + String(ml.seqBank[0] + 1) +
+         ",\"bank2\":" + String(ml.seqBank[1] + 1) +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
          ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page

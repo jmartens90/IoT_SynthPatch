@@ -140,6 +140,22 @@ void forEachField(patch::Settings &s, F f) {
     f(k("reset"), Field{Field::U8, &sp.reset, 0, TRIG_COUNT - 1, TRIG_NAMES});
     f(k("start"), Field{Field::U8, &sp.cont, 0, 1, SEQ_START_NAMES});
   }
+  for (int i = 0; i < 2; i++) {  // v3.28 their banks: "seq.bank", "seq.next", "seq.b2" (notes), "seq.b2steps" ...
+    SeqBankCfg &sb = s.seqBank[i];
+    const char *q = i ? "seq2" : "seq";
+    snprintf(key, sizeof(key), "%s.next", q);
+    f(key, Field{Field::U8, &sb.next, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    snprintf(key, sizeof(key), "%s.prev", q);
+    f(key, Field{Field::U8, &sb.prev, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    snprintf(key, sizeof(key), "%s.bank", q);
+    f(key, Field{Field::U8, &sb.bank, 0, SEQ_BANKS - 1});
+    for (int b = 1; b < SEQ_BANKS; b++) {
+      snprintf(key, sizeof(key), "%s.b%d", q, b + 1);
+      f(key, Field{Field::Notes, sb.note[b - 1], 0, 127});
+      snprintf(key, sizeof(key), "%s.b%dsteps", q, b + 1);
+      f(key, Field{Field::U8, &sb.steps[b - 1], 1, SEQ_MAX});
+    }
+  }
   DrumBankCfg &bk = s.bank;  // v3.26 drum sequencer: inputs, and patterns 2..8 ("pat2.1" = lane 1)
   f("drum.next", Field{Field::U8, &bk.next, 0, TRIG_COUNT - 1, TRIG_NAMES});
   f("drum.prev", Field{Field::U8, &bk.prev, 0, TRIG_COUNT - 1, TRIG_NAMES});
@@ -240,8 +256,12 @@ inline std::string valueText(const Field &fd) {
     case Field::Ms: snprintf(b, sizeof(b), "%g", roundf(*(float *)fd.ptr * 10000.0f) / 10.0f); return b;
     case Field::Notes: {
       std::string out;
-      for (int i = 0; i < patch::SEQ_MAX; i++) out += (i ? "," : "") + std::to_string(((uint8_t *)fd.ptr)[i]);
-      return out;
+      bool any = false;
+      for (int i = 0; i < patch::SEQ_MAX; i++) {
+        any |= ((uint8_t *)fd.ptr)[i] != 0;
+        out += (i ? "," : "") + std::to_string(((uint8_t *)fd.ptr)[i]);
+      }
+      return any ? out : "";  // v3.28: only rests = empty text, so empty banks take no room
     }
   }
   return "";

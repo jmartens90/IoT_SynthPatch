@@ -17,6 +17,7 @@
 #include "modengine.h"
 #include "panel.h"
 #include "sampler.h"
+#include "storage.h"
 #include "st7789.h"
 #include "tuner.h"
 #include "ui.h"
@@ -45,34 +46,53 @@ static volatile bool webPatchReady = false;
 static portMUX_TYPE webPatchMux = portMUX_INITIALIZER_UNLOCKED;
 
 // ---------------------------------------------------------------- settings in flash
+// Settings from a file or the flash, `len` bytes of them in s. An older firmware saved a shorter
+// struct (new settings are added at the END): the new ones keep their defaults.
+static bool take(const patch::Settings &s, size_t len) {
+  if (len < offsetof(patch::Settings, play) || len > sizeof(s)) return false;
+  const bool good = s.version == patch::Settings::VERSION;
+  if (good) cfg = s;  // else: an old layout, keep defaults
+  for (auto &d : cfg.trimDir)
+    if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
+  // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
+  if (len <= offsetof(patch::Settings, seq2))
+    for (auto &b : cfg.button) b.semis = 12;
+  // Before v3.23 every button started as "Mute". Now the start is "Select its CV"
+  if (len <= offsetof(patch::Settings, gateFn))
+    for (auto &b : cfg.button)
+      if (b.func == patch::BtnFunc::Mute) b.func = patch::BtnFunc::Select;
+  return good;
+}
+
 static void load() {
   Preferences p;
   if (p.begin("app", true)) {
     patch::Settings s;  // starts with the defaults
-    // An older firmware saved a shorter struct (new settings are added at the END): read what
-    // there is, the new settings keep their defaults.
     size_t len = p.getBytesLength("cfg");
-    if (len >= offsetof(patch::Settings, play) && len <= sizeof(s)) {
-      p.getBytes("cfg", &s, len);
-      if (s.version == patch::Settings::VERSION) cfg = s;  // else: an old layout, keep defaults
-      for (auto &d : cfg.trimDir)
-        if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
-      // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
-      if (len <= offsetof(patch::Settings, seq2))
-        for (auto &b : cfg.button) b.semis = 12;
-      // Before v3.23 every button started as "Mute". Now the start is "Select its CV"
-      if (len <= offsetof(patch::Settings, gateFn))
-        for (auto &b : cfg.button)
-          if (b.func == patch::BtnFunc::Mute) b.func = patch::BtnFunc::Select;
-    }
+    if (len <= sizeof(s) && p.getBytes("cfg", &s, len) == len) take(s, len);
     p.end();
   }
 }
 
+// v3.28: while drums play the settings can't go to the flash (writing it stops both cores for
+// 30 ms: a loud crackle). They wait on the SD card instead, and move to the flash at the first
+// silence. A power cut in between: recover() finds them there at the next boot.
+static const char *WAITING = "/settings.bin";
+static bool waiting = false;  // there is such a file
+
+void recover() {
+  patch::Settings s;
+  size_t len = storage::readBlob(WAITING, &s, sizeof(s));
+  if (!len || !take(s, len)) return;
+  wifiReq = (uint8_t)cfg.wifi;
+  waiting = dirty = true;  // to the flash as soon as everything runs
+  dirtyMs = millis();
+}
+
 // Is this a good moment to save a change that is `age` ms old? Not within 3 s (you may still be
 // turning the knob), and v3.24: not while a sample sounds, as writing the flash interrupts it.
-// After 5 minutes of non-stop sound it is saved anyway.
-static bool flashOk(uint32_t age) { return age > (voct::flashQuiet() ? 3000u : 300000u); }
+// v3.28: after an hour of non-stop sound it is saved anyway (it was 5 minutes: a crackle).
+static bool flashOk(uint32_t age) { return age > (voct::flashQuiet() ? 3000u : 3600000u); }
 
 static void save() {
   voct::Busy busy("save settings");
@@ -82,6 +102,10 @@ static void save() {
     p.end();
   }
   dirty = false;
+  if (waiting) {  // the flash has the newest now
+    waiting = false;
+    storage::remove(WAITING);
+  }
 }
 
 void setScreen(bool on);  // below; declared here because FirmwareHost uses it
@@ -230,6 +254,8 @@ static UiLive collect() {
   l.seqStep2 = m.seqStep2;
   l.drumStep = m.drumStep;
   l.drumPat = m.drumPat;
+  l.seqBank[0] = m.seqBank[0];
+  l.seqBank[1] = m.seqBank[1];
   l.rec = m.rec;
   l.recBeat = m.recBeat;
   l.seqNote = m.seqNote;
@@ -356,7 +382,8 @@ static void task(void *) {
     }
     if (webPatchReady) {  // a patch from the web page: copy only the "sound" parts
       portENTER_CRITICAL(&webPatchMux);
-      patch::Settings w = webPatch;
+      static patch::Settings w;  // static: 2 KB is too much for this task's stack
+      w = webPatch;
       webPatchReady = false;
       portEXIT_CRITICAL(&webPatchMux);
       patch::copyPatchPart(cfg, w, true);
@@ -463,7 +490,14 @@ static void task(void *) {
     }
 
     // --- save settings 3 s after the last change
-    if (dirty && flashOk(now - dirtyMs)) save();
+    if (dirty) {
+      static uint32_t onCard = 0;  // the change that is on the SD card already
+      if (flashOk(now - dirtyMs)) save();
+      else if (now - dirtyMs > 3000 && onCard != dirtyMs) {
+        onCard = dirtyMs;
+        if (storage::writeBlob(WAITING, &cfg, sizeof(cfg))) waiting = true;
+      }
+    }
 
     // --- the mute buttons are remembered too (an LFO you muted stays muted after a
     //     power cycle or a firmware update), also saved 3 s after the last press
@@ -502,6 +536,8 @@ const patch::Settings &begin() {
 }
 
 void start() {
+  host.prevVoct_[0] = cfg.voct[0];  // (again: recover() may have changed them)
+  host.prevVoct_[1] = cfg.voct[1];
   lastInputMs = millis();
   {
     Preferences p;  // the mutes from before the reboot

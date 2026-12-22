@@ -46,6 +46,7 @@ struct UiLive {
   int seqStep = 0;          // sequencer
   int seqStep2 = -1;        // sequencer 2, -1 = off
   int drumStep = -1;        // v3.25 drum sequencer, -1 = not playing
+  int seqBank[2] = {0, 0};  // v3.28 the bank each sequencer plays, 0..7
   int drumPat = 0;          // v3.26 the pattern that plays, 0..7
   uint8_t rec = 0;          // drum recording: 1 = waits for the downbeat, 2 = records
   int recBeat = 0;          // beats until it starts / beats recorded
