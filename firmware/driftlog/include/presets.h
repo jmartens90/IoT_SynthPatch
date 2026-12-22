@@ -135,6 +135,22 @@ constexpr Preset LIST[] = {
      "out2.mode=3\nout2.gate=15\nout2.attack_ms=20\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=600\nout2.peak=5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=0.6\nout3.depth=0.15\nout3.offset=0\n"
      "out4.mode=1\nout4.shape=1\nout4.rate=0.43\nout4.depth=0.15\nout4.offset=0\n"},
+    {"Osc Test Tone",
+     "Both V/oct jacks as audio oscillators at a fixed pitch, no CV outs: a quick test of the "
+     "oscillator. V/oct A = sine at 220 Hz (A3), V/oct B = saw at 330 Hz (a fifth higher), 2 V peak.",
+     "V/oct A and V/oct B -> mixer (not into a VCO's 1V/oct: that would be FM). Start with the mixer low: "
+     "the outputs are 4 V peak to peak.",
+     "voct.a=4\nvoct.b=4\n"
+     "osca.shape=0\nosca.pitch=0\nosca.amp=0\nosca.octave=0\nosca.hz=220\nosca.fine=0\nosca.level=2\n"
+     "oscb.shape=2\noscb.pitch=0\noscb.amp=0\noscb.octave=0\noscb.hz=330\noscb.fine=0\noscb.level=2\n"},
+    {"Osc Sequence",
+     "V/oct A plays the 16-step sequence itself as a square-wave voice, with module 1 (an envelope "
+     "on every step) as its built-in VCA. A complete little synth voice from the module alone.",
+     "V/oct A -> mixer or filter. CV1 also carries the envelope, if you want it for a filter.",
+     "voct.a=4\nclock.source=1\nclock.bpm=110\nseq.steps=16\nseq.div=14\nseq.gate=50\nseq.source=0\n"
+     "seq.notes=57,57,69,57,60,57,67,57,57,64,57,69,55,57,67,62\n"
+     "osca.shape=3\nosca.pitch=3\nosca.amp=1\nosca.octave=0\nosca.fine=0\nosca.level=2.5\n"
+     "out1.mode=3\nout1.gate=12\nout1.attack_ms=4\nout1.decay_ms=220\nout1.sustain=0.3\nout1.release_ms=120\nout1.peak=5\n"},
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
@@ -142,7 +158,8 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 // Saved patches carry theirs in the file: a line "meta.category=Bass".
 constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Utilities"};
 constexpr const char *CATEGORY[] = {"Bass",         "Lead",      "Lead", "Drone", "Lead",  "Utilities",
-                                    "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental"};
+                                    "Bass",         "Experimental", "Rhythmic", "Pad", "Drums", "Experimental",
+                                    "Utilities",    "Lead"};
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 
 }  // namespace presets
