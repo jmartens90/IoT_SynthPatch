@@ -12,6 +12,7 @@
 #include "ui_task.h"
 #include "voct.h"
 #include "webpatch.h"
+#include "webupdate.h"
 #include "wifinet.h"
 
 extern const char *FW_VERSION;  // main.cpp
@@ -541,6 +542,7 @@ void begin() {
     ui_task::testPattern();
     server.send(200, "text/plain", "screen test started: red, green, blue, white, black");
   });
+  webupdate::addRoutes(server, [] { datalog::flush(); });  // /update: firmware in the browser
   server.begin();
 }
 

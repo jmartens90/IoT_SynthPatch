@@ -30,6 +30,7 @@
 #include "freq.h"
 #include "modengine.h"
 #include "pins.h"
+#include "webupdate.h"
 #include "secrets.h"
 #include "sht45.h"
 #include "tuner.h"
@@ -252,8 +253,13 @@ static void rescueMode() {
   ArduinoOTA.setHostname("synthpatch");
   ArduinoOTA.setPassword(OTA_PASS);
   ArduinoOTA.begin();
+  static WebServer rescueWeb(80);  // only the firmware upload page: http://192.168.4.1/update
+  webupdate::addRoutes(rescueWeb);
+  rescueWeb.onNotFound([] { rescueWeb.sendHeader("Location", "/update"); rescueWeb.send(302, "text/plain", ""); });
+  rescueWeb.begin();
   for (;;) {
     ArduinoOTA.handle();
+    rescueWeb.handleClient();
     digitalWrite(PIN_STATUS_LED, (millis() / 100) & 1);  // fast blink = rescue mode
     delay(5);
   }
