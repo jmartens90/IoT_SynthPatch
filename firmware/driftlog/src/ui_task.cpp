@@ -548,6 +548,9 @@ void start() {
   // Core 0 (next to WiFi), low priority: drawing may take its time, the 1 kHz engine on core 1
   // never waits for it.
   xTaskCreatePinnedToCore(task, "ui", 8192, nullptr, 2, nullptr, 0);
+  // v3.28.2: wait until the menu is built. Meanwhile ALL memory requests go to the PSRAM, also those
+  // of the WiFi driver, which starts after this and needs some of its memory in the internal RAM.
+  for (int i = 0; i < 300 && !taskStarted; i++) delay(10);
 }
 
 patch::Settings settings() { return cfg; }

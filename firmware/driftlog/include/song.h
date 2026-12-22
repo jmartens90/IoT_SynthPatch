@@ -25,6 +25,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <atomic>
 #include <string>
@@ -55,7 +56,11 @@ struct Song {
 
   // false = not a song file. Values out of range are clamped, missing steps are rests.
   bool fromText(const std::string &t) {
-    *this = Song();
+    // Not "*this = Song()": that builds a second song of 4 KB on the stack first
+    steps = 0;
+    div = patch::DIV_EIGHTH + 3;
+    voices = 1;
+    memset(v, 0, sizeof(v));
     bool any = false;
     size_t pos = 0;
     while (pos < t.size()) {

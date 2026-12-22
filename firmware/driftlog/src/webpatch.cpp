@@ -89,17 +89,23 @@ static bool nameArg(String &out) {
   return true;
 }
 
-static void sendPatch() {
-  // In the PSRAM: handleSet() already has a copy on the stack, and two of them nearly fill it
+// v3.28.2 The settings a web request works on. They are 2 KB: with them on the stack (8 KB) little
+// was left for reading a song or writing the card. One is enough: requests come one at a time.
+static patch::Settings &editCopy() {
   static patch::Settings &s = inPsram<patch::Settings>();
   ui_task::settingsForEdit(s);
+  return s;
+}
+
+static void sendPatch() {
+  patch::Settings &s = editCopy();
   String j = "{\"name\":\"" + active + "\",\"modified\":" + (modified ? "true" : "false") + ",\"values\":";
   j += patchio::toJson(s).c_str();
   srv->send(200, "application/json", j + "}");
 }
 
 static void handleSet() {
-  patch::Settings s = ui_task::settingsForEdit();  // includes an edit that isn't applied yet
+  patch::Settings &s = editCopy();  // includes an edit that isn't applied yet
   String bad;
   for (int i = 0; i < srv->args(); i++) {
     if (srv->argName(i) == "plain" || srv->argName(i) == "brief") continue;  // the (empty) body, see below
@@ -130,7 +136,7 @@ static void handleList() {
 static void handleSave() {
   String name;
   if (!nameArg(name)) return;
-  patch::Settings s = ui_task::settingsForEdit();
+  patch::Settings &s = editCopy();
   // The category: from the request, else the one the file already has (an "Overwrite")
   String cat = patchio::cleanName(srv->arg("cat").c_str()).c_str();
   if (!cat.length()) {
@@ -170,7 +176,7 @@ void markModified() { modified = true; }
 
 static void applyPatchText(const String &text) {
   modengine::drumRecordCancel();
-  patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
+  patch::Settings &s = editCopy();  // keeps screen / WiFi / calibration
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
@@ -239,7 +245,7 @@ static void handleLoad() {
 }
 
 static void handleNew() {
-  patch::Settings s = ui_task::settingsForEdit();
+  patch::Settings &s = editCopy();
   resetPatchPart(s);
   modengine::drumRecordCancel();
   ui_task::requestPatch(s);

@@ -1,3 +1,4 @@
+#include "crash.h"
 #include "psram_alloc.h"
 #include "web.h"
 
@@ -368,7 +369,7 @@ static void handleStatus() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   j += ",\"heap\":" + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) + ",\"heap_min\":" + String((unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)) + ",\"wifi\":\"" + String(wifinet::diag().c_str()) + "\"" + ",\"boot_heap\":\"" + String(bootHeap.c_str()) + "\"";
   ui_task::Info si = ui_task::info();
-  j += ",\"fw\":\"" + String(FW_VERSION) + "\"";
+  j += ",\"fw\":\"" + String(FW_VERSION) + "\",\"last_start\":\"" + crash::resetReason() + "\"";
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
     modengine::Live ml = modengine::live();
     j += ",\"midi\":{\"bytes\":" + String(ml.midiBytes) + ",\"msgs\":" + String(ml.midiMessages) +
@@ -641,6 +642,7 @@ void begin() {
   MDNS.addService("http", "tcp", 80);
   server.on("/", [] { server.send_P(200, "text/html", PAGE); });
   server.on("/api/status", handleStatus);
+  crash::addRoutes(server);
   server.on("/api/live", handleLive);
   server.on("/api/hist", handleHist);
   server.on("/api/days", handleDays);

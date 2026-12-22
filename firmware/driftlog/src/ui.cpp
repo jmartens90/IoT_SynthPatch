@@ -215,7 +215,7 @@ class HomePage : public Page {
   std::string title() const override { return "SYNTHPATCH"; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
-      editTurn(d, ui.settings().out[sel_]);
+      editTurn(d, ui.settings().out[mod_]);
       ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
       return;
     }
@@ -226,11 +226,14 @@ class HomePage : public Page {
     if (sel_ < NUM_OUT) {
       // Envelope / LFO: push = edit the picture. Every push moves on to the next part
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
-      OutCfg &o = ui.settings().out[sel_];
+      const int m = module(ui);
+      if (m < 0) return ui.push(ui.outputPage(sel_));  // nothing plugged in: choose something there
+      OutCfg &o = ui.settings().out[m];
       int parts = editParts(o);
       if (!parts) {
-        ui.push(ui.outputPage(sel_));
+        ui.push(ui.outputPage(m));
       } else if (!edit_) {
+        mod_ = m;
         backup_ = o;  // a copy of the whole output, for "back = cancel"
         edit_ = 1;
       } else if (++edit_ > parts) {
@@ -250,7 +253,8 @@ class HomePage : public Page {
   bool longPress(Ui &ui) override {
     if (sel_ < NUM_OUT) {  // CV: long push = all its settings (mode, gate, ...)
       if (edit_) return false;
-      ui.push(ui.outputPage(sel_));
+      const int m = module(ui);
+      ui.push(ui.outputPage(m < 0 ? sel_ : m));
       return true;
     }
     if (ui.settings().voct[sel_ - NUM_OUT] == patch::VoctFunc::Samples) return false;  // no pitch
@@ -267,7 +271,7 @@ class HomePage : public Page {
     if (l.rec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
-    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings().out[sel_], ui.settings().rhythm[sel_]);
+    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
     else {
       int o = sel_ - NUM_OUT;
       drawVoct(c, l, ui.settings(), o);
@@ -291,7 +295,7 @@ class HomePage : public Page {
   // Back while editing = cancel: the output goes back to how it was before the first push.
   bool back(Ui &ui) override {
     if (!edit_) return false;
-    ui.settings().out[sel_] = backup_;
+    ui.settings().out[mod_] = backup_;
     ui.changed();
     edit_ = 0;
     msg_ = "cancelled";
@@ -300,6 +304,13 @@ class HomePage : public Page {
   }
 
  private:
+  // The module that the selected jack plays, -1 = nothing. v3.28.2: normally that is module n on
+  // jack n, but a cable on the web page can change it, and this page then still showed (and
+  // edited) module n while another one came out of the jack.
+  int module(Ui &ui) const {
+    const uint8_t m = ui.settings().port[sel_].jackMod;
+    return m < NUM_OUT ? m : -1;
+  }
   // ---- the picture editor
   // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
   // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
@@ -335,8 +346,18 @@ class HomePage : public Page {
   }
   // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape)
   // and the one number you want to see.
-  void drawCv(Canvas &c, const UiLive &l, const OutCfg &o, const RhythmCfg &r) {
+  // i = the jack (its voltage and range), m = the module it plays (its settings and trigger)
+  void drawCv(Canvas &c, const UiLive &l, const patch::Settings &s, int m) {
+    static const OutCfg nothing = [] { OutCfg o; o.mode = OutMode::Off; return o; }();
     const int i = sel_;
+    const OutCfg &o = m < 0 ? nothing : s.out[m];
+    const RhythmCfg &r = s.rhythm[m < 0 ? i : m];
+    const uint8_t jo = s.port[i].jackOut;
+    if (!edit_ && (m != i || jo)) {
+      static const char *OUTS[] = {"", " inverted", " EOR", " EOC"};
+      c.text(Canvas::W - 12, 46, m < 0 ? std::string("no cable") : "module " + std::to_string(m + 1) + OUTS[jo & 3], col::DIM,
+             Font::Small, Align::Right);
+    }
     bool muted = l.mutes & (1 << i);
     c.text(10, 22, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
     uint16_t mc = muted ? col::LINE : modeColour(o.mode);
@@ -344,7 +365,7 @@ class HomePage : public Page {
            muted ? col::BAD : mc, Font::Small, Align::Right);
     const int x0 = 12, y0 = 66, w = Canvas::W - 24, h = 92;  // the picture
     c.rect(x0 - 2, y0 - 2, w + 4, h + 4, col::LINE);
-    bool trig = (l.trig >> i) & 1;
+    bool trig = m >= 0 && (l.trig >> m) & 1;
     const float v = l.cv[i];
 
     if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) {
@@ -370,7 +391,7 @@ class HomePage : public Page {
         py = y;
       }
       // The number: its rate, or the value being edited
-      float hz = (edit_ && !o.sync) ? o.rate : l.hz[i];
+      float hz = (edit_ && !o.sync) ? o.rate : l.hz[m];
       std::string big = hz >= 10 ? fmt("%.1f Hz", hz) : hz >= 1 ? fmt("%.2f Hz", hz) : fmt("%.3f Hz", hz);
       if (edit_ == 1 && o.sync) big = DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
       if (edit_ == 2) big = fmt("+-%.1f V", o.depth);
@@ -543,6 +564,7 @@ class HomePage : public Page {
     if (d.targetHz > 0) c.text(Canvas::W / 2, 160, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Center);
   }
 
+  int mod_ = 0;  // the module being edited
   int sel_ = 0;
   std::string msg_;     // short message after a push (recentered / no signal)
   int edit_ = 0;        // picture editor: the part being changed (0 = not editing)
@@ -554,7 +576,11 @@ class HomePage : public Page {
 // A menu page with a live "scope" of the output above the settings.
 class OutputPage : public MenuPage {
  public:
-  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i) {
+  // "CV 3" while jack 3 plays this module, else "Module 3": another jack may play it (v3.28.2)
+  std::string title() const override {
+    return (jackMod_ == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
+  }
+  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().port[i].jackMod) {
     Settings &s = ui.settings();
     OutCfg *o = &s.out[i];  // the lambdas below keep this pointer; the Settings live forever
     auto is = [o](std::initializer_list<OutMode> ms) {
@@ -666,6 +692,7 @@ class OutputPage : public MenuPage {
 
  private:
   int i_;
+  const uint8_t &jackMod_;  // which module jack i plays, live from the settings
 };
 
 // ---------------------------------------------------------------- MIDI

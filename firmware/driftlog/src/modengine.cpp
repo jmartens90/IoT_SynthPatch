@@ -424,7 +424,16 @@ static void task(void *) {
   TickType_t wake = xTaskGetTickCount();
   uint32_t prevUs = micros(), gapWorstUs = 0, lateTicks = 0;
   for (;;) {
-    vTaskDelayUntil(&wake, 1);  // every 1 ms (FreeRTOS tick = 1 kHz on the ESP32)
+    // Every 1 ms (FreeRTOS tick = 1 kHz on the ESP32). v3.28.2: when a tick took longer than that,
+    // vTaskDelayUntil() does not wait at all, to catch up. With a heavy patch it never would, and the
+    // web page and OTA (same core, lower priority) got no time at all. Now we always step aside for a
+    // moment and count on from there; the clock stays right, because it uses the real time (dt).
+    if (xTaskGetTickCount() - wake >= 1) {
+      vTaskDelay(1);
+      wake = xTaskGetTickCount();
+    } else {
+      vTaskDelayUntil(&wake, 1);
+    }
     uint32_t t0 = micros();
     secPrev = -1;
     // Real time since the last tick. Normally 1 ms, but while the flash is being written

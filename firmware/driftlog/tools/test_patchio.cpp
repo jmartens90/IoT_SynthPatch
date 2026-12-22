@@ -223,5 +223,8 @@ static struct V328Check {
     patchio::fromText(r, t);
     assert(patch::bankEmpty(r, 0, 1) && patch::bankNotes(r, 0, 2)[2] == 62);
     printf("v3.28: sequencer banks ok\n");
+    // v3.28.2: "NaN" is not a number, so the old value stays
+    s.rhythm[0].map = 0.25f;
+    assert(!patchio::set(s, "rhythm1.map", "NaN") && s.rhythm[0].map == 0.25f);
   }
 } v328Check;

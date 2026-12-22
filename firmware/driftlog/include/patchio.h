@@ -306,7 +306,9 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
       return;
     }
     float v = strtof(value.c_str(), &end);
-    if (end == value.c_str()) return;  // not a number
+    // Not a number. strtof() also reads the text "NaN" as one, and no limit stops a NaN: it slips
+    // through every comparison, and as an array index it points anywhere
+    if (end == value.c_str() || v != v) return;
     if (fd.type == Field::U8) *(uint8_t *)fd.ptr = (uint8_t)(clampf(v) + 0.5f);
     else if (fd.type == Field::I8) *(int8_t *)fd.ptr = (int8_t)lroundf(clampf(v));
     else if (fd.type == Field::Ms) *(float *)fd.ptr = clampf(v) / 1000.0f;
