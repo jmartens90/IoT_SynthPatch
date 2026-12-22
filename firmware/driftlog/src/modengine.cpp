@@ -956,6 +956,11 @@ void setMutes(uint8_t mask) {
   mutes = mask;
 }
 
+void keepMutes(uint8_t mask) {
+  Lock lk;
+  mutes &= mask;
+}
+
 void toggleMute(int out) {
   Lock lk;
   mutes ^= 1 << (out & 7);

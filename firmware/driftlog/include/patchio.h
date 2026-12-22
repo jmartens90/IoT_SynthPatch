@@ -243,6 +243,36 @@ inline int fromText(patch::Settings &s, const std::string &text) {
   return n;
 }
 
+// Loads a patch text over `s`, with all 8 buttons and all 8 gate functions coming from the patch.
+// What the patch does not mention goes to its normal function (button = Select its CV, gate =
+// Trigger only), so nothing of the last patch stays behind. One exception: a button that steps to
+// the next (or previous) patch keeps doing that when the new patch has no such button itself.
+// Otherwise the first patch without one would be the end of your set.
+inline int applyControls(patch::Settings &s, const std::string &text) {
+  using F = patch::BtnFunc;
+  patch::ButtonCfg before[2][patch::NUM_OUT];  // [0] = buttons, [1] = gate inputs
+  auto at = [&](int g, int b) -> patch::ButtonCfg & { return g ? s.gateFn[b] : s.button[b]; };
+  for (int b = 0; b < patch::NUM_OUT; b++)
+    for (int g = 0; g < 2; g++) {
+      before[g][b] = at(g, b);
+      at(g, b) = patch::ButtonCfg{};
+      if (g) at(g, b).func = F::None;
+    }
+  int n = fromText(s, text);
+  // A patch saved before v3.23 lists "Mute" for every button you never touched: that is now "Select"
+  if (text.find("btn1.func=") != std::string::npos && text.find("gate1.func=") == std::string::npos)
+    for (auto &b : s.button)
+      if (b.func == F::Mute) b.func = F::Select;
+  for (F f : {F::NextPatch, F::PrevPatch}) {
+    bool has = false;
+    for (int b = 0; b < patch::NUM_OUT; b++) has |= s.button[b].func == f || s.gateFn[b].func == f;
+    for (int b = 0; b < patch::NUM_OUT && !has; b++)
+      for (int g = 0; g < 2; g++)
+        if (before[g][b].func == f) at(g, b) = before[g][b];
+  }
+  return n;
+}
+
 // For the web page: {"out1.mode":3, ..., "seq.notes":[36,48,...]}
 inline std::string toJson(patch::Settings &s) {
   std::string out = "{";

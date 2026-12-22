@@ -154,9 +154,8 @@ static void handleSave() {
 }
 
 // A patch text -> the live settings (patch part from defaults first), + its song if it names one.
-// The patch part of the settings back to defaults (screen, WiFi, calibration and the button
-// functions stay: a patch that has no "btn" lines keeps the buttons as they are, so a
-// "Next patch" button keeps working while you step through patches).
+// The patch part of the settings back to defaults (screen, WiFi and calibration stay; the buttons and
+// gate functions are up to the caller).
 static void resetPatchPart(patch::Settings &s) { patch::copyPatchPart(s, patch::Settings(), false); }
 
 static void applyPatchText(const String &text) {
@@ -164,24 +163,12 @@ static void applyPatchText(const String &text) {
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
-  patch::ButtonCfg before[2][patch::NUM_OUT];  // [0] = buttons, [1] = gate inputs
-  for (int b = 0; b < patch::NUM_OUT; b++) {
-    before[0][b] = s.button[b];
-    before[1][b] = s.gateFn[b];
-  }
-  patchio::fromText(s, text.c_str());
-  // A patch saved before v3.23 lists "Mute" for every button you never touched: that is now "Select"
-  if (text.indexOf("btn1.func=") >= 0 && text.indexOf("gate1.func=") < 0)
-    for (auto &b : s.button)
-      if (b.func == patch::BtnFunc::Mute) b.func = patch::BtnFunc::Select;
-  // A saved patch also stores what the buttons did when you saved it. But the button (or gate) that steps
-  // to the next patch must survive the step, or you would be stuck on that patch.
-  for (int b = 0; b < patch::NUM_OUT; b++) {
-    for (int g = 0; g < 2; g++) {
-      auto f = before[g][b].func;
-      if (f == patch::BtnFunc::NextPatch || f == patch::BtnFunc::PrevPatch) (g ? s.gateFn : s.button)[b] = before[g][b];
-    }
-  }
+  patchio::applyControls(s, text.c_str());  // v3.24.3: the buttons and gate functions follow the patch
+  // A CV that was muted with a Mute button must not stay silent when that button is now something else
+  uint8_t muteBtns = 0;
+  for (int b = 0; b < patch::NUM_OUT; b++)
+    if (s.button[b].func == patch::BtnFunc::Mute) muteBtns |= 1 << b;
+  modengine::keepMutes(muteBtns);
   ui_task::requestPatch(s);
   int at = text.indexOf("seq.song=");  // the patch's song, if it has one
   if (at >= 0) {

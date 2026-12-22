@@ -101,6 +101,30 @@ static struct V323Check {
   }
 } v323Check;
 
+// v3.24.3: loading a patch sets all the buttons and gate functions
+static struct V3243Check {
+  V3243Check() {
+    using F = patch::BtnFunc;
+    patch::Settings s;
+    s.button[0].func = F::TapTempo;
+    s.button[2].func = F::Mute;
+    s.button[2].semis = 5;
+    s.button[7].func = F::NextPatch;
+    s.gateFn[1].func = F::SeqReset;
+    s.gateFn[3].func = F::PrevPatch;
+    patchio::applyControls(s, "btn2.func=4\n");  // says nothing about the others
+    assert(s.button[0].func == F::Select && s.button[1].func == F::SeqRun);
+    assert(s.button[2].func == F::Select && s.button[2].semis == 12 && s.gateFn[1].func == F::None);
+    assert(s.button[7].func == F::NextPatch && s.gateFn[3].func == F::PrevPatch);  // the set goes on
+    patchio::applyControls(s, "btn5.func=7\n");  // has its own Next: only that one
+    assert(s.button[4].func == F::NextPatch && s.button[7].func == F::Select && s.gateFn[3].func == F::PrevPatch);
+    patchio::applyControls(s, "btn1.func=0\nbtn5.func=10\ngate1.func=11\n");  // a saved patch without one
+    assert(s.button[0].func == F::Mute && s.button[4].func == F::NextPatch);
+    patchio::applyControls(s, "btn1.func=0\n");  // from before 3.23
+    assert(s.button[0].func == F::Select);
+  }
+} v3243Check;
+
 // v3.22: second sequencer and transpose buttons. Every setting that a patch file can hold must
 // also travel through copyPatchPart (the web page's way in): change each one, copy, compare.
 #include "sequencer.h"

@@ -66,6 +66,7 @@ void engineStats(uint32_t &avgUs, uint32_t &ticksPerSec, uint32_t &missedPerSec)
 SongBank &songs();  // the song the sequencer plays in "Song" mode (double-buffered)
 void toggleMute(int out);
 void setMutes(uint8_t mask);  // at boot: the saved mutes
+void keepMutes(uint8_t mask); // a new patch: unmute every output that is not in the mask
 // The tuner screen uses the 8 mute LEDs as a meter: -1 = normal (mute LEDs), else a bit mask.
 void setLedOverride(int mask);
 // VCO calibration: hold all CV outputs at 0 V (the modulators keep running silently).
