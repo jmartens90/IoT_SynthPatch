@@ -356,6 +356,12 @@ void begin(WebServer &server) {
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);
   server.on("/api/presets", presetList);
+  server.on("/api/mute", HTTP_POST, [] {  // the same as pressing that mute button
+    int i = srv->arg("i").toInt();
+    if (i < 1 || i > patch::NUM_OUT) return srv->send(400, "text/plain", "i = 1..8");
+    modengine::toggleMute(i - 1);
+    srv->send(200, "text/plain", "ok");
+  });
   server.on("/api/presets/load", HTTP_POST, presetLoad);
   server.on("/api/songs", songList);
   server.on("/api/songs/upload", HTTP_POST, songUpload);

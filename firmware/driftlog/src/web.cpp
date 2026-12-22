@@ -268,6 +268,7 @@ static void handleStatus() {
   j.reserve(1100);
   j = "{\"ch\":[" + chStatus(0, e) + "," + chStatus(1, e) + "]";
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
+  j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");  // true: input L pairs with V/oct B
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
   j += ",\"temp\":" + num(e.shtOk ? e.tempC : NAN, 2);
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);
@@ -298,7 +299,7 @@ static void handleStatus() {
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
     j += ",\"cv\":[";
     for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);
-    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates);
+    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes);
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +

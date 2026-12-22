@@ -305,3 +305,12 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
 - Patch categories: Bass, Lead, Pad, Rhythmic, Drone, Experimental, Drums, Utilities. Chosen when
   saving (or on a card later), stored as "meta.category=..." in the patch file; cards are grouped and
   can be filtered. Presets have one too.
+
+## v3.12: hardware panels in the rack
+
+The Rack tab now also shows the module's own jacks and buttons:
+
+- **GATE IN**: a live LED per gate input and which CV it triggers.
+- **MUTE**: the 8 mute buttons; click = the same as pressing the button (`POST /api/mute?i=1..8`). `/api/status` has `"mutes"` (bit n = output n+1 muted).
+- **V/OCT A / B**: what plays the jack (Hold, MIDI 1, MIDI 2, Seq), the live output voltage and the note its VCO plays.
+- **AUDIO IN L / R**: measured frequency, note + cents and input level. The input is AC-coupled, so it reads audio, not slow CV. `/api/status` has `"swap"` (the L/R pairing).

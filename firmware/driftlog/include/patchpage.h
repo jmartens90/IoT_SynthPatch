@@ -263,7 +263,22 @@ function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class
  <div class="modes">${C['clock.source'].map((n,k)=>`<span class="chip${k==+V['clock.source']?' on':''}" onclick="setv('clock.source',${k}).then(render)">${n}</span>`).join('')}</div>
  <div class="knobs">${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1),label:'bpm',col:'var(--clk)'})}</div>
  <p class="hint small" id="clkInfo"></p></div>`;}
-function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('')+midiPanel()+clockPanel();initKnobs($('mods'));for(let i=0;i<8;i++)drawScope(i);}
+// ---- the hardware: gate inputs, mute buttons, V/oct jacks, audio inputs (ADC)
+function gatePanel(){return `<div class="mod" style="--c:var(--gate)"><div class="bar"></div><div class="mh"><b>GATE IN</b><span class="rng">J2..J9</span></div>
+ <div class="knobs">${[0,1,2,3,4,5,6,7].map(g=>{const use=[0,1,2,3,4,5,6,7].filter(i=>usesTrig(val(i,'mode'))&&val(i,'gate')==g).map(i=>'CV '+(i+1));
+  return `<div class="trig" style="margin:0"><i class="led" id="gi${g}" style="--c:var(--gate)"></i><span style="width:48px;color:var(--txt)">Gate ${g+1}</span><span>${use.length?'&rarr; '+use.join(', '):'not used'}</span></div>`;}).join('')}</div></div>`;}
+function mutePanel(){return `<div class="mod" style="--c:#bbb"><div class="bar"></div><div class="mh"><b>MUTE</b><span class="rng">the 8 buttons</span></div>
+ <div class="seg" style="margin-top:10px">${[0,1,2,3,4,5,6,7].map(i=>`<span id="mb${i}" onclick="post('/api/mute?i=${i+1}').then(tick)">${i+1}</span>`).join('')}</div>
+ <p class="hint small">White = muted: the jack stays at 0 V, the module keeps running. Same as the buttons on the module.</p></div>`;}
+function voctPanel(o){const k=o?'voct.b':'voct.a';return `<div class="mod" style="--c:var(--pitch)"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${o?'J22':'J23'}</span></div>
+ <div class="seg" style="margin-top:10px">${C['voct.a'].map((n,f)=>`<span class="${f==+V[k]?'on':''}" onclick="setv('${k}',${f}).then(render)">${['Hold','MIDI 1','MIDI 2','Seq'][f]}</span>`).join('')}</div>
+ <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>
+ <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The sequencer (A = voice 1, B = voice 2).'][+V[k]]}</p></div>`;}
+function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>AUDIO IN ${ch?'R':'L'}</b><i class="led" id="al${ch}"></i><span class="rng">${ch?'J28':'J26'}</span></div>
+ <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
+ <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:#fff;left:0"></i></div></div>
+ <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). The input is AC-coupled: audio only, no slow CV.</p></div>`;}
+function drawRack(){knN=0;$('mods').innerHTML=[0,1,2,3,4,5,6,7].map(modPanel).join('')+midiPanel()+clockPanel()+gatePanel()+mutePanel()+voctPanel(0)+voctPanel(1)+adcPanel(0)+adcPanel(1);initKnobs($('mods'));for(let i=0;i<8;i++)drawScope(i);}
 // ---------------------------------------------------------------- cables (internal modulation)
 function mods(){const l=[];for(let n=1;n<=8;n++){const s=+V[`mod${n}.src`];if(s)l.push({n,src:s,cc:+V[`mod${n}.cc`],to:+V[`mod${n}.to`],param:+V[`mod${n}.param`],amount:+V[`mod${n}.amount`]});}return l;}
 const srcName=x=>x.src==1?'CC '+x.cc:C['mod.src'][x.src];
@@ -429,7 +444,12 @@ async function tick(){try{S=await (await fetch('/api/status')).json();}catch(e){
   const m=$('mt'+i);if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
   const j=$('jl'+i);if(j)j.setAttribute('fill',f>0.05?(v<0?'#ff9c9c':MHEX[val(i,'mode')]):'#333');
   if($('rack').style.display!='none')drawScope(i);}
- for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');}
+ for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
+  const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}
+ const hz2n=h=>{if(!(h>0))return '';const m=69+12*Math.log2(h/440),n=Math.round(m),c=Math.round((m-n)*100);return note(n)+' '+(c>=0?'+':'')+c+' ct';};
+ (S.ch||[]).forEach((c,k)=>{const a=$('af'+k);if(a){a.textContent=c.signal?c.hz.toFixed(2)+' Hz':'no signal';$('an'+k).textContent=c.signal?hz2n(c.hz):'';
+   $('al'+k).classList.toggle('on',!!c.signal);$('am'+k).style.width=Math.min(100,(c.vpp||0)/3*100)+'%';}
+  const j=S.swap===false?k:1-k,vv=$('vv'+j);if(vv)vv.textContent=(c.out>=0?'+':'')+(+c.out).toFixed(3)+' V';const vn=$('vn'+j);if(vn)vn.textContent=c.signal?'osc: '+hz2n(c.hz):'';});
  if(S.midi){const mi=$('midiInfo');if(mi)mi.textContent=S.midi.bytes?`last: ch ${S.midi.last_ch}${S.midi.cc>=0?`, CC ${S.midi.cc} = ${S.midi.cc_val}`:''}, ${Math.round((S.midi.age_ms||0)/1000)} s ago`:'nothing received yet';
   const lm=$('ledMidi');if(lm)lm.classList.toggle('on',S.midi.bytes&&S.midi.age_ms<400);
   if(learnN&&S.midi.cc>=0&&S.midi.cc_val+1000*S.midi.cc!=learnAt){const n=learnN;learnN=0;await setv(`mod${n}.cc`,S.midi.cc);toast(`cable ${n} listens to CC ${S.midi.cc}`);render();}}
