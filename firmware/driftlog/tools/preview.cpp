@@ -35,6 +35,7 @@ class FakeHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
   void samplePlay(int) override {}
   void drumRecord() override {}
+  bool saveSweep(int, const std::string &) override { return true; }
   bool running = true;
   bool seqRunning() override { return running; }
   void seqRun(bool on) override { running = on; }
@@ -357,6 +358,19 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "32_calibration.ppm");
+  // v3.30: the piano sweep, halfway and at the end, on an oscillator that is a little too wide
+  ui.home();
+  l.drift[0].external = false;
+  l.bipolar = true;
+  ui.openTool(true);
+  ui.press();
+  for (int k = 1; k < 1500; k++) {
+    float v = std::isnan(host.trimV) ? 0 : host.trimV;
+    l.in[0] = {true, (float)(130.8 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
+    ui.draw(c, l);
+    if (k == 350) save(c, dir + "34_sweep.ppm");
+  }
+  save(c, dir + "35_sweep_done.ppm");
   ui.home();
   ui.menu();
   ui.turn(-40);

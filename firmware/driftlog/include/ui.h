@@ -108,6 +108,7 @@ class UiHost {
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
+  virtual bool saveSweep(int input, const std::string &csv) = 0;  // v3.30: the logfile of oscillator 0 / 1
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
   virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
@@ -245,6 +246,7 @@ class Page {
   virtual bool back(Ui & /*ui*/) { return false; }  // true = handled here (don't leave the page)
   virtual void enter(Ui & /*ui*/) {}                // the page was opened
   virtual void leave(Ui & /*ui*/) {}                // the page was closed
+  virtual bool keepAwake() const { return false; }  // true = the screen may not go off by itself
 };
 
 // A list of items with a cursor. Child classes can draw a live header above the list.
@@ -289,7 +291,7 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  void openCalibration();   // v3.29: from the web page
+  void openTool(bool sweep);  // from the web page: the VCO calibration (v3.29) or the piano sweep (v3.30)
   void showOutput(int cv);  // v3.23: straight to the home page of CV 1..8 (0..7)
 
   void draw(Canvas &c, const UiLive &l);
@@ -306,6 +308,7 @@ class Ui {
   Page *tunerPage() const { return tuner_; }
   Page *bankPage() const { return bank_; }
   Page *calPage() const { return cal_; }
+  Page *sweepPage() const { return sweep_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
   Page *samplesPage() const { return samples_; }
@@ -322,7 +325,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *cal_ = nullptr;
+       *samples_ = nullptr, *bank_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

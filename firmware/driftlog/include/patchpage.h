@@ -1026,11 +1026,16 @@ function drawCards(){if(PL){const items=PL.list.map((p,k)=>({name:p.name,cat:par
    <select onchange="recat('${it.name}',this.value)" title="category"><option value="">category&hellip;</option>${CATS.map(c=>`<option${c==it.cat?' selected':''}>${c}</option>`).join('')}</select>
    <a href="/api/patches/file?name=${encodeURIComponent(it.name)}" download="${it.name}.txt"><button>&#8595;</button></a>${listBtn(false,it.name)}<button class="bad" onclick="del('${it.name}')">Delete</button></div></div>`)
   :'<p class="hint">No patches yet: set things up, then "Save current as".</p>';}
- $('presets').innerHTML=grouped([{tool:1,cat:'Utilities'},...PR],(p,i)=>p.tool?calCard():`<div class="card"><div class="cat">${p.cat}</div><h3 class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${p.name}</h3><div class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
+ $('presets').innerHTML=grouped([{tool:1,cat:'Utilities'},{tool:2,cat:'Utilities'},...PR],(p,i)=>p.tool==2?sweepCard():p.tool?calCard():`<div class="card"><div class="cat">${p.cat}</div><h3 class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${p.name}</h3><div class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
   <div class="btns"><button class="pri" onclick="preset(${PR.indexOf(p)})">Load</button><button onclick="presetDetail(${PR.indexOf(p)})">Details</button>${listBtn(true,p.name)}</div></div>`);}
 function calCard(){return `<div class="card"><div class="cat">Utilities</div><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
   <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
 async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
+function sweepCard(){return `<div class="card"><div class="cat">Utilities</div><h3>Piano sweep</h3><p>Plays all the piano keys the oscillator can reach, measures how far each one is off, and keeps the result in a logfile for that oscillator. Takes about 3 minutes.</p><p class="hint"><b>Patch it:</b> as for the calibration, and do that one first. Start it on the module. With SW3 at &minus;5..+5 V and 0 V tuned to C3 it reaches all 88 keys.</p>
+  <div class="btns"><button class="pri" onclick="openSweep()">Open on the module</button><button onclick="getSweep(1)">Logfile VCO 1</button><button onclick="getSweep(2)">Logfile VCO 2</button></div></div>`;}
+async function openSweep(){if(await post('/api/calibrate?sweep=1'))toast('Look at the module: the piano sweep is open on its screen');}
+async function getSweep(n){const r=await fetch('/api/vco?osc='+n);if(!r.ok)return toast(await r.text());
+ const a=document.createElement('a');a.href=URL.createObjectURL(await r.blob());a.download='vco'+n+'-sweep.csv';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
 function presetDetail(i){const p=PR[i];patchDetail(p.name,p.text,p.about,p.wiring);}
 // ---- the patch list: [{p: true = preset, name}], stored on the module as lines "P:name" / "S:name"
 let SL=[];

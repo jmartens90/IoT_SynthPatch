@@ -6,6 +6,7 @@
 #include "scale.h"
 
 #include "vcocal.h"
+#include "vcosweep.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1353,6 +1354,9 @@ class CalPage : public MenuPage {
     haveStable_ = haveJump_ = false;
   }
   void startMeasuring() {
+    // v3.30: you tuned at exactly 0 V, without the recenter offset. An old offset would come back
+    // as soon as MIDI or a sequencer plays, and put every note off by the same amount.
+    ui_.host().voctResetOffset(input_);
     cal_.reset(span_);
     waitSeq_ = 0;
     tuning_ = false;
@@ -1402,6 +1406,185 @@ class CalPage : public MenuPage {
   double hist_[4] = {}, stable_ = 0, jump_ = 0;
   uint32_t nHist_ = 0;
   bool haveStable_ = false, haveJump_ = false;
+};
+
+// ---------------------------------------------------------------- v3.30 piano sweep
+// Plays every key of the piano on one oscillator and draws how far each one is off
+// (vcosweep.h does the measuring). The result goes to a logfile for that oscillator.
+class SweepPage : public MenuPage {
+ public:
+  explicit SweepPage(Ui &ui) : MenuPage("Piano sweep"), ui_(ui) {
+    add(std::make_unique<RunSweep>(*this));
+    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
+                                 [this] { return input_; }, [this](int v) { switchInput(v); }));
+  }
+  bool keepAwake() const override { return sweep_.running(); }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    msg_.clear();
+    open();
+    ui.host().calMute(true);  // an LFO on the FM input would spoil every reading
+  }
+  void leave(Ui &ui) override {
+    sweep_.stop();
+    ui.host().calMute(false);
+    close();
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    const UiLive::Input &in = l.in[input_];
+    const bool blocked = l.drift[input_].external;  // MIDI or a sequencer still has the jack
+    if (wanted_ && !blocked) {
+      wanted_ = false;
+      sweep_.start(l.bipolar ? -5.0f : 0.0f, l.bipolar ? 5.0f : 10.0f, in.seq);
+      out_ = NAN;
+    }
+    if (sweep_.running()) {
+      if (sweep_.feed(in.valid, in.hz, in.seq)) finish(l);
+    }
+    // At rest 0 V: that is where you tune the oscillator
+    const float v = sweep_.running() ? sweep_.volts() : 0.0f;
+    if (v != out_) ui_.host().trimVolts(input_, out_ = v);
+
+    graph(c, y + 4, 84);
+    text(c, l, in, y + 94);
+    c.hline(0, y + 130, Canvas::W, col::LINE);
+    return 133;
+  }
+
+ private:
+  using S = VcoSweep::State;
+  using K = VcoSweep::Key;
+  class RunSweep : public Item {
+   public:
+    explicit RunSweep(SweepPage &p) : Item(""), p_(p) {}
+    std::string label() const override { return p_.sweep_.running() || p_.wanted_ ? "Stop" : "Start the sweep"; }
+    void press(Ui &) override { p_.startStop(); }
+
+   private:
+    SweepPage &p_;
+  };
+
+  void startStop() {
+    msg_.clear();
+    if (sweep_.running() || wanted_) {
+      wanted_ = false;
+      sweep_.stop();
+      msg_ = "stopped, nothing saved";
+    } else {
+      wanted_ = true;
+    }
+  }
+
+  // One bar per key, up = too high. The scale follows the largest error (at least 5 cents).
+  void graph(Canvas &c, int y, int h) {
+    const int mid = y + h / 2, x0 = 28, step = 3;
+    int at = 0;
+    const float full = std::max(5.0f, std::ceil(std::fabs(sweep_.worst(&at)) / 5) * 5);
+    c.hline(x0, mid, VcoSweep::KEYS * step, col::LINE);
+    c.text(4, y - 4, fmt("+%.0f", full), col::DIM, Font::Small);
+    c.text(4, y + h - 12, fmt("-%.0f", full), col::DIM, Font::Small);
+    for (int m = VcoSweep::LOW; m <= VcoSweep::HIGH; m++) {
+      const auto &r = sweep_.result(m);
+      const int x = x0 + (m - VcoSweep::LOW) * step;
+      if (m % 12 == 0) c.vline(x, mid - 3, 7, col::DIM);  // the C's
+      if (r.state == K::Ok) {
+        const int d = (int)std::lround(r.error / full * (h / 2));
+        const float e = std::fabs(r.error);
+        c.fillRect(x, d > 0 ? mid - d : mid, 2, std::max(1, std::abs(d)), e <= 3 ? col::GOOD : e <= 10 ? col::WARN : col::BAD);
+      } else if (r.state == K::NoSignal || r.state == K::Unsteady) {
+        c.fillRect(x, mid - 1, 2, 3, col::BAD);
+      }
+      if (sweep_.state() == S::Keys && m == sweep_.key()) c.vline(x, y, h, col::ACCENT);
+    }
+  }
+
+  void text(Canvas &c, const UiLive &l, const UiLive::Input &in, int y) {
+    if (wanted_) {
+      c.text(8, y, "waiting for the V/oct jack ...", col::DIM);
+      return;
+    }
+    switch (sweep_.state()) {
+      case S::Reference: c.text(8, y, "measuring 0 V ...", col::TEXT); break;
+      case S::Again: c.text(8, y, "back at 0 V: did it drift?", col::TEXT); break;
+      case S::Keys: {
+        const int left = (sweep_.high() - sweep_.key()) * 7 / 4 + 4;  // 1.75 s per key
+        c.text(8, y, noteName(sweep_.key()) + fmt("  %.2f V", sweep_.volts()), col::TEXT);
+        c.text(Canvas::W - 8, y, fmt("%.0f s left", left), col::DIM, Font::Small, Align::Right);
+        break;
+      }
+      case S::Done: {
+        int at = 0;
+        const float w = sweep_.worst(&at);
+        c.text(8, y, fmt("%.0f keys, ", sweep_.count(K::Ok)) + fmt("worst %+.1f ct", w) + (at ? " at " + noteName(at) : ""), col::TEXT);
+        const int bad = sweep_.count(K::NoSignal) + sweep_.count(K::Unsteady);
+        if (std::fabs(sweep_.drift()) > 3)
+          c.text(8, y + 17, fmt("drifted %+.1f ct: warm up, sweep again", sweep_.drift()), col::WARN);
+        else
+          c.text(8, y + 17, (bad ? fmt("%.0f keys failed. ", bad) : std::string()) + msg_, bad ? col::WARN : col::DIM);
+        break;
+      }
+      case S::Failed: c.text(8, y, "no steady signal at 0 V: check the cables", col::BAD); break;
+      default:
+        if (!in.valid) {
+          c.text(8, y, "no signal on input " + std::string(input_ ? "R" : "L"), col::WARN);
+        } else {
+          const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f));
+          const int lo = std::max<int>(VcoSweep::LOW, z - (l.bipolar ? 60 : 0));
+          const int hi = std::min<int>(VcoSweep::HIGH, z + (l.bipolar ? 60 : 120));
+          c.text(8, y, "0 V = " + noteName(z) + ", sweeps " + noteName(lo) + ".." + noteName(hi), col::TEXT);
+          if (msg_.empty() && hi - lo + 1 < VcoSweep::KEYS)
+            c.text(8, y + 17, l.bipolar ? "all 88 keys: tune 0 V to C3..A5" : "SW3 at 0..10 V: no lower keys", col::DIM);
+        }
+        if (!msg_.empty()) c.text(8, y + 17, msg_, col::DIM);
+    }
+  }
+
+  void finish(const UiLive &l) {
+    if (sweep_.state() != S::Done) return;
+    const std::string t = "VCO " + std::to_string(input_ + 1) + ", piano sweep, SW3 " + (l.bipolar ? "-5..+5 V" : "0..10 V");
+    msg_ = ui_.host().saveSweep(input_, sweep_.csv(t)) ? "saved" : "could NOT save the logfile";
+  }
+
+  // The sweep needs the V/oct jack of this oscillator: borrowed, as in the calibration
+  void open() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    tookFrom_ = f;
+    if (f != VoctFunc::Drift) {
+      f = VoctFunc::Drift;
+      ui_.changed();
+    }
+    ui_.host().tunerOpen(input_);
+    sweep_ = VcoSweep{};
+    out_ = NAN;
+  }
+  void close() {
+    wanted_ = false;
+    ui_.host().trimVolts(input_, NAN);
+    ui_.host().tunerClose(input_, 0);
+    VoctFunc &f = ui_.settings().voct[input_];
+    if (tookFrom_ != VoctFunc::Drift && f == VoctFunc::Drift) {
+      f = tookFrom_;
+      ui_.changed();
+    }
+    tookFrom_ = VoctFunc::Drift;
+  }
+  void switchInput(int v) {
+    if (v == input_) return;
+    close();
+    input_ = v;
+    msg_.clear();
+    open();
+  }
+
+  Ui &ui_;
+  VcoSweep sweep_;
+  VoctFunc tookFrom_ = VoctFunc::Drift;
+  int input_ = 0;
+  bool wanted_ = false;
+  float out_ = NAN;  // the voltage on the jack now
+  std::string msg_;
 };
 
 // ---------------------------------------------------------------- drift hold
@@ -1902,6 +2085,7 @@ class PatchesPage : public ListPage {
   void press(Ui &ui) override {
     if (sel_ < 0 || sel_ >= (int)list_.size()) return;
     if (list_[sel_].index == TOOL_CAL) return ui.push(ui.calPage());
+    if (list_[sel_].index == TOOL_SWEEP) return ui.push(ui.sweepPage());
     ui.host().patchLoad(list_[sel_]);
     msg_ = "loading " + list_[sel_].name.substr(0, 22);
   }
@@ -1910,7 +2094,7 @@ class PatchesPage : public ListPage {
   bool longPress(Ui &ui) override {
     if (sel_ < 0 || sel_ >= (int)list_.size()) return true;
     UiHost::PatchEntry e = list_[sel_];
-    if (e.index == TOOL_CAL) return true;  // a tool, not a patch: it can't go in the patch list
+    if (e.index <= TOOL_CAL) return true;  // a tool, not a patch: it can't go in the patch list
     ui.host().patchToggleInList(e);
     load(ui);
     for (int i = 0; i < (int)list_.size(); i++)  // it moved: keep the cursor on it
@@ -1933,11 +2117,11 @@ class PatchesPage : public ListPage {
     return (list_[i].name == a ? "* " : "  ") + nr + list_[i].name.substr(0, 20);
   }
   std::string value(int i) const override {
-    return list_[i].index == TOOL_CAL ? "tool" : cat_.empty() ? list_[i].cat : std::string();
+    return list_[i].index <= TOOL_CAL ? "tool" : cat_.empty() ? list_[i].cat : std::string();
   }
   std::string footer() const override {
     if (!msg_.empty()) return msg_;
-    if (sel_ < (int)list_.size() && list_[sel_].index == TOOL_CAL) return "push = open";
+    if (sel_ < (int)list_.size() && list_[sel_].index <= TOOL_CAL) return "push = open";
     return list_.empty() ? "no patches yet" : "push = load, hold = in / out list";
   }
   void load(Ui &ui) {  // the patch list first (1, 2, 3 ...), then the rest
@@ -1948,12 +2132,16 @@ class PatchesPage : public ListPage {
     });
     if (cat_.empty()) return;
     std::vector<UiHost::PatchEntry> some;
-    if (cat_ == "Utilities") some.push_back({"VCO calibration", cat_, true, TOOL_CAL});
+    if (cat_ == "Utilities") {
+      some.push_back({"VCO calibration", cat_, true, TOOL_CAL});
+      some.push_back({"Piano sweep", cat_, true, TOOL_SWEEP});
+    }
     for (const auto &e : list_)
       if (e.cat == cat_) some.push_back(e);
     list_.swap(some);
   }
-  static constexpr int TOOL_CAL = -2;  // the "index" of the line that opens the calibration page
+  // The "index" of the lines that open a page instead of loading a patch (saved patches are -1)
+  static constexpr int TOOL_CAL = -2, TOOL_SWEEP = -3;
   std::vector<UiHost::PatchEntry> list_;
   std::string active_, msg_, cat_;
 };
@@ -1970,7 +2158,7 @@ class BankPage : public ListPage {
   void enter(Ui &ui) override {
     const auto all = ui.host().patchList();
     for (auto &r : rows_) {
-      r.second = r.first == "Utilities" ? 1 : 0;  // the VCO calibration
+      r.second = r.first == "Utilities" ? 2 : 0;  // the calibration and the piano sweep
       for (const auto &e : all) r.second += e.cat == r.first;
     }
   }
@@ -2228,6 +2416,8 @@ void Ui::build() {
                                        Number::Scale::Linear, "", 0));
   cal_ = make(std::make_unique<CalPage>(*this));
   main->add(std::make_unique<Link>("VCO calibration", cal_));
+  sweep_ = make(std::make_unique<SweepPage>(*this));
+  main->add(std::make_unique<Link>("Piano sweep", sweep_));
   {
     auto some = std::make_unique<PatchesPage>();
     PatchesPage *p = some.get();
@@ -2269,10 +2459,11 @@ void Ui::showOutput(int cv) {
   home();
   static_cast<HomePage *>(home_)->show(cv);
 }
-void Ui::openCalibration() {
-  if (current() == cal_) return;
+void Ui::openTool(bool sweep) {
+  Page *p = sweep ? sweep_ : cal_;
+  if (current() == p) return;
   home();
-  push(cal_);
+  push(p);
 }
 void Ui::menu() {
   bool inMenu = current() == main_;

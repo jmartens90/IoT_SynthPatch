@@ -153,6 +153,24 @@ class FirmwareHost : public UiHost {
     leds_ = mask;
     modengine::setLedOverride(mask);
   }
+  // "/vco/osc1.csv" is always the newest; on the SD card every sweep is also kept under its date,
+  // so you can see how an oscillator changes over the months.
+  bool saveSweep(int input, const std::string &csv) override {
+    const String base = "/vco/osc" + String(input + 1);
+    String text = "# " + String(FW_VERSION) + " ";
+    time_t now = time(nullptr);
+    char day[24] = "";
+    if (now > 1700000000) {
+      struct tm tm;
+      localtime_r(&now, &tm);
+      strftime(day, sizeof(day), "_%Y%m%d-%H%M%S", &tm);
+      text += String(day).substring(1);
+    }
+    text += "\n";
+    text += csv.c_str();
+    if (day[0] && storage::onSd()) storage::write(base + day + ".csv", text);
+    return storage::write(base + ".csv", text);
+  }
   void toggleMute(int out) override { modengine::toggleMute(out); }
   bool muted(int out) override { return modengine::live().mutes >> out & 1; }
   std::vector<std::string> sampleFiles() override { return sampler::files(); }
@@ -208,8 +226,8 @@ std::vector<uint8_t> *FirmwareHost::qrOut = nullptr;
 int FirmwareHost::qrSize = 0;
 static FirmwareHost host;
 
-static volatile bool calWanted = false;
-void requestCalibration() { calWanted = true; }
+static volatile uint8_t toolWanted = 0;  // 1 = calibration, 2 = piano sweep
+void requestTool(bool sweep) { toolWanted = sweep ? 2 : 1; }
 
 // ---------------------------------------------------------------- screen on / off
 void setScreen(bool on) {
@@ -445,11 +463,11 @@ static void task(void *) {
       }
       ui.showOutput(selCv);
     }
-    if (calWanted) {  // "Open on the module" on the web page
-      calWanted = false;
+    if (const uint8_t tool = toolWanted) {  // "Open on the module" on the web page
+      toolWanted = 0;
       setScreen(true);
       lastInputMs = now;
-      ui.openCalibration();
+      ui.openTool(tool == 2);
     }
     if (homeDown) {
       homeDownMs = now;
@@ -487,7 +505,8 @@ static void task(void *) {
 
     // --- auto off
     uint16_t offMin = patch::AUTO_OFF_MIN[cfg.screen.autoOff];
-    if (offMin && now - lastInputMs > offMin * 60000UL && ui.current() != ui.tunerPage()) {
+    if (offMin && now - lastInputMs > offMin * 60000UL && ui.current() != ui.tunerPage() &&
+        !ui.current()->keepAwake()) {
       setScreen(false);
       continue;
     }
