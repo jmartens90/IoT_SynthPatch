@@ -42,7 +42,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.17.4";
+const char *FW_VERSION = "driftlog-3.17.5";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -238,6 +238,19 @@ static void command(String line) {
 // ---------------------------------------------------------------- setup / loop
 static bool otaRestart = false;
 
+// v3.17.5: a firmware update gets the whole module to itself. The oscillator, the engine (CV
+// outs, sequencer), the screen, the frequency counter and the drift loop all stop; the jacks keep
+// their last voltage. The module restarts after the update, and also when it fails.
+void freezeForUpdate() {
+  datalog::flush();  // nothing in RAM gets lost
+  voct::oscHalt();
+  if (controlHandle) vTaskSuspend(controlHandle);
+  for (const char *name : {"mod", "ui", "freq"}) {
+    TaskHandle_t t = xTaskGetHandle(name);
+    if (t) vTaskSuspend(t);
+  }
+}
+
 // ---------------------------------------------------------------- rescue mode (v3.15.4)
 // A way to flash that can't be broken by the rest of the firmware: hold the ENCODER pushed
 // while powering on (until the status LED blinks fast). Then the module does nothing but:
@@ -326,13 +339,13 @@ void setup() {
   ArduinoOTA.setHostname("synthpatch");
   ArduinoOTA.setPassword(OTA_PASS);
   ArduinoOTA.onStart([] {
-    datalog::flush();  // nothing in RAM gets lost
-    if (controlHandle) vTaskSuspend(controlHandle);  // J22/J23 keep their last voltage meanwhile
+    freezeForUpdate();
     Serial.println("OTA start");
   });
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("OTA error %u\n", e);
-    if (controlHandle) vTaskResume(controlHandle);
+    delay(200);
+    ESP.restart();  // everything was stopped for the update: start fresh
   });
   ArduinoOTA.begin();
 

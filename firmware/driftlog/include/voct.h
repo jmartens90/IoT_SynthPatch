@@ -30,6 +30,7 @@ float cvMax(int i);
 // 5 V on 0..10), shape = 0 sine, 1 triangle, 2 saw, 3 square. on = false gives the jack back
 // to setVolts().
 void oscSet(int ch, bool on, float hz, float amp, uint8_t shape);
+void oscHalt();  // both off for good (until restart): used before a firmware update
 bool oscOn(int ch);
 float oscHz(int ch);    // frequency now, 0 = off or silent
 uint32_t oscSkipped();

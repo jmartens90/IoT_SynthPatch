@@ -262,12 +262,26 @@ static void IRAM_ATTR onOscTimer() {
 // runs on core 0 (through esp_ipc), so the timer interrupt is placed on core 0
 static void startTimerOnCore0(void *) {
   oscTimer = timerBegin(3, 80, true);  // 80 MHz / 80 = 1 MHz: one count per microsecond
-  timerAttachInterrupt(oscTimer, &onOscTimer, true);
+  // v3.17.5: IRAM flag = the interrupt keeps running while the flash is being written (log,
+  // settings); without it every flash write left a gap in the audio (a crackle). Level 3 = the
+  // highest level a C function may use, so other interrupts can't delay it as much.
+  timerAttachInterruptFlag(oscTimer, &onOscTimer, false, ESP_INTR_FLAG_IRAM | ESP_INTR_FLAG_LEVEL3);
   timerAlarmWrite(oscTimer, 1000000 / OSC_RATE, true);
+}
+
+static bool halted = false;  // set for a firmware update: the oscillator stays off
+
+void oscHalt() {
+  halted = true;
+  osc[0].on = osc[1].on = false;
+  pend[0] = pend[1] = 0;
+  if (oscTimer && timerRunning) timerAlarmDisable(oscTimer);
+  timerRunning = false;
 }
 
 void oscSet(int ch, bool on, float hz, float amp, uint8_t shape) {
   ch &= 1;
+  if (halted) return;
   if (!oscTimer) {  // first use: the sine table, the SPI registers and the timer
     for (int i = 0; i <= 256; i++) sineQ[i] = (int16_t)lroundf(32767.0f * sinf(i * 6.2831853f / 256.0f));
     spiDev = *(volatile spi_dev_t **)bus.bus();  // first member of Arduino's spi_t

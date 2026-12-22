@@ -44,7 +44,7 @@ inline void addRoutes(WebServer &server, void (*before)() = nullptr) {
         bool ok = !Update.hasError();
         srv->send(200, "text/plain", ok ? "OK - restarting with the new firmware" : "FAILED - the old firmware stays");
         delay(500);
-        if (ok) ESP.restart();
+        ESP.restart();  // also on failure: the module was stopped for the update
       },
       [] {  // called for every piece of the file
         HTTPUpload &u = srv->upload();

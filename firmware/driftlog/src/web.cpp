@@ -21,6 +21,8 @@ extern std::string bootHeap;  // main.cpp: free RAM per start-up step
 
 extern const char *FW_VERSION;  // main.cpp
 
+void freezeForUpdate();  // main.cpp
+
 namespace web {
 
 static WebServer server(80);
@@ -632,7 +634,7 @@ void begin() {
     ui_task::testPattern();
     server.send(200, "text/plain", "screen test started: red, green, blue, white, black");
   });
-  webupdate::addRoutes(server, [] { datalog::flush(); });  // /update: firmware in the browser
+  webupdate::addRoutes(server, freezeForUpdate);  // stops everything while it writes  // /update: firmware in the browser
   server.begin();
 }
 
