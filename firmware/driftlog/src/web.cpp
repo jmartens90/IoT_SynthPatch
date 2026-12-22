@@ -25,6 +25,7 @@ extern std::string bootHeap;  // main.cpp: free RAM per start-up step
 extern const char *FW_VERSION;  // main.cpp
 
 void freezeForUpdate();  // main.cpp
+void restartToRescue();  // main.cpp
 
 namespace web {
 
@@ -677,6 +678,13 @@ void begin() {
   server.on("/api/screentest", [] {
     ui_task::testPattern();
     server.send(200, "text/plain", "screen test started: red, green, blue, white, black");
+  });
+  // v3.35.1: restart into rescue mode, for a firmware upload (POST only, so that no browser does it by accident)
+  server.on("/api/rescue", HTTP_POST, [] {
+    server.send(200, "text/plain", "restarting");
+    server.client().flush();
+    delay(300);  // let the answer leave first
+    restartToRescue();
   });
   webupdate::addRoutes(server, freezeForUpdate);  // stops everything while it writes  // /update: firmware in the browser
   server.begin();

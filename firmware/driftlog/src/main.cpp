@@ -43,7 +43,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.35";
+const char *FW_VERSION = "driftlog-3.35.1";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -264,7 +264,21 @@ void freezeForUpdate() {
 //   - wait for an OTA upload (on both addresses)
 // No screen, no CV, no web page: very little code that can go wrong.
 // Flash from a PC on the hotspot with:  ... -e ota -t upload --upload-port 192.168.4.1
-static void rescueMode() {
+//
+// v3.35.1: the upload script asks for it over WiFi too (POST /api/rescue, tools/rescue_flash.py), so
+// the encoder is only needed when the normal firmware doesn't answer. This word is in RTC memory:
+// it survives a restart, but not a power cut. Asked that way, the module goes back to normal by
+// itself when no upload came within 3 minutes.
+RTC_NOINIT_ATTR static uint32_t rescueWord;
+static constexpr uint32_t RESCUE_WORD = 0x5E5C0E01;
+
+void restartToRescue() {
+  datalog::flush();  // nothing in RAM gets lost
+  rescueWord = RESCUE_WORD;
+  ESP.restart();
+}
+
+static void rescueMode(bool asked) {
   Serial.println("RESCUE MODE: hotspot SynthPatch-Setup, OTA on 192.168.4.1");
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAP("SynthPatch-Setup", "synthpatch");
@@ -275,11 +289,13 @@ static void rescueMode() {
   ArduinoOTA.begin();
   static WebServer rescueWeb(80);  // only the firmware upload page: http://192.168.4.1/update
   webupdate::addRoutes(rescueWeb);
+  rescueWeb.on("/api/rescue", [] { rescueWeb.send(200, "text/plain", "rescue"); });
   rescueWeb.onNotFound([] { rescueWeb.sendHeader("Location", "/update"); rescueWeb.send(302, "text/plain", ""); });
   rescueWeb.begin();
   for (;;) {
     ArduinoOTA.handle();
     rescueWeb.handleClient();
+    if (asked && millis() > 180000) ESP.restart();  // nobody came (an upload that runs blocks this loop)
     digitalWrite(PIN_STATUS_LED, (millis() / 100) & 1);  // fast blink = rescue mode
     delay(5);
   }
@@ -307,7 +323,9 @@ void setup() {
     held = digitalRead(PIN_ENC_SW) == LOW;
     delay(10);
   }
-  if (held) rescueMode();
+  const bool asked = rescueWord == RESCUE_WORD;
+  rescueWord = 0;  // only once: the next start is a normal one
+  if (held || asked) rescueMode(asked && !held);
 
   heapMark("start");
   voct::begin();  // DACs to a known state first (CV outs 0 V)
