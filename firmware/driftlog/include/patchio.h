@@ -98,6 +98,14 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.keytranspose", Field{Field::U8, &s.play.keyTranspose, 0, 1});
   f("seq.transpose", Field{Field::I8, &s.play.transpose, -24, 24});
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
+  Seq2Cfg &q2 = s.seq2;  // v3.22 second sequencer
+  f("seq2.on", Field{Field::U8, &q2.on, 0, 1});
+  f("seq2.steps", Field{Field::U8, &q2.s.steps, 1, SEQ_MAX});
+  f("seq2.div", Field{Field::U8, &q2.s.div, 0, DIV_COUNT - 1, DIV_NAMES});
+  f("seq2.gate", Field{Field::U8, &q2.s.gateLen, 5, 100});
+  f("seq2.direction", Field{Field::U8, &q2.direction, 0, 3, SEQ_DIR_NAMES});
+  f("seq2.transpose", Field{Field::I8, &q2.transpose, -24, 24});
+  f("seq2.notes", Field{Field::Notes, q2.s.note, 0, 127});
   f("scale.key", Field{Field::U8, &s.scale.key, 0, 11, scale::KEY_NAMES});
   f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
   f("scale.midi", Field{Field::U8, &s.scale.snapMidi, 0, 1});
@@ -144,6 +152,8 @@ void forEachField(patch::Settings &s, F f) {
   for (int i = 0; i < NUM_OUT; i++) {  // v3.20 panel buttons: "btn1.func" ... "btn8.func"
     snprintf(key, sizeof(key), "btn%d.func", i + 1);
     f(key, Field{Field::U8, &s.button[i].func, 0, (float)BtnFunc::COUNT - 1, BTN_FUNC_NAMES});
+    snprintf(key, sizeof(key), "btn%d.semis", i + 1);  // v3.22: how far a Transpose button moves
+    f(key, Field{Field::I8, &s.button[i].semis, -24, 24});
   }
 }
 

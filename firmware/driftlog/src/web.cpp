@@ -367,6 +367,7 @@ static void handleStatus() {
          ",\"late\":" + String(ml.lateTicks) + "}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
+         ",\"step2\":" + String(ml.seqStep2) +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
          ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page

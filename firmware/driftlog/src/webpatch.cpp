@@ -149,30 +149,22 @@ static void handleSave() {
 // The patch part of the settings back to defaults (screen, WiFi, calibration and the button
 // functions stay: a patch that has no "btn" lines keeps the buttons as they are, so a
 // "Next patch" button keeps working while you step through patches).
-static void resetPatchPart(patch::Settings &s) {
-  patch::Settings d;
-  memcpy(s.out, d.out, sizeof(s.out));
-  s.voct[0] = d.voct[0];
-  s.voct[1] = d.voct[1];
-  s.midi = d.midi;
-  s.clock = d.clock;
-  s.seq = d.seq;
-  s.play = d.play;
-  memcpy(s.mods, d.mods, sizeof(s.mods));
-  s.scale = d.scale;
-  memcpy(s.port, d.port, sizeof(s.port));
-  s.gatein = d.gatein;  // v3.20: these were left over from the previous patch before
-  memcpy(s.osc, d.osc, sizeof(s.osc));
-  memcpy(s.tone, d.tone, sizeof(s.tone));
-  memcpy(s.rhythm, d.rhythm, sizeof(s.rhythm));
-}
+static void resetPatchPart(patch::Settings &s) { patch::copyPatchPart(s, patch::Settings(), false); }
 
 static void applyPatchText(const String &text) {
   patch::Settings s = ui_task::settingsForEdit();  // keeps screen / WiFi / calibration
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (auto &o : s.out) o.mode = patch::OutMode::Off;
+  patch::ButtonCfg before[patch::NUM_OUT];
+  for (int b = 0; b < patch::NUM_OUT; b++) before[b] = s.button[b];
   patchio::fromText(s, text.c_str());
+  // A saved patch also stores what the buttons did when you saved it. But the button that steps
+  // to the next patch must survive the step, or you would be stuck on that patch.
+  for (int b = 0; b < patch::NUM_OUT; b++) {
+    auto f = before[b].func;
+    if (f == patch::BtnFunc::NextPatch || f == patch::BtnFunc::PrevPatch) s.button[b] = before[b];
+  }
   ui_task::requestPatch(s);
   int at = text.indexOf("seq.song=");  // the patch's song, if it has one
   if (at >= 0) {
@@ -232,7 +224,7 @@ static void handleLoad() {
 }
 
 static void handleNew() {
-  patch::Settings s = ui_task::settingsForEdit(), d;
+  patch::Settings s = ui_task::settingsForEdit();
   resetPatchPart(s);
   ui_task::requestPatch(s);
   active = "";
@@ -348,6 +340,7 @@ using patchpage::PAGE;  // the page itself: include/patchpage.h
 static SemaphoreHandle_t qMtx;  // guards the request below and `active`
 static int qKind = 0;           // 0 = nothing asked, 1 = preset, 2 = saved patch
 static int qIndex = 0;
+static int qStep = 0;           // Next / Previous asked for from the web page
 static char qName[48] = "";
 
 struct QLock {
@@ -355,10 +348,91 @@ struct QLock {
   ~QLock() { xSemaphoreGive(qMtx); }
 };
 
+// ---- the patch list (v3.22). As text it is one patch per line: "S:name" = a saved patch,
+// "P:name" = a preset. Presets are remembered by name, so new presets in a later firmware
+// don't shift the list. Guarded by qMtx: the ui task reads it, the web task changes it.
+struct Slot {
+  bool preset;
+  String name;
+};
+static std::vector<Slot> setlist;
+constexpr size_t SETLIST_MAX = 32;
+
+static String setlistText() {  // call with the lock held
+  String t;
+  for (const auto &s : setlist) t += String(s.preset ? "P:" : "S:") + s.name + "\n";
+  return t;
+}
+
+static void parseSetlist(const String &text) {  // call with the lock held
+  setlist.clear();
+  int at = 0;
+  while (at < (int)text.length() && setlist.size() < SETLIST_MAX) {
+    int nl = text.indexOf('\n', at);
+    if (nl < 0) nl = text.length();
+    String line = text.substring(at, nl);
+    at = nl + 1;
+    line.trim();
+    if (line.length() < 3 || line[1] != ':' || (line[0] != 'S' && line[0] != 'P')) continue;
+    Slot s{line[0] == 'P', line.substring(2)};
+    bool twice = false;
+    for (const auto &o : setlist) twice |= o.preset == s.preset && o.name == s.name;
+    if (!twice) setlist.push_back(s);
+  }
+}
+
+static void keepSetlist(const String &text) {  // to flash; without the lock (writing is slow)
+  Preferences p;
+  if (p.begin("app", false)) {
+    p.putString("setlist", text);
+    p.end();
+  }
+}
+
+void toggleInList(bool preset, const std::string &name) {
+  if (!qMtx) return;
+  String text;
+  {
+    QLock lk;
+    bool found = false;
+    for (size_t i = 0; i < setlist.size(); i++)
+      if (setlist[i].preset == preset && setlist[i].name == name.c_str()) {
+        setlist.erase(setlist.begin() + i);
+        found = true;
+        break;
+      }
+    if (!found && setlist.size() < SETLIST_MAX) setlist.push_back({preset, name.c_str()});
+    text = setlistText();
+  }
+  keepSetlist(text);
+}
+
+static void sendSetlist() {
+  QLock lk;
+  srv->send(200, "text/plain", setlistText());
+}
+
+static void handleSetlist() {  // body = the whole list, in the new order
+  String text;
+  {
+    QLock lk;
+    parseSetlist(srv->arg("plain"));
+    text = setlistText();
+  }
+  keepSetlist(text);
+  srv->send(200, "text/plain", text);
+}
+
 std::vector<Entry> entries() {
   std::vector<Entry> out;
   for (const auto &e : storage::list("/patches")) out.push_back({e.name.c_str(), "Saved", false, -1});
   for (int i = 0; i < presets::COUNT; i++) out.push_back({presets::LIST[i].name, presets::CATEGORY[i], true, i});
+  if (qMtx) {
+    QLock lk;
+    for (auto &e : out)
+      for (size_t k = 0; k < setlist.size(); k++)
+        if (setlist[k].preset == e.preset && setlist[k].name == e.name.c_str()) e.slot = (int)k;
+  }
   return out;
 }
 
@@ -407,8 +481,19 @@ void loop() {
   }
   if (kind) loadEntry(kind == 1, index, name);
   int step = modengine::takePatchStep();
+  {
+    QLock lk;
+    step += qStep;
+    qStep = 0;
+  }
   if (!step) return;
   std::vector<Entry> all = entries();
+  // A patch list: only its patches, in its order (a deleted patch is simply not in `all`)
+  std::vector<Entry> listed;
+  for (size_t k = 0; k < SETLIST_MAX; k++)
+    for (const auto &e : all)
+      if (e.slot == (int)k) listed.push_back(e);
+  if (!listed.empty()) all = listed;
   int n = (int)all.size();
   if (!n) return;
   String cur;
@@ -421,6 +506,7 @@ void loop() {
     if (cur == all[i].name.c_str()) at = i;
   if (at < 0) at = step > 0 ? -1 : 0;
   int i = ((at + step) % n + n) % n;
+  if (n == 1 && at == 0) return;  // the only one, and it already plays
   loadEntry(all[i].preset, all[i].index, all[i].name.c_str());
 }
 
@@ -431,6 +517,7 @@ void begin(WebServer &server) {
   if (p.begin("app", true)) {
     active = p.getString("pname", "");
     modified = p.getBool("pmod", false);
+    parseSetlist(p.getString("setlist", ""));
     p.end();
   }
   server.on("/patch", [] { srv->send_P(200, "text/html", PAGE); });
@@ -445,6 +532,16 @@ void begin(WebServer &server) {
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);
   server.on("/api/presets", presetList);
+  server.on("/api/setlist", HTTP_GET, sendSetlist);
+  server.on("/api/setlist", HTTP_POST, handleSetlist);
+  server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button
+    int d = srv->arg("d").toInt();
+    {
+      QLock lk;
+      qStep += d < 0 ? -1 : 1;
+    }
+    srv->send(200, "text/plain", "ok");  // loaded a moment later, by loop()
+  });
   server.on("/api/mute", HTTP_POST, [] {  // the same as pressing that mute button
     int i = srv->arg("i").toInt();
     if (i < 1 || i > patch::NUM_OUT) return srv->send(400, "text/plain", "i = 1..8");

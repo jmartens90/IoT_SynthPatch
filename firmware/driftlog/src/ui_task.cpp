@@ -56,6 +56,9 @@ static void load() {
       if (s.version == patch::Settings::VERSION) cfg = s;  // else: an old layout, keep defaults
       for (auto &d : cfg.trimDir)
         if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
+      // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
+      if (len <= offsetof(patch::Settings, seq2))
+        for (auto &b : cfg.button) b.semis = 12;
     }
     p.end();
   }
@@ -146,9 +149,11 @@ class FirmwareHost : public UiHost {
   bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
   std::vector<PatchEntry> patchList() override {
     std::vector<PatchEntry> out;
-    for (const auto &e : webpatch::entries()) out.push_back({e.name, e.cat, e.preset, e.index});
+    for (const auto &e : webpatch::entries()) out.push_back({e.name, e.cat, e.preset, e.index, e.slot});
     return out;
   }
+  void patchToggleInList(const PatchEntry &e) override { webpatch::toggleInList(e.preset, e.name); }
+  bool bipolar() override { return voct::bipolar(); }
   void patchLoad(const PatchEntry &e) override { webpatch::requestLoad(e.preset, e.index, e.name); }
   std::string patchActive() override { return webpatch::activeName(); }
 
@@ -206,6 +211,7 @@ static UiLive collect() {
   l.clockRunning = m.clockRunning;
   l.beat = m.beat;
   l.seqStep = m.seqStep;
+  l.seqStep2 = m.seqStep2;
   l.seqNote = m.seqNote;
   l.seqGate = m.seqGate;
 
@@ -333,16 +339,7 @@ static void task(void *) {
       patch::Settings w = webPatch;
       webPatchReady = false;
       portEXIT_CRITICAL(&webPatchMux);
-      memcpy(cfg.out, w.out, sizeof(cfg.out));
-      cfg.voct[0] = w.voct[0];
-      cfg.voct[1] = w.voct[1];
-      cfg.midi = w.midi;
-      cfg.clock = w.clock;
-      cfg.seq = w.seq;
-      cfg.play = w.play;
-      memcpy(cfg.mods, w.mods, sizeof(cfg.mods));
-      cfg.scale = w.scale;
-      memcpy(cfg.port, w.port, sizeof(cfg.port));
+      patch::copyPatchPart(cfg, w, true);
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
     }
     panel::State ps = modengine::live().panel;

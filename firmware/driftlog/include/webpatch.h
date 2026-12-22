@@ -14,8 +14,12 @@ struct Entry {
   std::string name, cat;
   bool preset;
   int index;  // preset number (-1 for a saved patch)
+  int slot = -1;  // place in the patch list (0 = first), -1 = not in it
 };
 std::vector<Entry> entries();
+// v3.22: the patch list ("setlist"): the patches that Next / Previous patch step through, in your
+// own order. Empty = they step through all patches. Kept in flash (NVS "app"/"setlist").
+void toggleInList(bool preset, const std::string &name);  // add at the end, or take out
 void requestLoad(bool preset, int index, const std::string &name);
 std::string activeName();  // "" = none, " *" at the end = changed since
 }

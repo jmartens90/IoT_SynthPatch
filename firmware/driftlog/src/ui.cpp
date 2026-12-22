@@ -829,9 +829,39 @@ static std::vector<std::string> seqNoteNames() {
   return v;
 }
 
+// One box per step: filled = a note, empty = rest, accent colour = playing now. Returns its height.
+static int drawSteps(Canvas &c, const SeqCfg &q, int now, int y) {
+  int w = (Canvas::W - 12) / SEQ_MAX;
+  for (int i = 0; i < q.steps; i++) {
+    int x = 6 + i * w;
+    uint16_t cc = i == now ? col::ACCENT : q.note[i] ? col::DIM : col::LINE;
+    if (q.note[i] || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
+    else c.rect(x + 1, y + 4, w - 3, 14, cc);
+  }
+  c.hline(0, y + 23, Canvas::W, col::LINE);
+  return 26;
+}
+
+// Length, speed, gate and the 16 notes: the same items for both sequencers
+static void addSteps(MenuPage &p, SeqCfg *q) {
+  p.add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
+                               SEQ_MAX, 1, Number::Scale::Linear, "", 0));
+  p.add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
+                               [q](int v) { q->div = (uint8_t)v; }));
+  p.add(std::make_unique<Number>("Gate length", [q] { return (float)q->gateLen; },
+                               [q](float v) { q->gateLen = (uint8_t)v; }, 5, 100, 5, Number::Scale::Linear, "%", 0));
+  std::vector<std::string> notes = seqNoteNames();
+  for (int i = 0; i < SEQ_MAX; i++) {
+    p.add(std::make_unique<Choice>("Step " + std::to_string(i + 1), notes,
+                                 [q, i] { return q->note[i] ? q->note[i] - SEQ_LOW + 1 : 0; },
+                                 [q, i](int v) { q->note[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
+        ->showIf([q, i] { return i < q->steps; });
+  }
+}
+
 class SeqPage : public MenuPage {
  public:
-  explicit SeqPage(Ui &ui) : MenuPage("Sequencer") {
+  explicit SeqPage(Ui &ui) : MenuPage("Sequencer 1") {
     // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
     // (or to the sequencer) is through the MIDI page.
     for (int o = 0; o < 2; o++) {
@@ -851,37 +881,39 @@ class SeqPage : public MenuPage {
                                  [pl](int v) { pl->direction = (uint8_t)v; }));
     add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
                                  [pl] { return (int)pl->keyTranspose; }, [pl](int v) { pl->keyTranspose = (uint8_t)v; }));
-    add(std::make_unique<Number>("Steps", [q] { return (float)q->steps; }, [q](float v) { q->steps = (uint8_t)v; }, 1,
-                                 SEQ_MAX, 1, Number::Scale::Linear, "", 0));
-    add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
-                                 [q](int v) { q->div = (uint8_t)v; }));
-    add(std::make_unique<Number>("Gate length", [q] { return (float)q->gateLen; },
-                                 [q](float v) { q->gateLen = (uint8_t)v; }, 5, 100, 5, Number::Scale::Linear, "%", 0));
-    std::vector<std::string> notes = seqNoteNames();
-    for (int i = 0; i < SEQ_MAX; i++) {
-      add(std::make_unique<Choice>("Step " + std::to_string(i + 1), notes,
-                                   [q, i] { return q->note[i] ? q->note[i] - SEQ_LOW + 1 : 0; },
-                                   [q, i](int v) { q->note[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
-          ->showIf([q, i] { return i < q->steps; });
-    }
+    addSteps(*this, q);
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    // One box per step: filled = a note, empty = rest, orange = playing now.
-    int n = seq_->steps, w = (Canvas::W - 12) / SEQ_MAX;
-    for (int i = 0; i < n; i++) {
-      int x = 6 + i * w;
-      uint16_t cc = i == l.seqStep ? col::ACCENT : seq_->note[i] ? col::DIM : col::LINE;
-      if (seq_->note[i] || i == l.seqStep) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
-      else c.rect(x + 1, y + 4, w - 3, 14, cc);
-    }
-    c.hline(0, y + 23, Canvas::W, col::LINE);
-    return 26;
+    return drawSteps(c, *seq_, l.seqStep, y);
   }
 
  private:
   const SeqCfg *seq_;
+};
+
+// v3.22 sequencer 2: plays voice 2 (trigger "Sequencer 2", V/oct B) while it is on
+class Seq2Page : public MenuPage {
+ public:
+  explicit Seq2Page(Ui &ui) : MenuPage("Sequencer 2") {
+    Seq2Cfg *t = &ui.settings().seq2;
+    cfg_ = t;
+    SeqCfg *q = &t->s;
+    add(std::make_unique<Choice>("Sequencer 2", std::vector<std::string>{"Off", "On"}, [t] { return (int)t->on; },
+                                 [t](int v) { t->on = (uint8_t)v; }));
+    add(std::make_unique<Number>("Transpose", [t] { return (float)t->transpose; },
+                                 [t](float v) { t->transpose = (int8_t)v; }, -24, 24, 1, Number::Scale::Linear, "st", 0));
+    add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [t] { return (int)t->direction; },
+                                 [t](int v) { t->direction = (uint8_t)v; }));
+    addSteps(*this, q);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, cfg_->s, l.seqStep2, y); }
+
+ private:
+  const Seq2Cfg *cfg_;
 };
 
 // ---------------------------------------------------------------- VCO calibration
@@ -1716,7 +1748,7 @@ class PatchesPage : public ListPage {
  public:
   std::string title() const override { return "Patches"; }
   void enter(Ui &ui) override {
-    list_ = ui.host().patchList();
+    load(ui);
     std::string a = ui.host().patchActive();
     if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
     for (int i = 0; i < (int)list_.size(); i++)
@@ -1728,6 +1760,22 @@ class PatchesPage : public ListPage {
     ui.host().patchLoad(list_[sel_]);
     msg_ = "loading " + list_[sel_].name.substr(0, 22);
   }
+  // v3.22: hold the encoder = put this patch in the patch list, or take it out. The Next /
+  // Previous patch buttons follow that list (all patches while it is empty).
+  bool longPress(Ui &ui) override {
+    if (sel_ < 0 || sel_ >= (int)list_.size()) return true;
+    UiHost::PatchEntry e = list_[sel_];
+    ui.host().patchToggleInList(e);
+    load(ui);
+    for (int i = 0; i < (int)list_.size(); i++)  // it moved: keep the cursor on it
+      if (list_[i].name == e.name && list_[i].preset == e.preset) sel_ = i;
+    msg_ = e.slot >= 0 ? "taken out of the list" : "added to the list";
+    return true;
+  }
+  void turn(int d, Ui &ui) override {
+    msg_.clear();
+    ListPage::turn(d, ui);
+  }
 
  protected:
   void refresh(Ui &ui) override { active_ = ui.host().patchActive(); }
@@ -1735,12 +1783,20 @@ class PatchesPage : public ListPage {
   std::string label(int i) const override {
     std::string a = active_;
     if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
-    return (list_[i].name == a ? "* " : "  ") + list_[i].name.substr(0, 20);
+    std::string nr = list_[i].slot >= 0 ? std::to_string(list_[i].slot + 1) + " " : "";
+    return (list_[i].name == a ? "* " : "  ") + nr + list_[i].name.substr(0, 20);
   }
   std::string value(int i) const override { return list_[i].cat; }
   std::string footer() const override {
     if (!msg_.empty()) return msg_;
-    return list_.empty() ? "no patches yet" : "push = load";
+    return list_.empty() ? "no patches yet" : "push = load, hold = in / out list";
+  }
+  void load(Ui &ui) {  // the patch list first (1, 2, 3 ...), then the rest
+    list_ = ui.host().patchList();
+    std::stable_sort(list_.begin(), list_.end(), [](const UiHost::PatchEntry &x, const UiHost::PatchEntry &y) {
+      int a = x.slot < 0 ? 1000 : x.slot, b = y.slot < 0 ? 1000 : y.slot;
+      return a < b;
+    });
   }
   std::vector<UiHost::PatchEntry> list_;
   std::string active_, msg_;
@@ -1754,6 +1810,9 @@ class ButtonsPage : public MenuPage {
       ButtonCfg *c = &ui.settings().button[b];
       add(std::make_unique<Choice>("Button " + std::to_string(b + 1), names(BTN_FUNC_NAMES),
                                    [c] { return (int)c->func; }, [c](int v) { c->func = (BtnFunc)v; }));
+      add(std::make_unique<Number>("  interval", [c] { return (float)c->semis; }, [c](float v) { c->semis = (int8_t)v; },
+                                   -24, 24, 1, Number::Scale::Linear, "st", 0))
+          ->showIf([c] { return c->func == BtnFunc::Transpose || c->func == BtnFunc::TransposeLatch; });
     }
   }
 };
@@ -1862,7 +1921,9 @@ void Ui::build() {
   }));
   main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
   main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ButtonsPage>(*this))));
-  main->add(std::make_unique<Link>("Sequencer", seq_));
+  main->add(std::make_unique<Link>("Sequencer 1", seq_));
+  main->add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
+                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
   main->add(std::make_unique<Link>("Oscillators", osc_));
   {
     Page *scalePg = make(std::make_unique<ScalePage>(*this));
@@ -1871,6 +1932,10 @@ void Ui::build() {
     }));
   }
   main->add(std::make_unique<Link>("Tuner", tuner_));
+  // The switch can't be read by the ESP, so tell the module where it stands
+  main->add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
+                                     [this] { return host_.bipolar() ? 1 : 0; },
+                                     [this](int v) { host_.setBipolar(v == 1); }));
   main->add(std::make_unique<Link>("VCO calibration", make(std::make_unique<CalPage>(*this))));
   main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
   main->add(std::make_unique<Link>("Screen", screen));

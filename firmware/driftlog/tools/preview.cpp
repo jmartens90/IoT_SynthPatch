@@ -54,9 +54,11 @@ class FakeHost : public UiHost {
   }
   std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
   std::vector<PatchEntry> patchList() override {
-    return {{"My bass", "Saved", false, -1}, {"Live set", "Saved", false, -1}, {"Drum Machine", "Drums", true, 14},
+    return {{"My bass", "Saved", false, -1}, {"Live set", "Saved", false, -1, 1}, {"Drum Machine", "Drums", true, 14, 0},
             {"Euclid Polyrhythm", "Rhythmic", true, 15}, {"Osc Test Tone", "Utilities", true, 12}};
   }
+  void patchToggleInList(const PatchEntry &) override {}
+  bool bipolar() override { return true; }
   void patchLoad(const PatchEntry &) override {}
   std::string patchActive() override { return "Drum Machine *"; }
   void wifiForget(const std::string &) override {}

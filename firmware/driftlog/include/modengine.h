@@ -50,6 +50,7 @@ struct Live {
   bool clockRunning;
   bool beat;                  // high for the first half of every quarter note
   int seqStep;                // sequencer step now (0..15)
+  int seqStep2;               // sequencer 2, -1 = it is off
   uint8_t seqNote;
   bool seqGate;
 };

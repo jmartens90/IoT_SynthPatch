@@ -6,7 +6,7 @@
 //
 // Index cheat sheet (see patch.h):
 //   out mode: 0 Off, 1 LFO, 2 LFO gated, 3 Envelope, 4 Gate, 5 Velocity, 6 Mod wheel, 7 Fixed, 8 Clock, 9 Seq pitch
-//   gate:     0..7 GATE 1..8, 8 MIDI voice 1, 9 MIDI voice 2, 10 MIDI any, 11 Clock, 12 Sequencer, 13 Seq voice 2,
+//   gate:     0..7 GATE 1..8, 8 MIDI voice 1, 9 MIDI voice 2, 10 MIDI any, 11 Clock, 12 Sequencer 1, 13 Sequencer 2,
 //             14 V/oct A, 15 V/oct B (= whatever plays that jack)
 //   div:      2 1/1, 5 1/2, 8 1/4, 11 1/8, 13 1/8T, 14 1/16, 15 1/16T, 16 1/32 (0 = 4 bars, 1 = 2 bars)
 //   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer

@@ -347,7 +347,7 @@ static void task(void *) {
   static VoiceAllocator voices;
   static MidiParser parser;
   static TempoClock clk;
-  static Sequencer seq;
+  static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
   float lastBpmSetting = -1;
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[3] = {0, 0, 0};  // voice 1, voice 2, any
@@ -416,10 +416,12 @@ static void task(void *) {
     static uint8_t btnLatch = 0;  // "Latch" buttons that are on
     static uint32_t tapMs = 0;    // last "Tap tempo" press
     uint8_t muteMask = 0, btnOn = 0;
-    bool octUp = false;
+    int btnTranspose = 0;  // semitones added by the Transpose buttons that are on now
     for (int b = 0; b < 8; b++) {
       const uint8_t bit = 1 << b;
       const bool down = pressed & bit, held = ps.mutes & bit;
+      if (cfg.button[b].func != patch::BtnFunc::Latch && cfg.button[b].func != patch::BtnFunc::TransposeLatch)
+        btnLatch &= ~bit;  // so a button that gets a latching function later starts "off"
       switch (cfg.button[b].func) {
         case patch::BtnFunc::Mute: muteMask |= bit; if (held) btnOn |= bit; break;
         case patch::BtnFunc::Gate: if (held) btnOn |= bit; break;
@@ -444,9 +446,11 @@ static void task(void *) {
           }
           if (held) btnOn |= bit;
           break;
-        case patch::BtnFunc::OctaveUp:
-          if (held) {
-            octUp = true;
+        case patch::BtnFunc::Transpose:       // while held
+        case patch::BtnFunc::TransposeLatch:  // push = on, push again = off
+          if (down && cfg.button[b].func == patch::BtnFunc::TransposeLatch) btnLatch ^= bit;
+          if (cfg.button[b].func == patch::BtnFunc::Transpose ? held : (btnLatch & bit) != 0) {
+            btnTranspose += cfg.button[b].semis;  // several buttons add up
             btnOn |= bit;
           }
           break;
@@ -510,8 +514,23 @@ static void task(void *) {
     }
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
     patch::PlayCfg play = cfg.play;
-    if (octUp) play.transpose += 12;  // an "Octave up" button is held
-    seq.tick(clk, cfg.seq, songBank.current(), play, cfg.play.keyTranspose ? keyT : 0);
+    // The Transpose buttons move both sequencers and the MIDI voices (below). int8_t is wide
+    // enough for the setting, not for the sum of 8 buttons, so they go in through keyT.
+    const int moveT = btnTranspose + (cfg.play.keyTranspose ? keyT : 0);
+    seq.tick(clk, cfg.seq, songBank.current(), play, moveT);
+    // v3.22 second sequencer: its own steps, length, speed and direction on the same clock
+    const bool two2 = cfg.seq2.on;
+    patch::PlayCfg play2;
+    play2.transpose = cfg.seq2.transpose;
+    play2.direction = cfg.seq2.direction;
+    seqB.tick(clk, cfg.seq2.s, nullptr, play2, moveT);
+    // Voice 1 = sequencer 1. Voice 2 = sequencer 2 when it is on, else voice 2 of sequencer 1.
+    auto seqNote = [&](int k) { return k == 1 && two2 ? seqB.note(0) : seq.note(k); };
+    auto midiNote = [&](uint8_t n) {  // MIDI note + the Transpose buttons, then into the key
+      int t = n + btnTranspose;
+      uint8_t m = (uint8_t)(t < 0 ? 0 : t > 127 ? 127 : t);
+      return cfg.scale.snapMidi ? scale::snap(m, cfg.scale.key, cfg.scale.type) : m;
+    };
 
     // Sequencer notes in key (when that is on): a rest (0) stays a rest
     auto seqIn = [&](uint8_t n) { return cfg.scale.snapSeq ? scale::snap(n, cfg.scale.key, cfg.scale.type) : n; };
@@ -542,8 +561,8 @@ static void task(void *) {
     srcTrig[patch::TRIG_SEQ] = seq.gate(0);
     srcRetrig[patch::TRIG_SEQ] = seq.retrig(0);
     srcVel[patch::TRIG_SEQ] = 1.0f;
-    srcTrig[patch::TRIG_SEQ2] = seq.gate(1);
-    srcRetrig[patch::TRIG_SEQ2] = seq.retrig(1);
+    srcTrig[patch::TRIG_SEQ2] = two2 ? seqB.gate(0) : seq.gate(1);
+    srcRetrig[patch::TRIG_SEQ2] = two2 ? seqB.retrig(0) : seq.retrig(1);
     srcVel[patch::TRIG_SEQ2] = 1.0f;
     // "V/oct A / B": follow whatever plays that jack
     for (int o = 0; o < 2; o++) {
@@ -734,9 +753,9 @@ static void task(void *) {
         int note = -1;
         if (oc.pitch == 1 || oc.pitch == 2) {
           const auto &vc = voices.voice(oc.pitch - 1);
-          note = cfg.scale.snapMidi ? scale::snap(vc.note, cfg.scale.key, cfg.scale.type) : vc.note;
+          note = midiNote(vc.note);
         } else if (oc.pitch == 3 || oc.pitch == 4) {
-          note = seqIn(seq.note(oc.pitch - 3));
+          note = seqIn(seqNote(oc.pitch - 3));
         }
         float semis = oc.octave * 12.0f + oc.fine / 100.0f;
         if (oc.pitch == 1 || oc.pitch == 2) semis += bend * cfg.midi.bendRange;
@@ -770,10 +789,10 @@ static void task(void *) {
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
       float volts;
       if (f == patch::VoctFunc::Seq) {
-        volts = (seqIn(seq.note(o)) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
+        volts = (seqIn(seqNote(o)) - (int)cfg.midi.zeroNote) / 12.0f;  // voice 1 on A, voice 2 on B
       } else {
         const auto &vc = voices.voice(f == patch::VoctFunc::Voice1 ? 0 : 1);
-        int n = cfg.scale.snapMidi ? scale::snap(vc.note, cfg.scale.key, cfg.scale.type) : vc.note;
+        int n = midiNote(vc.note);
         volts = (n - (int)cfg.midi.zeroNote) / 12.0f + bend * cfg.midi.bendRange / 12.0f;
       }
       // + the learned drift correction, + the quantizer's correction when it is on
@@ -846,6 +865,7 @@ static void task(void *) {
     l.clockRunning = clk.running();
     l.beat = clk.pulse(24);
     l.seqStep = seq.step();
+    l.seqStep2 = two2 ? seqB.step() : -1;
     l.seqNote = seq.note();
     l.seqGate = seq.gate();
     {

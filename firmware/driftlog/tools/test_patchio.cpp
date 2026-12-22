@@ -76,3 +76,47 @@ static struct PresetCheck {
     }
   }
 } presetCheck;
+
+// v3.22: second sequencer and transpose buttons. Every setting that a patch file can hold must
+// also travel through copyPatchPart (the web page's way in): change each one, copy, compare.
+#include "sequencer.h"
+static struct V322Check {
+  V322Check() {
+    patch::Settings a, b;
+    int n = 0;
+    patchio::forEachField(a, [&](const char *, const patchio::Field &f) {
+      if (f.type == patchio::Field::Notes) ((uint8_t *)f.ptr)[2] = 77;
+      else if (f.type == patchio::Field::F32) *(float *)f.ptr = f.max;
+      else if (f.type == patchio::Field::Ms) *(float *)f.ptr = f.max / 1000;
+      else *(uint8_t *)f.ptr = (uint8_t)f.max;
+      n++;
+    });
+    patch::copyPatchPart(b, a, true);
+    assert(patchio::toText(a) == patchio::toText(b));
+    patch::Settings c;
+    patch::copyPatchPart(c, a, false);
+    assert(c.button[3].func == patch::BtnFunc::Mute && c.button[3].semis == 12);
+    patch::Settings d;
+    assert(patchio::set(d, "seq2.on", "1") && patchio::set(d, "seq2.notes", "40,,45") && d.seq2.s.note[2] == 45);
+    assert(patchio::set(d, "btn2.semis", "-7") && d.button[1].semis == -7);
+    // two sequencers on one clock: their own length, and transpose moves the pitch
+    TempoClock clk;
+    clk.setBpm(120);
+    Sequencer s1, s2;
+    d.seq.steps = 3;
+    d.seq2.s.steps = 5;
+    d.seq2.s.div = d.seq.div;
+    int max1 = 0, max2 = 0, differ = 0;
+    for (int t = 0; t < 8000; t++) {
+      clk.tick(0.001f, t, false);
+      s1.tick(clk, d.seq, nullptr, {}, 0);
+      s2.tick(clk, d.seq2.s, nullptr, {}, 7);
+      max1 = s1.step() > max1 ? s1.step() : max1;
+      max2 = s2.step() > max2 ? s2.step() : max2;
+      differ += s1.step() != s2.step();
+      if (s2.step() == 2 && s2.gate(0)) assert(s2.note(0) == 45 + 7);
+    }
+    assert(max1 == 2 && max2 == 4 && differ > 1000);
+    printf("v3.22: %d settings survive copyPatchPart, two sequencers run apart\n", n);
+  }
+} v322Check;

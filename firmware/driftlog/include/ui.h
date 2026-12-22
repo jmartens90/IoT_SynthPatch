@@ -43,6 +43,7 @@ struct UiLive {
   float bpm = 120;          // master clock
   bool clockExt = false, clockRunning = true, beat = false;
   int seqStep = 0;          // sequencer
+  int seqStep2 = -1;        // sequencer 2, -1 = off
   uint8_t seqNote = 36;
   bool seqGate = false;
 
@@ -116,8 +117,11 @@ class UiHost {
     std::string name, cat;
     bool preset;
     int index;
+    int slot = -1;  // place in the patch list (v3.22), -1 = not in it
   };
   virtual std::vector<PatchEntry> patchList() = 0;
+  virtual void patchToggleInList(const PatchEntry &e) = 0;  // into / out of the patch list
+  virtual bool bipolar() = 0;  // the SW3 setting: true = -5..+5 V
   virtual void patchLoad(const PatchEntry &e) = 0;
   virtual std::string patchActive() = 0;  // name of the patch playing now ("" = none)
 };

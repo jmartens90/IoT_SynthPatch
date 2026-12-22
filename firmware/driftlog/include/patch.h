@@ -62,7 +62,7 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
     "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
-    "MIDI voice 2", "MIDI any", "Clock", "Sequencer", "Seq voice 2", "V/oct A", "V/oct B",
+    "MIDI voice 2", "MIDI any", "Clock", "Sequencer 1", "Sequencer 2", "V/oct A", "V/oct B",
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
@@ -71,7 +71,7 @@ constexpr const char *TRIG_NAMES[] = {
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
-    "MIDI voice 2", "MIDI any", "Clock", "Sequencer", "Seq voice 2", "V/oct A", "V/oct B",
+    "MIDI voice 2", "MIDI any", "Clock", "Sequencer 1", "Sequencer 2", "V/oct A", "V/oct B",
     "CV 1 end of rise", "CV 2 end of rise", "CV 3 end of rise", "CV 4 end of rise", "CV 5 end of rise",
     "CV 6 end of rise", "CV 7 end of rise", "CV 8 end of rise", "CV 1 end of cycle", "CV 2 end of cycle",
     "CV 3 end of cycle", "CV 4 end of cycle", "CV 5 end of cycle", "CV 6 end of cycle", "CV 7 end of cycle",
@@ -113,7 +113,7 @@ constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI v
 constexpr const char *OSC_SHAPE_NAMES[] = {"Sine", "Triangle", "Saw",   "Square", "Morph",
                                            "Wavefold", "FM",    "Sync",  "Swarm",  "Noise"};
 constexpr int OSC_SHAPE_COUNT = 10;
-constexpr const char *OSC_PITCH_NAMES[] = {"Fixed Hz", "MIDI voice 1", "MIDI voice 2", "Seq voice 1", "Seq voice 2"};
+constexpr const char *OSC_PITCH_NAMES[] = {"Fixed Hz", "MIDI voice 1", "MIDI voice 2", "Sequencer 1", "Sequencer 2"};
 constexpr const char *OSC_AMP_NAMES[] = {"Always on", "Module 1", "Module 2", "Module 3", "Module 4",
                                          "Module 5", "Module 6", "Module 7", "Module 8"};
 struct OscCfg {
@@ -284,15 +284,29 @@ constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "
 // v3.20: what each of the 8 buttons under the CV jacks does. "Mute" is the old behaviour.
 // Every button is also a trigger source ("Button n") and a cable source ("Button n", 0 or 1),
 // so a button can start an envelope, or act as a macro that turns several knobs at once.
-enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, OctaveUp, NextPatch, PrevPatch,
+enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, Transpose, NextPatch, PrevPatch,
+                               TransposeLatch,  // v3.22
                                COUNT };
 constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
                                           "Seq reset",      "Seq run / stop",    "Tap tempo",
-                                          "Octave up (held)", "Next patch",      "Previous patch"};
+                                          "Transpose (held)", "Next patch",      "Previous patch",
+                                          "Transpose (on / off)"};
 static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
 struct ButtonCfg {
   BtnFunc func = BtnFunc::Mute;
-  uint8_t pad[3] = {0, 0, 0};
+  int8_t semis = 12;  // v3.22, for the Transpose functions: how far, in semitones (12 = an octave)
+  uint8_t pad[2] = {0, 0};
+};
+
+// v3.22: a second, independent 16-step sequencer. While it is on it plays voice 2 (the trigger
+// "Sequencer 2", V/oct B on Seq, oscillator pitch "voice 2"). While it is off, voice 2 follows
+// sequencer 1 (the same steps, or the second voice of a song), as before.
+struct Seq2Cfg {
+  uint8_t on = 0;
+  uint8_t direction = 0;  // SEQ_DIR_NAMES
+  int8_t transpose = 0;   // semitones
+  uint8_t pad = 0;
+  SeqCfg s{16, DIV_DEFAULT, 50, 0, {48, 0, 0, 51, 0, 0, 55, 0, 48, 0, 0, 58, 0, 0, 55, 0}};
 };
 
 struct Settings {
@@ -315,7 +329,8 @@ struct Settings {
   OscCfg osc[2];            // v3.17, V/oct A / B as an oscillator
   OscTone tone[2];          // v3.18, their TIMBRE / COLOR knobs
   RhythmCfg rhythm[NUM_OUT];  // v3.19, Euclid / Drums / Logic
-  ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do. New settings go below, at the END.
+  ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do
+  Seq2Cfg seq2;               // v3.22, second sequencer. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -346,6 +361,7 @@ struct Settings {
     tone[0] = tone[1] = OscTone{};
     for (auto &r : rhythm) r = RhythmCfg{};
     for (auto &b : button) b = ButtonCfg{};
+    seq2 = Seq2Cfg{};
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
       port[i].jackMod = (uint8_t)i;
@@ -359,6 +375,33 @@ struct Settings {
     seq = SeqCfg{8, DIV_EIGHTH, 50, 0, {36, 48, 43, 46, 36, 0, 39, 41, 36, 48, 43, 46, 36, 0, 39, 41}};
   }
 };
+
+// The part of the settings that belongs to a patch (not the screen, WiFi or calibration).
+// The web page, patch loads and "New patch" all use this ONE list. Add every new patch setting
+// here too: until v3.22 there were two lists, and the one in ui_task.cpp missed the gate inputs,
+// the oscillators, the rhythm modules and the buttons, so changes from the web page got lost.
+// buttons = false keeps the button functions of `to`.
+inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
+  for (int i = 0; i < NUM_OUT; i++) {
+    to.out[i] = from.out[i];
+    to.port[i] = from.port[i];
+    to.rhythm[i] = from.rhythm[i];
+    if (buttons) to.button[i] = from.button[i];
+  }
+  for (int i = 0; i < NUM_MODS; i++) to.mods[i] = from.mods[i];
+  for (int o = 0; o < 2; o++) {
+    to.voct[o] = from.voct[o];
+    to.osc[o] = from.osc[o];
+    to.tone[o] = from.tone[o];
+  }
+  to.midi = from.midi;
+  to.clock = from.clock;
+  to.seq = from.seq;
+  to.play = from.play;
+  to.seq2 = from.seq2;
+  to.scale = from.scale;
+  to.gatein = from.gatein;
+}
 
 // Outputs J10, J11, J14, J15 are 0..10 V; J12, J13, J16, J17 are -5..+5 V (see pins / schematic).
 constexpr bool OUT_BIPOLAR[NUM_OUT] = {false, false, true, true, false, false, true, true};
