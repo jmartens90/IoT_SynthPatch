@@ -134,5 +134,22 @@ int main() {
     r.d.toggleRecord(r.clk, r.c);
     assert(r.c.steps == 64 && DrumSeq::get(r.c, 4, 4));
   }
+  {  // v3.26: patterns, and a bar of 3 beats
+    patch::Settings s;
+    assert(patch::patEmpty(s, 0) && patch::patStep(s, 0, 1) == 0);
+    s.drum.hit[0][0] = 1;
+    patch::patHits(s, 3)[2][1] = 4;
+    patch::patSteps(s, 3) = 32;
+    assert(patch::patStep(s, 0, 1) == 3 && patch::patStep(s, 3, 1) == 0 && patch::patStep(s, 0, -1) == 3);
+    DrumSeqCfg d = patch::drumWith(s, 3);
+    assert(d.steps == 32 && DrumSeq::get(d, 2, 10) && !DrumSeq::get(d, 0, 0));
+    Rig r;
+    r.d.setBar(3);
+    r.c.recBeats = 3;
+    r.run(100);
+    r.d.toggleRecord(r.clk, r.c);
+    r.hitAt(1510, 0);  // the second bar of 3/4 starts at 1500 ms
+    assert(r.d.state() == Rec::Recording && r.c.steps == 12);
+  }
   printf("all drumseq tests passed\n");
 }

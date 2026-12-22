@@ -4,7 +4,7 @@
 // are high; the engine plays the pads with that, and offers each lane as the trigger "Drum seq n".
 //
 // Recording works like in Ableton: press Record at any moment, it waits for the next downbeat (the
-// first beat of the next bar of 4/4), and from there every hit you play lands on the nearest step.
+// first beat of the next bar), and from there every hit you play lands on the nearest step.
 // It stops after recBeats beats, or when you press Record again (recBeats 0 = only then).
 //   - The pattern has hits already: the new ones are added while it keeps playing (overdub).
 //   - It is empty, or recNew is on: a new pattern, as long as what you record. Stopping by hand
@@ -22,7 +22,12 @@
 class DrumSeq {
  public:
   enum class Rec : uint8_t { Idle, Armed, Recording };
-  static constexpr int BAR = 96;  // ticks: 4 quarter notes of 24
+  void setBar(int beats) { bar_ = (beats < 1 ? 1 : beats) * 24; }  // quarter notes of 24 ticks
+  // Another pattern starts here: its step 1 falls on clock position `pos`
+  void startAt(double pos) {
+    origin_ = pos;
+    clearSkips();
+  }
 
   static bool get(const patch::DrumSeqCfg &c, int lane, int step) { return c.hit[lane][step >> 3] >> (step & 7) & 1; }
   static void put(patch::DrumSeqCfg &c, int lane, int step, bool on) {
@@ -46,7 +51,7 @@ class DrumSeq {
     rec_ = Rec::Armed;
     early_ = 0;
     // A clock that stands still at 0 begins with a downbeat: start right there
-    start_ = clk.pos() <= 0 ? 0 : (std::floor(clk.pos() / BAR) + 1) * BAR;
+    start_ = clk.pos() <= 0 ? 0 : (std::floor(clk.pos() / bar_) + 1) * bar_;
   }
   void cancel() { rec_ = Rec::Idle; }  // another patch was loaded
 
@@ -147,13 +152,14 @@ class DrumSeq {
     }
     done_ = true;
     if (!fresh_ || c.recBeats) return;
-    int bars = (int)std::floor((pos - start_) / BAR + 0.5);
-    int n = clampSteps((bars < 1 ? 1 : bars) * BAR / ticks(c));
+    int bars = (int)std::floor((pos - start_) / bar_ + 0.5);
+    int n = clampSteps((bars < 1 ? 1 : bars) * bar_ / ticks(c));
     for (int l = 0; l < patch::NUM_PADS; l++)
       for (int s = n; s < patch::DRUM_STEPS; s++) put(c, l, s, false);
     c.steps = (uint8_t)n;
   }
 
+  int bar_ = 96;  // ticks in a bar
   Rec rec_ = Rec::Idle;
   double start_ = 0, origin_ = 0, last_ = 0;  // clock positions, in ticks
   int64_t skip_[patch::NUM_PADS] = {-1, -1, -1, -1, -1, -1, -1, -1};

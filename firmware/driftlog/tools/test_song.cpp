@@ -46,5 +46,56 @@ int main() {
   // no song loaded: silent
   q.tick(clk, c, nullptr);
   assert(!q.gate(0) && !q.gate(1));
+  // v3.26 the inputs. 120 BPM, steps of 1/16 = 125 ms; `at(ms)` runs up to ms and gives the step
+  auto rig = [&](bool cont, auto body) {
+    TempoClock ck;
+    ck.setBpm(120);
+    Sequencer s;
+    patch::SeqCfg sc{8, 11, 50, 0, {}};
+    sc.div = 14;
+    for (auto &n : sc.note) n = 40;
+    Sequencer::Inputs in;
+    in.patched = true;
+    in.cont = cont;
+    in.run = false;
+    int ms = 0;
+    auto at = [&](int until) {
+      for (; ms < until; ms++) {
+        ck.tick(0.001f, ms + 1, false);
+        s.tick(ck, sc, nullptr, {}, 0, in);
+      }
+      return s.step();
+    };
+    body(in, at, s);
+  };
+  rig(false, [](auto &in, auto at, Sequencer &s) {  // start = from step 1
+    at(1010);
+    assert(!s.gate());  // stands still while run is low
+    in.run = true;
+    at(1015);
+    assert(s.step() == 0 && s.gate());  // a start just after the beat plays at once
+    assert(at(1255) == 2);
+    in.run = false;
+    at(2000);
+    assert(!s.gate());
+    in.run = true;
+    assert(at(2130) == 1);  // 2000 = step 1 again, 2125 = step 2
+  });
+  rig(true, [](auto &in, auto at, Sequencer &) {  // start = continue
+    in.run = true;
+    at(1);
+    assert(at(255) == 2);
+    in.run = false;
+    assert(at(990) == 2);
+    in.run = true;
+    assert(at(1005) == 3);
+    in.reverse = true;
+    assert(at(1130) == 2 && at(1255) == 1 && at(1380) == 0 && at(1505) == 7);
+    in.reset = true;  // in reverse a reset goes to the last step
+    in.reverse = false;
+    assert(at(1510) == 0);
+    in.reset = false;
+    assert(at(1630) == 1);
+  });
   printf("all song tests passed\n");
 }

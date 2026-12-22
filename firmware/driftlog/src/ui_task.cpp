@@ -229,6 +229,7 @@ static UiLive collect() {
   l.seqStep = m.seqStep;
   l.seqStep2 = m.seqStep2;
   l.drumStep = m.drumStep;
+  l.drumPat = m.drumPat;
   l.rec = m.rec;
   l.recBeat = m.recBeat;
   l.seqNote = m.seqNote;
@@ -363,10 +364,13 @@ static void task(void *) {
     }
     {  // v3.25: a drum recording just ended: it becomes part of the patch
       patch::DrumSeqCfg d;
-      if (modengine::takeDrums(d)) {
-        d.recBeats = cfg.drum.recBeats;  // may have changed meanwhile
-        d.recNew = cfg.drum.recNew;
-        cfg.drum = d;
+      int p = 0;
+      if (modengine::takeDrums(d, p)) {  // only the pattern: the other settings may have changed meanwhile
+        auto &h = patch::patHits(cfg, p);
+        for (int l = 0; l < patch::NUM_PADS; l++)
+          for (int b = 0; b < patch::DRUM_STEPS / 8; b++) h[l][b] = d.hit[l][b];
+        patch::patSteps(cfg, p) = d.steps;
+        cfg.drum.on = d.on;
         webpatch::markModified();
         host.settingsChanged(cfg);
       }

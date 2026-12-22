@@ -77,7 +77,7 @@ void forEachField(patch::Settings &s, F f) {
     PortCfg &pc = s.port[i];  // v3.14 ports: jack n plays ..., module n's retrigger / cycle / level
     f(k("jack"), Field{Field::U8, &pc.jackMod, 0, JACK_NOTHING, MODULE_NAMES});
     f(k("jackout"), Field{Field::U8, &pc.jackOut, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
-    f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT - 1, RETRIG_NAMES});
+    f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT, RETRIG_NAMES});
     f(k("cycle"), Field{Field::U8, &pc.cycle, 0, 1});
     f(k("level"), Field{Field::F32, &pc.level, 0.0f, 1.0f});
     RhythmCfg &r = s.rhythm[i];  // v3.19 Euclid / Drums / Logic
@@ -129,6 +129,36 @@ void forEachField(patch::Settings &s, F f) {
     snprintf(key, sizeof(key), "drum.%d", i + 1);
     f(key, Field{Field::Steps, d.hit[i], 0, 1});
   }
+  for (int i = 0; i < 2; i++) {  // v3.26 the sequencers' inputs: "seq.run", "seq2.dir_in" ...
+    SeqPortCfg &sp = s.seqPort[i];
+    auto k = [&](const char *name) {
+      snprintf(key, sizeof(key), "%s.%s", i ? "seq2" : "seq", name);
+      return key;
+    };
+    f(k("run"), Field{Field::U8, &sp.run, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("dir_in"), Field{Field::U8, &sp.dir, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("reset"), Field{Field::U8, &sp.reset, 0, TRIG_COUNT - 1, TRIG_NAMES});
+    f(k("start"), Field{Field::U8, &sp.cont, 0, 1, SEQ_START_NAMES});
+  }
+  DrumBankCfg &bk = s.bank;  // v3.26 drum sequencer: inputs, and patterns 2..8 ("pat2.1" = lane 1)
+  f("drum.next", Field{Field::U8, &bk.next, 0, TRIG_COUNT - 1, TRIG_NAMES});
+  f("drum.prev", Field{Field::U8, &bk.prev, 0, TRIG_COUNT - 1, TRIG_NAMES});
+  f("drum.mutemode", Field{Field::U8, &bk.muteMode, 0, 1, MUTE_MODE_NAMES});
+  f("drum.mutes", Field{Field::U8, &bk.mutes, 0, 255});
+  f("drum.pattern", Field{Field::U8, &bk.pattern, 0, DRUM_PATTERNS - 1});
+  for (int i = 0; i < NUM_PADS; i++) {
+    snprintf(key, sizeof(key), "drum.mute%d", i + 1);
+    f(key, Field{Field::U8, &bk.mute[i], 0, TRIG_COUNT - 1, TRIG_NAMES});
+  }
+  for (int p = 1; p < DRUM_PATTERNS; p++) {
+    snprintf(key, sizeof(key), "pat%d.steps", p + 1);
+    f(key, Field{Field::U8, &bk.steps[p - 1], 1, DRUM_STEPS});
+    for (int i = 0; i < NUM_PADS; i++) {
+      snprintf(key, sizeof(key), "pat%d.%d", p + 1, i + 1);
+      f(key, Field{Field::Steps, bk.hit[p - 1][i], 0, 1});
+    }
+  }
+  f("clock.beats", Field{Field::U8, &s.bar.beats, 1, 16});
   f("scale.key", Field{Field::U8, &s.scale.key, 0, 11, scale::KEY_NAMES});
   f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
   f("scale.midi", Field{Field::U8, &s.scale.snapMidi, 0, 1});

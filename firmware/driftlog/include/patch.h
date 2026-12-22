@@ -31,12 +31,13 @@ enum class OutMode : uint8_t {
   Euclid,      // v3.19: Euclidean rhythm on the clock (RhythmCfg: steps, hits, rotate, chance, ratchet)
   Drums,       // v3.19: a drum part from a map of styles (RhythmCfg: voice, map, fill)
   Logic,       // v3.19: two gates in, one out (RhythmCfg: op, input B, chance, level)
+  Noise,       // v3.26: white noise (offset +- depth, a new value every ms), e.g. into an S&H
   COUNT
 };
 constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
                                           "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
-                                          "S&H random", "Euclid", "Drums",  "Logic"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC"};
+                                          "S&H random", "Euclid", "Drums",  "Logic", "Noise"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE"};
 
 // Note lengths, in MIDI clock ticks (24 ticks = one quarter note).
 // "." = dotted (1.5x), "T" = triplet (2/3x). Longest first.
@@ -64,7 +65,11 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                                     // closed hat, open hat), so one module can play four pads
                   TRIG_DSEQ1 = 54,  // v3.25: the 8 lanes of the drum sequencer (drumseq.h)
                   TRIG_NONE = 62,   // v3.25.1: nothing plugged in, so a new module needs no gate jack
-                  TRIG_COUNT = 63;
+                  TRIG_DOWNBEAT = 63,  // v3.26: the first beat of every bar (BarCfg), then the clock at
+                  TRIG_CLKDIV1 = 64,   // fixed note lengths (CLKDIV_TICKS): the outputs of the clock block
+                  TRIG_COUNT = 72;
+constexpr uint16_t CLKDIV_TICKS[] = {384, 48, 24, 12, 6, 3, 8, 4};
+static_assert(TRIG_CLKDIV1 + sizeof(CLKDIV_TICKS) / sizeof(CLKDIV_TICKS[0]) == TRIG_COUNT, "a source per clock output");
 // v3.16: "Audio in L / R" = high while the audio on that input is louder than the threshold
 // (GateInCfg::audioThr, in volts peak-to-peak). A drum loop or a plucked VCO can start envelopes.
 constexpr const char *TRIG_NAMES[] = {
@@ -78,7 +83,8 @@ constexpr const char *TRIG_NAMES[] = {
     "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
-    "Drum seq 7", "Drum seq 8", "None"};
+    "Drum seq 7", "Drum seq 8", "None",
+    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -91,8 +97,9 @@ constexpr const char *RETRIG_NAMES[] = {
     "CV 5 high", "CV 6 high", "CV 7 high", "CV 8 high",
     "Drums kick", "Drums snare", "Drums closed hat", "Drums open hat",
     "Drum seq 1", "Drum seq 2", "Drum seq 3", "Drum seq 4", "Drum seq 5", "Drum seq 6",
-    "Drum seq 7", "Drum seq 8"};
-static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT, "None + a name per real trigger source");
+    "Drum seq 7", "Drum seq 8", "None",  // = trigger 62 + 1: also nothing
+    "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T"};
+static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
 constexpr const char *SHAPE_NAMES[] = {"Sine", "Triangle", "Saw", "Square"};  // same order as Lfo.cpp
@@ -115,8 +122,15 @@ struct OutCfg {
 // What a V/oct output (J23 = A, J22 = B) does.
 // v3.23 "Samples": the jack plays drum samples from the SD card (see SampleCfg). It took the place
 // of the v3.17 oscillator, so a saved patch that used that one now gives a silent sample jack.
-enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples, COUNT };
-constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples"};
+enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples,
+                                Seq1, Seq2,  // v3.26: that sequencer, on either jack ("Sequencer" = 1 on A, 2 on B)
+                                COUNT };
+constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples",
+                                          "Sequencer 1", "Sequencer 2"};
+// Which sequencer voice (1 or 2) V/oct jack o (0 = A, 1 = B) plays, 0 = none
+inline int voctSeq(VoctFunc f, int o) {
+  return f == VoctFunc::Seq ? o + 1 : f == VoctFunc::Seq1 ? 1 : f == VoctFunc::Seq2 ? 2 : 0;
+}
 
 // v3.19: the rhythm and logic modes (rhythm.h). One per output.
 //   Euclid: `hits` spread over `steps`, moved by `rotate`, each step = the output's note length
@@ -326,6 +340,34 @@ struct DrumSeqCfg {
   uint8_t hit[NUM_PADS][DRUM_STEPS / 8] = {};  // one bit per step
 };
 
+// v3.26 inputs of the two step sequencers. Each one is a trigger source (TRIG_...), TRIG_NONE = open.
+//   run:   the sequencer only plays while this is high
+//   dir:   while this is high it walks the other way (forward <-> backward)
+//   reset: back to the first step
+constexpr const char *SEQ_START_NAMES[] = {"From step 1", "Where it stopped"};
+struct SeqPortCfg {
+  uint8_t run = TRIG_NONE, dir = TRIG_NONE, reset = TRIG_NONE;
+  uint8_t cont = 0;  // SEQ_START_NAMES: what a new start with `run` does
+};
+
+// v3.26 the drum sequencer has 8 patterns. Pattern 1 is DrumSeqCfg itself, 2..8 are here.
+constexpr int DRUM_PATTERNS = 8;
+constexpr const char *MUTE_MODE_NAMES[] = {"While high", "On / off"};
+struct DrumBankCfg {
+  uint8_t next = TRIG_NONE, prev = TRIG_NONE;  // to the next / previous pattern that has hits
+  uint8_t muteMode = 0;  // MUTE_MODE_NAMES: a lane is muted while its input is high, or every trigger flips it
+  uint8_t mutes = 0;     // lanes muted by hand (one bit per lane)
+  uint8_t mute[NUM_PADS] = {TRIG_NONE, TRIG_NONE, TRIG_NONE, TRIG_NONE, TRIG_NONE, TRIG_NONE, TRIG_NONE, TRIG_NONE};
+  uint8_t pattern = 0;   // the pattern it starts with, 0..7
+  uint8_t steps[DRUM_PATTERNS - 1] = {16, 16, 16, 16, 16, 16, 16};
+  uint8_t hit[DRUM_PATTERNS - 1][NUM_PADS][DRUM_STEPS / 8] = {};
+};
+
+struct BarCfg {
+  uint8_t beats = 4;  // quarter notes in a bar: where the downbeat is
+  uint8_t pad[3] = {0, 0, 0};
+};
+
 struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
@@ -350,7 +392,10 @@ struct Settings {
   Seq2Cfg seq2;               // v3.22, second sequencer
   ButtonCfg gateFn[NUM_OUT];  // v3.23, what the gate inputs do besides triggering
   SampleCfg pads[NUM_PADS];   // v3.23, drum samples
-  DrumSeqCfg drum;            // v3.25, drum sequencer. New settings go below, at the END.
+  DrumSeqCfg drum;            // v3.25, drum sequencer (pattern 1)
+  SeqPortCfg seqPort[2];      // v3.26, inputs of sequencer 1 and 2
+  DrumBankCfg bank;           // v3.26, inputs and patterns 2..8 of the drum sequencer
+  BarCfg bar;                 // v3.26, the measure. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -384,6 +429,9 @@ struct Settings {
       g.func = BtnFunc::None;
     }
     drum = DrumSeqCfg{};
+    seqPort[0] = seqPort[1] = SeqPortCfg{};
+    bank = DrumBankCfg{};
+    bar = BarCfg{};
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
       pads[i].trigger = (uint8_t)i;
@@ -426,8 +474,43 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.play = from.play;
   to.seq2 = from.seq2;
   to.drum = from.drum;
+  to.seqPort[0] = from.seqPort[0];
+  to.seqPort[1] = from.seqPort[1];
+  to.bank = from.bank;
+  to.bar = from.bar;
   to.scale = from.scale;
   to.gatein = from.gatein;
+}
+
+// Pattern p (0..7) of the drum sequencer, wherever it is stored
+inline uint8_t (&patHits(Settings &s, int p))[NUM_PADS][DRUM_STEPS / 8] {
+  return p > 0 && p < DRUM_PATTERNS ? s.bank.hit[p - 1] : s.drum.hit;
+}
+inline uint8_t &patSteps(Settings &s, int p) {
+  return p > 0 && p < DRUM_PATTERNS ? s.bank.steps[p - 1] : s.drum.steps;
+}
+// The drum sequencer's settings with pattern p in them: what the engine plays
+inline DrumSeqCfg drumWith(Settings &s, int p) {
+  DrumSeqCfg d = s.drum;
+  auto &h = patHits(s, p);
+  for (int l = 0; l < NUM_PADS; l++)
+    for (int b = 0; b < DRUM_STEPS / 8; b++) d.hit[l][b] = h[l][b];
+  d.steps = patSteps(s, p);
+  return d;
+}
+inline bool patEmpty(Settings &s, int p) {
+  for (auto &l : patHits(s, p))
+    for (uint8_t b : l)
+      if (b) return false;
+  return true;
+}
+// From pattern p to the next one (dir 1) or the previous one (dir -1) that has hits
+inline int patStep(Settings &s, int p, int dir) {
+  for (int k = 1; k < DRUM_PATTERNS; k++) {
+    const int q = ((p + dir * k) % DRUM_PATTERNS + DRUM_PATTERNS) % DRUM_PATTERNS;
+    if (!patEmpty(s, q)) return q;
+  }
+  return p;
 }
 
 // Outputs J10, J11, J14, J15 are 0..10 V; J12, J13, J16, J17 are -5..+5 V (see pins / schematic).
@@ -443,7 +526,7 @@ constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J11", "J12", "J13", "J14", "J
 inline bool autoSeqEnvelopes(Settings &s, const VoctFunc before[2]) {
   bool changed = false;
   for (int o = 0; o < 2; o++) {
-    if (s.voct[o] != VoctFunc::Seq || before[o] == VoctFunc::Seq || s.out[o].mode != OutMode::Off) continue;
+    if (!voctSeq(s.voct[o], o) || voctSeq(before[o], o) || s.out[o].mode != OutMode::Off) continue;
     OutCfg &e = s.out[o];
     e.mode = OutMode::Envelope;
     e.trigger = o == 0 ? TRIG_VOCTA : TRIG_VOCTB;
@@ -466,7 +549,7 @@ inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter f
                                       o.mode == OutMode::SampleHold));
 }
 inline bool swings(OutMode m) {  // goes up and down around the middle of the output's range
-  return m == OutMode::Lfo || m == OutMode::LfoGated || m == OutMode::SampleHold;
+  return m == OutMode::Lfo || m == OutMode::LfoGated || m == OutMode::SampleHold || m == OutMode::Noise;
 }
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||

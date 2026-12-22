@@ -561,7 +561,14 @@ void begin(WebServer &server) {
   });
   server.on("/api/drumrec", HTTP_GET, [] {
     modengine::Live l = modengine::live();
-    srv->send(200, "text/plain", String(l.rec) + " " + String(l.recBeat) + " " + String(modengine::drumTakes()));
+    srv->send(200, "text/plain", String(l.rec) + " " + String(l.recBeat) + " " + String(modengine::drumTakes()) +
+                                      " " + String(l.drumPat));
+  });
+  server.on("/api/drumpat", HTTP_POST, [] {  // v3.26: play pattern p = 1..8, from the next bar
+    int p = srv->arg("p").toInt();
+    if (p < 1 || p > patch::DRUM_PATTERNS) return srv->send(400, "text/plain", "p = 1..8");
+    modengine::drumPattern(p - 1);
+    srv->send(200, "text/plain", "ok");
   });
   server.on("/api/mute", HTTP_POST, [] {  // the same as pressing that mute button
     int i = srv->arg("i").toInt();

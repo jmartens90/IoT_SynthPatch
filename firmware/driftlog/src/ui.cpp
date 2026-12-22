@@ -45,6 +45,7 @@ static uint16_t modeColour(OutMode m) {
   switch (m) {
     case OutMode::Lfo:
     case OutMode::LfoGated:
+    case OutMode::Noise:
     case OutMode::SampleHold: return col::LFO;
     case OutMode::Envelope: return col::ENV;
     case OutMode::Gate:
@@ -241,7 +242,7 @@ class HomePage : public Page {
     }
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
-    ui.push(f == VoctFunc::Drift ? ui.driftPage() : f == VoctFunc::Seq ? ui.seqPage()
+    ui.push(f == VoctFunc::Drift ? ui.driftPage() : voctSeq(f, sel_ - NUM_OUT) ? ui.seqPage()
             : f == VoctFunc::Samples ? ui.samplesPage() : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
@@ -483,7 +484,14 @@ class HomePage : public Page {
 
   void drawVoct(Canvas &c, const UiLive &l, const Settings &s, int o) {
     c.text(10, 30, o == 0 ? "V/OCT A" : "V/OCT B", col::TEXT, Font::Big);
-    if (s.voct[o] == VoctFunc::Seq) {
+    if (const int sq = voctSeq(s.voct[o], o); sq == 2 && s.seq2.on) {  // v3.26: the live note is of sequencer 1
+      c.text(Canvas::W - 10, 40, "SEQUENCER 2", col::ACCENT, Font::Small, Align::Right);
+      const int st = l.seqStep2 >= 0 && l.seqStep2 < SEQ_MAX ? l.seqStep2 : 0;
+      const uint8_t n = s.seq2.s.note[st];
+      c.text(Canvas::W / 2, 100, n ? noteName(n) : "-", col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "step " + std::to_string(st + 1), col::DIM, Font::Small, Align::Center);
+      return;
+    } else if (sq) {
       c.text(Canvas::W - 10, 40, "SEQUENCER", col::ACCENT, Font::Small, Align::Right);
       c.text(Canvas::W / 2, 100, noteName(l.seqNote), l.seqGate ? col::ACCENT : col::TEXT, Font::Big, Align::Center);
       c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
@@ -583,7 +591,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Note length", names(DIV_NAMES), [o] { return (int)o->div; },
                                  [o](int v) { o->div = (uint8_t)v; }))->showIf([o] { return usesDiv(*o); });
     // Depth and offset: the LFO's swing, or the range of a sample & hold (offset +- depth)
-    auto swing = is({OutMode::Lfo, OutMode::LfoGated, OutMode::SampleHold});
+    auto swing = is({OutMode::Lfo, OutMode::LfoGated, OutMode::SampleHold, OutMode::Noise});
     add(std::make_unique<Number>("Depth (peak)", [o] { return o->depth; }, [o](float v) { o->depth = v; }, 0.0f, 5.0f,
                                  0.1f, S::Linear, "V", 1))->showIf(swing);
     add(std::make_unique<Number>("Offset", [o] { return o->offset; }, [o](float v) { o->offset = v; }, -5.0f, 5.0f,
@@ -727,6 +735,9 @@ class ClockPage : public MenuPage {
                                  [k](int v) { k->source = (ClockSrc)v; }));
     add(std::make_unique<Number>("Tempo", [k] { return k->bpm; }, [k](float v) { k->bpm = v; }, 20, 300, 1,
                                  Number::Scale::Linear, "BPM", 0));
+    BarCfg *b = &ui.settings().bar;  // v3.26
+    add(std::make_unique<Number>("Beats per bar", [b] { return (float)b->beats; }, [b](float v) { b->beats = (uint8_t)v; },
+                                 1, 16, 1, Number::Scale::Linear, "", 0));
     // v3.16: the gate inputs as clock, reset and run (a gate can still trigger modules too)
     GateInCfg *g = &ui.settings().gatein;
     add(std::make_unique<Choice>("Clock in", names(GATE_SEL_NAMES), [g] { return (int)g->clock; },
@@ -833,6 +844,18 @@ static void addSteps(MenuPage &p, SeqCfg *q) {
   }
 }
 
+// v3.26 the inputs of a sequencer: any trigger source, None = open
+static void addSeqPorts(MenuPage &m, SeqPortCfg *p) {
+  auto trig = [&](const char *name, uint8_t *v) {
+    m.add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+  };
+  trig("Run in", &p->run);
+  m.add(std::make_unique<Choice>("Start plays", names(SEQ_START_NAMES), [p] { return (int)p->cont; },
+                                 [p](int v) { p->cont = (uint8_t)v; }))->showIf([p] { return p->run != TRIG_NONE; });
+  trig("Reverse in", &p->dir);
+  trig("Reset in", &p->reset);
+}
+
 class SeqPage : public MenuPage {
  public:
   explicit SeqPage(Ui &ui) : MenuPage("Sequencer 1") {
@@ -855,6 +878,7 @@ class SeqPage : public MenuPage {
                                  [pl](int v) { pl->direction = (uint8_t)v; }));
     add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
                                  [pl] { return (int)pl->keyTranspose; }, [pl](int v) { pl->keyTranspose = (uint8_t)v; }));
+    addSeqPorts(*this, &ui.settings().seqPort[0]);
     addSteps(*this, q);
   }
 
@@ -880,6 +904,7 @@ class Seq2Page : public MenuPage {
                                  [t](float v) { t->transpose = (int8_t)v; }, -24, 24, 1, Number::Scale::Linear, "st", 0));
     add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [t] { return (int)t->direction; },
                                  [t](int v) { t->direction = (uint8_t)v; }));
+    addSeqPorts(*this, &ui.settings().seqPort[1]);
     addSteps(*this, q);
   }
 
@@ -895,48 +920,66 @@ class Seq2Page : public MenuPage {
 class DrumPage : public MenuPage {
  public:
   explicit DrumPage(Ui &ui) : MenuPage("Drum sequencer") {
-    DrumSeqCfg *d = &ui.settings().drum;
-    cfg_ = d;
+    Settings *s = &ui.settings();
+    DrumSeqCfg *d = &s->drum;
+    DrumBankCfg *b = &s->bank;
+    set_ = s;
     auto num = [](uint8_t *v) { return [v] { return (float)*v; }; };
     auto setNum = [](uint8_t *v) { return [v](float x) { *v = (uint8_t)x; }; };
     add(std::make_unique<Action>("Record / stop", [](Ui &u) { u.host().drumRecord(); }));
     add(std::make_unique<Choice>("Drum sequencer", std::vector<std::string>{"Off", "On"}, [d] { return (int)d->on; },
                                  [d](int v) { d->on = (uint8_t)v; }));
+    add(std::make_unique<Number>("Pattern", [b] { return b->pattern + 1.0f; },
+                                 [b](float v) { b->pattern = (uint8_t)(v - 1); }, 1, DRUM_PATTERNS, 1,
+                                 Number::Scale::Linear, "", 0));
     add(std::make_unique<Number>("Record beats", num(&d->recBeats), setNum(&d->recBeats), 0, 64, 4,
                                  Number::Scale::Linear, "", 0));
     add(std::make_unique<Action>("  0 = until you stop it", [](Ui &) {}));
     add(std::make_unique<Choice>("Recording", std::vector<std::string>{"adds", "starts new"},
                                  [d] { return (int)d->recNew; }, [d](int v) { d->recNew = (uint8_t)v; }));
-    add(std::make_unique<Number>("Steps", num(&d->steps), setNum(&d->steps), 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Steps", [s, b] { return (float)patSteps(*s, b->pattern); },
+                                 [s, b](float v) { patSteps(*s, b->pattern) = (uint8_t)v; }, 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
     add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [d] { return (int)d->div; },
                                  [d](int v) { d->div = (uint8_t)v; }));
     add(std::make_unique<Choice>("Plays the pads", std::vector<std::string>{"No", "Yes"}, [d] { return (int)d->pads; },
                                  [d](int v) { d->pads = (uint8_t)v; }));
-    add(std::make_unique<Action>("Clear the pattern", [d](Ui &u) {
-      for (auto &lane : d->hit)
-        for (auto &b : lane) b = 0;
+    add(std::make_unique<Action>("Clear the pattern", [s, b](Ui &u) {
+      for (auto &lane : patHits(*s, b->pattern))
+        for (auto &x : lane) x = 0;
       u.changed();
     }));
+    auto trig = [&](const std::string &name, uint8_t *v) {  // v3.26 the inputs
+      add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+    };
+    trig("Next pattern in", &b->next);
+    trig("Prev. pattern in", &b->prev);
+    add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
+                                 [b](int v) { b->muteMode = (uint8_t)v; }));
+    for (int k = 0; k < NUM_PADS; k++) trig("Mute " + std::to_string(k + 1) + " in", &b->mute[k]);
   }
 
  protected:
   int header(Canvas &c, const UiLive &l, int y) override {
-    const int n = cfg_->steps < 1 ? 1 : cfg_->steps, w = (Canvas::W - 12) / n;
+    // the pattern that plays, or the chosen one while it stands still
+    const int p = l.drumStep >= 0 ? l.drumPat : set_->bank.pattern;
+    const auto &hit = patHits(*set_, p);
+    const int len = patSteps(*set_, p), n = len < 1 ? 1 : len, w = (Canvas::W - 12) / n;
     for (int s = 0; s < n; s++) {
       if (s == l.drumStep) c.fillRect(6 + s * w, y + 2, w - 1, 40, col::LINE);
       for (int k = 0; k < NUM_PADS; k++) {
-        const bool on = cfg_->hit[k][s >> 3] >> (s & 7) & 1;
+        const bool on = hit[k][s >> 3] >> (s & 7) & 1;
         if (on) c.fillRect(6 + s * w, y + 3 + k * 5, w > 2 ? w - 1 : 1, 4, s == l.drumStep ? col::ACCENT : col::TEXT);
         else if (s % 4 == 0) c.fillRect(6 + s * w, y + 5 + k * 5, 1, 1, col::DIM);
       }
     }
+    c.text(6, y + 45, "pattern " + std::to_string(p + 1), col::DIM, Font::Small);
     if (l.rec) c.text(Canvas::W / 2, y + 45, recText(l), col::BAD, Font::Small, Align::Center);
     c.hline(0, y + 62, Canvas::W, col::LINE);
     return 65;
   }
 
  private:
-  const DrumSeqCfg *cfg_;
+  Settings *set_;
 };
 
 // ---------------------------------------------------------------- VCO calibration

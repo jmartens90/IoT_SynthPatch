@@ -27,8 +27,14 @@ class Sequencer {
  public:
   // song = the loaded song, or nullptr (then "Song" plays nothing)
   // play = transpose / direction, keyT = semitones from a MIDI key (0 = none)
-  void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play = {},
-            int keyT = 0) {
+  // in = the inputs (v3.26). While none of them is patched the step comes straight from the clock.
+  struct Inputs {
+    bool patched = false;  // something is plugged into run, direction or reset
+    bool run = true, reverse = false, reset = false;  // levels
+    bool cont = false;     // a new start goes on where it stopped, instead of from step 1
+  };
+  void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play, int keyT,
+            const Inputs &in) {
     t_ = play.transpose + keyT;
     bool useSong = c.source == 1;
     if (useSong && !song) {  // Song chosen, but none loaded: silence
@@ -38,17 +44,19 @@ class Sequencer {
     uint8_t divIdx = useSong ? song->div : c.div;
     uint16_t div = patch::DIV_TICKS[divIdx < patch::DIV_COUNT ? divIdx : patch::DIV_DEFAULT];
     int steps = useSong ? song->steps : (c.steps < 1 ? 1 : (c.steps > patch::SEQ_MAX ? patch::SEQ_MAX : c.steps));
-    int st = position(clk.count(div), steps, play.direction);
-    bool newStep = st != step_;
+    const bool playing = clk.running() && follow(clk, div, in);
+    int st = wait_ ? step_ < 0 ? 0 : step_ % steps : position(n_, steps, play.direction);
+    // (counted, not compared: a sequence of 1 step also plays a new note every step)
+    bool newStep = st != step_ || fired_;
     step_ = st;
-    float ph = clk.phase(div);
+    float ph = clk.phase(div) - late_;  // a start just after the beat still gives a whole note
     for (int k = 0; k < 2; k++) {
       Voice &v = v_[k];
       uint8_t x, next;
       if (useSong) {
         int kk = song->voices > 1 ? k : 0;
         x = song->v[kk][step_];
-        next = play.direction == 0 ? song->v[kk][(step_ + 1) % steps] : 0;  // ties only make sense forward
+        next = play.direction == 0 && !in.reverse ? song->v[kk][(step_ + 1) % steps] : 0;  // ties only make sense forward
       } else {
         x = c.note[step_];  // 16 steps: every note is a new note
         next = 0;
@@ -57,9 +65,14 @@ class Sequencer {
       // Held into the next step (a tie follows): the gate stays high to the end of this step.
       bool held = Song::isTie(next) && Song::noteOf(next) == Song::noteOf(x);
       // (The last step of a long note is like any other step: gateLen of it.)
-      v.gate = clk.running() && x && (held || ph < c.gateLen / 100.0f);
-      v.retrig = newStep && Song::isNew(x) && clk.running();
+      v.gate = playing && x && (held || ph < c.gateLen / 100.0f);
+      v.retrig = newStep && Song::isNew(x) && playing;
     }
+  }
+  void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play = {},
+            int keyT = 0) {  // nothing patched into the inputs
+    Inputs none;
+    tick(clk, c, song, play, keyT, none);
   }
   int step() const { return step_; }
   uint8_t note(int k = 0) const {  // MIDI note, transposed
@@ -68,7 +81,10 @@ class Sequencer {
   }
   // Which step plays at clock count `pos`: forward, backward, ping-pong (1 2 3 4 3 2 1 2 ...)
   // or random. Random comes from a hash of the count, so it stays on one step for the whole step.
-  static int position(uint32_t pos, int n, uint8_t dir) {
+  // `at` goes below 0 when the direction input turns the walk around.
+  static int position(int64_t at, int n, uint8_t dir) {
+    const int64_t period = dir == 2 ? (n < 2 ? 1 : 2 * n - 2) : n;
+    const uint32_t pos = dir == 3 ? (uint32_t)at : (uint32_t)(((at % period) + period) % period);
     switch (dir) {
       case 1: return n - 1 - (int)(pos % n);
       case 2: {
@@ -91,6 +107,50 @@ class Sequencer {
     uint8_t note = 36;
     bool gate = false, retrig = false;
   };
+  // Keeps n_, "how many steps are we from step 1". Returns false while the run input holds it still.
+  // A start or reset in the first half of a clock step plays at once (a gate or a finger is always a
+  // bit late); in the second half it waits for the next clock step. So it always stays on the beat.
+  bool follow(const TempoClock &clk, uint16_t div, const Inputs &in) {
+    const int64_t k = clk.count(div);
+    fired_ = false;
+    if (!in.patched) {
+      n_ = k;
+      last_ = k;
+      wait_ = false;
+      late_ = 0;
+      runWas_ = in.run;
+      resetWas_ = in.reset;
+      return true;
+    }
+    const bool started = in.run && !runWas_, reset = in.reset && !resetWas_;
+    runWas_ = in.run;
+    resetWas_ = in.reset;
+    if (reset || k < last_) first_ = true;        // k < last_: the clock itself was reset
+    if (started) first_ = !in.cont || first_;
+    const bool tick = k != last_;
+    int64_t moved = k > last_ ? k - last_ : 1;
+    last_ = k;
+    if (tick) late_ = 0;
+    if (!in.run) {
+      wait_ = false;
+      return false;
+    }
+    if (started || reset) wait_ = true;
+    if (wait_ && !tick && clk.phase(div) >= 0.5f) return false;  // too late for this one: the next
+    if (wait_ || (first_ && tick)) {  // play now: step 1, or the one after the last
+      if (wait_ && !tick) late_ = clk.phase(div);
+      n_ = first_ ? (in.reverse ? -1 : 0) : n_ + (in.reverse ? -1 : 1);
+      first_ = wait_ = false;
+      fired_ = true;
+    } else if (tick) {
+      n_ += in.reverse ? -moved : moved;
+      fired_ = true;
+    }
+    return true;
+  }
+  int64_t n_ = 0, last_ = 0;
+  float late_ = 0;
+  bool wait_ = false, first_ = false, fired_ = false, runWas_ = true, resetWas_ = false;
   int step_ = -1;
   int t_ = 0;  // transpose now
   Voice v_[2];

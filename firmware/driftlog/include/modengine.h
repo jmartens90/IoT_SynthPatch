@@ -53,6 +53,8 @@ struct Live {
   int seqStep;                // sequencer step now (0..15)
   int seqStep2;               // sequencer 2, -1 = it is off
   int drumStep;               // drum sequencer step, -1 = not playing
+  uint8_t drumPat;            // v3.26: the pattern that plays, 0..7
+  uint8_t drumMuted;          // lanes that are muted now (bits)
   uint8_t rec;                // drum recording: 0 = no, 1 = waits for the downbeat, 2 = records
   int recBeat;                // beats until it starts, or beats recorded
   uint8_t seqNote;
@@ -80,7 +82,8 @@ int takeSelect(bool &byButton);
 // takes it from here into the settings (true = there was one).
 void drumRecord();        // the same as the Record button
 void drumRecordCancel();  // another patch is coming
-bool takeDrums(patch::DrumSeqCfg &out);
+bool takeDrums(patch::DrumSeqCfg &out, int &pattern);  // pattern = 0..7, the one that was recorded into
+void drumPattern(int p);  // v3.26: go to pattern p (0..7) at the next bar
 uint32_t drumTakes();     // counts recordings, so the web page knows when to fetch the new pattern
 int takePatchStep();  // v3.20: +n / -n Next / Previous patch presses since the last call (then 0)
 

@@ -96,6 +96,8 @@ class TempoClock {
 
   // Helpers for a note length of `div` ticks:
   bool pulse(uint16_t div) const { return running_ && std::fmod(pos_, (double)div) < div * 0.5; }  // 50 % duty
+  // High for the first half of every `div` ticks, but never longer than a 1/8: a trigger for long notes
+  bool mark(uint16_t div) const { return running_ && std::fmod(pos_, (double)div) < (div < 24 ? div * 0.5 : 12); }
   uint32_t count(uint16_t div) const { return (uint32_t)(pos_ / div); }       // which one we're in
   float phase(uint16_t div) const { return (float)(std::fmod(pos_, (double)div) / div); }  // 0..1 inside it
 
