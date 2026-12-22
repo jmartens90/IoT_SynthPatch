@@ -235,11 +235,44 @@ static void command(String line) {
 // ---------------------------------------------------------------- setup / loop
 static bool otaRestart = false;
 
+// ---------------------------------------------------------------- rescue mode (v3.15.4)
+// A way to flash that can't be broken by the rest of the firmware: hold the ENCODER pushed
+// while powering on (until the status LED blinks fast). Then the module does nothing but:
+//   - open its own hotspot SynthPatch-Setup (password synthpatch), address 192.168.4.1
+//   - also try the saved home network the plain 3.9 way
+//   - wait for an OTA upload (on both addresses)
+// No screen, no CV, no web page: very little code that can go wrong.
+// Flash from a PC on the hotspot with:  ... -e ota -t upload --upload-port 192.168.4.1
+static void rescueMode() {
+  Serial.println("RESCUE MODE: hotspot SynthPatch-Setup, OTA on 192.168.4.1");
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP("SynthPatch-Setup", "synthpatch");
+  WiFi.setSleep(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  ArduinoOTA.setHostname("synthpatch");
+  ArduinoOTA.setPassword(OTA_PASS);
+  ArduinoOTA.begin();
+  for (;;) {
+    ArduinoOTA.handle();
+    digitalWrite(PIN_STATUS_LED, (millis() / 100) & 1);  // fast blink = rescue mode
+    delay(5);
+  }
+}
+
 void setup() {
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
   delay(300);
   Serial.printf("\n%s\n", FW_VERSION);
+
+  // Encoder held at power-on (pin low for 0.3 s) -> rescue mode, nothing else starts
+  pinMode(PIN_ENC_SW, INPUT_PULLUP);
+  bool held = true;
+  for (int i = 0; i < 30 && held; i++) {
+    held = digitalRead(PIN_ENC_SW) == LOW;
+    delay(10);
+  }
+  if (held) rescueMode();
 
   voct::begin();  // DACs to a known state first (CV outs 0 V)
   sht45::begin();
