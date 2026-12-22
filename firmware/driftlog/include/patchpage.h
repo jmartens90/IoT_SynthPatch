@@ -124,7 +124,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 <section id="cables">
  <h2>Patch cables. Drag from an output (right side of a block) to an input.</h2>
  <svg id="pv" viewBox="0 0 1240 900"></svg>
- <p class="hint">Yellow = gate/trigger, blue = pitch, violet = modulation (slider value + amount &times; source), a module's colour = it plays a jack.
+ <p class="hint">Sand = gate/trigger, steel blue = pitch, plum = modulation (slider value + amount &times; source), a module's colour = it plays a jack.
  Each module has inputs <b>trig</b>, <b>retrig</b> (restart now) and <b>mod</b>, and outputs <b>out</b>, <b>inv</b> (inverted), <b>EOR</b> (end of rise) and <b>EOC</b> (end of cycle).
  EOC &rarr; trig of the next module makes a chain; EOC &rarr; its own trig makes it loop. Any output can play any CV jack.
  Click a cable to change or remove it, click a module to set it. Grey dashed = the normal wiring (module n plays jack n).</p>
