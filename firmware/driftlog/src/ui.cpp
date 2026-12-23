@@ -611,10 +611,25 @@ class OutputPage : public MenuPage {
                                    if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
                                    o->mode = (OutMode)v;
                                  }));
+    // v3.36.1 a logic module: its type and its two inputs right at the top
+    RhythmCfg *r = &s.rhythm[i];
+    auto logicOp = [o, r](std::initializer_list<rhythm::Op> without) {  // shown for every type except these
+      return [o, r, w = std::vector<rhythm::Op>(without)] {
+        return o->mode == OutMode::Logic && std::find(w.begin(), w.end(), (rhythm::Op)r->op) == w.end();
+      };
+    };
+    add(std::make_unique<Choice>("Logic", names(rhythm::OP_NAMES), [r] { return (int)r->op; },
+                                 [r](int v) { r->op = (uint8_t)v; }))->showIf(is({OutMode::Logic}));
+    add(std::make_unique<Choice>("Input A", names(TRIG_NAMES), [o] { return (int)o->trigger; },
+                                 [o](int v) { o->trigger = (uint8_t)v; }))->showIf(logicOp({rhythm::Op::Compare}));
+    add(std::make_unique<Choice>("Input B", names(TRIG_NAMES), [r] { return (int)r->inB; },
+                                 [r](int v) { r->inB = (uint8_t)v; }))
+        ->showIf(logicOp({rhythm::Op::NotA, rhythm::Op::Toggle, rhythm::Op::Bernoulli, rhythm::Op::BernoulliInv,
+                          rhythm::Op::Compare}));
     // The gate that starts it: GATE n by default (the jack above), or a MIDI voice.
     add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
                                  [o](int v) { o->trigger = (uint8_t)v; }))
-        ->showIf([o] { return usesTrigger(o->mode) && o->mode != OutMode::MidiPitch; });
+        ->showIf([o] { return usesTrigger(o->mode) && o->mode != OutMode::MidiPitch && o->mode != OutMode::Logic; });
     add(std::make_unique<Choice>("MIDI voice", std::vector<std::string>{"1", "2", "3", "4"},
                                  [o] { return std::max(0, voiceOfTrig(o->trigger)); },
                                  [o](int v) { o->trigger = trigOfVoice(v); }))->showIf(is({OutMode::MidiPitch}));
@@ -653,10 +668,8 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),
                                  outMax(i), 0.05f, S::Linear, "V", 2))->showIf(is({OutMode::Fixed}));
     // v3.19 rhythm and logic (rhythm.h)
-    RhythmCfg *r = &s.rhythm[i];
     auto euc = is({OutMode::Euclid});
     auto drm = is({OutMode::Drums});
-    auto lg = is({OutMode::Logic});
     auto rh = is({OutMode::Euclid, OutMode::Drums});
     add(std::make_unique<Number>("Steps", [r] { return (float)r->steps; }, [r](float v) { r->steps = (uint8_t)v; }, 1,
                                  32, 1, S::Linear, "", 0))->showIf(euc);
@@ -672,15 +685,7 @@ class OutputPage : public MenuPage {
                                  1, S::Linear, "%", 0))->showIf(drm);
     add(std::make_unique<Number>("Ratchet", [r] { return (float)r->ratchet; },
                                  [r](float v) { r->ratchet = (uint8_t)v; }, 1, 4, 1, S::Linear, "x", 0))->showIf(rh);
-    add(std::make_unique<Choice>("Logic", names(rhythm::OP_NAMES), [r] { return (int)r->op; },
-                                 [r](int v) { r->op = (uint8_t)v; }))->showIf(lg);
     auto cmp = [o, r] { return o->mode == OutMode::Logic && r->op == (uint8_t)rhythm::Op::Compare; };
-    add(std::make_unique<Choice>("Input B", names(TRIG_NAMES), [r] { return (int)r->inB; },
-                                 [r](int v) { r->inB = (uint8_t)v; }))
-        ->showIf([o, r] {
-          rhythm::Op op = (rhythm::Op)r->op;
-          return o->mode == OutMode::Logic && op <= rhythm::Op::Nor;
-        });
     add(std::make_unique<Choice>("Compare module", names(MODULE_NAMES), [r] { return (int)(r->inB % NUM_OUT); },
                                  [r](int v) { r->inB = (uint8_t)v; }))->showIf(cmp);
     add(std::make_unique<Number>("Above", [r] { return r->level; }, [r](float v) { r->level = v; }, -5, 10, 0.1f,
