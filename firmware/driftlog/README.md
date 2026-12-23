@@ -451,3 +451,6 @@ in the rack and in the patch details. Recording: the first note may be up to an 
 
 **v3.45:** while you record the screen shows a big dot per beat, the panel LEDs show the beat, and a click comes out of a CV
 jack (CV 8 when the patch leaves it free, see Record > Click): patch it to your mixer. New patch "Cello and Bells".
+
+**v3.45.1:** fewer clicks: an envelope's voltage no longer jumps when a harder or softer note comes while the last one still
+sounds, and the VCA attacks of the built-in patches are 4 to 6 ms (they were 1 to 3 ms: two or three big steps).

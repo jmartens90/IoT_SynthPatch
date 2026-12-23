@@ -43,6 +43,23 @@ int main() {
   e.setParam("decay", 0.001f);  // the shortest time must not overshoot
   e.gate(true);
   for (int i = 0; i < 50; i++) CHECK(e.tick(0.001f) >= 0.0f);
+  // v3.45.1 a harder note while the one before it still sounds: the voltage never jumps
+  synth::Envelope h("h");
+  h.setParam("attack", 0.006f);
+  h.setParam("decay", 5.0f);
+  h.setParam("sustain", 0.0f);
+  h.setParam("peak", 1.0f);
+  h.gate(true);
+  float last = run(h, 100), jump = 0, top = 0;
+  h.setParam("peak", 5.0f);
+  h.gate(true);
+  for (int i = 0; i < 30; i++) {
+    const float v = h.tick(0.001f);
+    jump = std::fmax(jump, std::fabs(v - last));
+    top = std::fmax(top, v);
+    last = v;
+  }
+  CHECK(jump < 0.6f && top > 4.9f);
   printf(fails ? "%d checks failed\n" : "all envelope tests passed\n", fails);
   return fails != 0;
 }

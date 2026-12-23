@@ -38,7 +38,8 @@ class Envelope final : public Modulator {
   bool fall(float to, float seconds, float dt);  // one step of a natural fall, true = arrived
   bool natural_ = false;
   Stage stage_ = Stage::Idle;
-  float level_ = 0.0f;  // 0..1, scaled by peak_ at the output
+  float level_ = 0.0f;  // 0..1, scaled by the peak at the output
+  float peakNow_ = 0.0f;  // follows peak_, but never jumps while there is a voltage on the output
   Param attack_{"attack", "s", 0.001f, 10.0f, 0.01f};
   Param decay_{"decay", "s", 0.001f, 10.0f, 0.2f};
   Param sustain_{"sustain", "", 0.0f, 1.0f, 0.6f};

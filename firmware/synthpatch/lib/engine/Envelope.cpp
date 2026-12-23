@@ -27,6 +27,10 @@ bool Envelope::fall(float to, float seconds, float dt) {
 }
 
 float Envelope::tick(float dt) {
+  // A new note often brings a new peak (velocity). When the note before it still sounds, that would
+  // make the output jump: a click in the VCA. So it moves there with 0.5 V per ms.
+  const float want = peak_.get(), most = 500.0f * dt;
+  peakNow_ = level_ <= 0.0f ? want : std::clamp(want, peakNow_ - most, peakNow_ + most);
   // Linear segments: each stage moves the level at a fixed speed (1 / time per second).
   switch (stage_) {
     case Stage::Idle:
@@ -58,7 +62,7 @@ float Envelope::tick(float dt) {
       }
       break;
   }
-  output_ = level_ * peak_.get();
+  output_ = level_ * peakNow_;
   return output_;
 }
 

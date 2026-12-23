@@ -39,8 +39,8 @@ constexpr Preset LIST[] = {
      "Oscillator 1: saw or square. Oscillator 2: the same note or one octave higher, a little softer. Low-pass filter nearly "
      "closed, some resonance, its CV attenuator about halfway. FM attenuator of oscillator 2 almost closed.",
      "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\n"
-     "out1.mode=3\nout1.gate=8\nout1.attack_ms=3\nout1.decay_ms=500\nout1.sustain=0.7\nout1.release_ms=120\nout1.peak=5\n"
-     "out2.mode=3\nout2.gate=8\nout2.attack_ms=2\nout2.decay_ms=280\nout2.sustain=0.25\nout2.release_ms=100\nout2.peak=5\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=500\nout1.sustain=0.7\nout1.release_ms=120\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=8\nout2.attack_ms=6\nout2.decay_ms=280\nout2.sustain=0.25\nout2.release_ms=100\nout2.peak=5\n"
      "out4.mode=1\nout4.shape=0\nout4.rate=0.15\nout4.depth=0.2\nout4.offset=0\n"
      "out5.mode=3\nout5.gate=8\nout5.attack_ms=1\nout5.decay_ms=220\nout5.sustain=0.15\nout5.release_ms=120\nout5.peak=2\n"
      "mod1.src=11\nmod1.to=4\nmod1.param=7\nmod1.amount=4\n"},
@@ -69,7 +69,7 @@ constexpr Preset LIST[] = {
      "Both oscillators: triangle or a soft saw. Low-pass filter quite closed, its CV attenuator about a third: CV5 opens "
      "it slowly, and every new key starts closed again. With one VCA use CV1 only.",
      "voct.a=11\nvoct.b=12\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
-     "out1.mode=3\nout1.gate=8\nout1.attack_ms=350\nout1.decay_ms=1200\nout1.sustain=0.7\nout1.release_ms=1800\nout1.peak=5\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=550\nout1.decay_ms=1200\nout1.sustain=0.7\nout1.release_ms=1800\nout1.peak=5\n"
      "out2.mode=3\nout2.gate=9\nout2.attack_ms=350\nout2.decay_ms=1200\nout2.sustain=0.7\nout2.release_ms=1800\nout2.peak=5\n"
      "out3.mode=17\nout3.jack=8\nout3.wobble=1\nout3.depth=0.01\nout3.rate=0.56\nout3.offset=0\n"
      "out4.mode=17\nout4.jack=8\nout4.wobble=2\nout4.depth=0.008\nout4.rate=0.7\nout4.offset=0\n"
@@ -85,8 +85,8 @@ constexpr Preset LIST[] = {
      "resonance, its CV attenuator about halfway. FM attenuators almost closed, open them until you just hear the hammer. "
      "With one key both oscillators play it.",
      "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
-     "out1.mode=3\nout1.gate=8\nout1.curve=1\nout1.attack_ms=2\nout1.decay_ms=7000\nout1.sustain=0\nout1.release_ms=350\nout1.peak=1.2\n"
-     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=2\nout2.decay_ms=6000\nout2.sustain=0\nout2.release_ms=350\nout2.peak=1.2\n"
+     "out1.mode=3\nout1.gate=8\nout1.curve=1\nout1.attack_ms=6\nout1.decay_ms=7000\nout1.sustain=0\nout1.release_ms=350\nout1.peak=1.2\n"
+     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=6\nout2.decay_ms=6000\nout2.sustain=0\nout2.release_ms=350\nout2.peak=1.2\n"
      "out3.mode=3\nout3.gate=8\nout3.curve=1\nout3.attack_ms=1\nout3.decay_ms=30\nout3.sustain=0\nout3.release_ms=30\nout3.peak=2\n"
      "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=30\nout4.sustain=0\nout4.release_ms=30\nout4.peak=2\n"
      "out5.mode=3\nout5.gate=10\nout5.curve=1\nout5.attack_ms=1\nout5.decay_ms=2200\nout5.sustain=0.08\nout5.release_ms=400\nout5.peak=0.8\n"
@@ -102,7 +102,7 @@ constexpr Preset LIST[] = {
      "almost closed, 2 just open enough to hear the strike.",
      "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=130\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=280\nout1.peak=2.5\n"
-     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=1\nout2.decay_ms=2400\nout2.sustain=0\nout2.release_ms=900\nout2.peak=1.2\n"
+     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=4\nout2.decay_ms=2400\nout2.sustain=0\nout2.release_ms=900\nout2.peak=1.2\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=5.4\nout3.depth=0\nout3.offset=0\n"
      "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=12\nout4.sustain=0\nout4.release_ms=12\nout4.peak=2\n"
      "out5.mode=3\nout5.gate=8\nout5.attack_ms=180\nout5.decay_ms=700\nout5.sustain=0.7\nout5.release_ms=300\nout5.peak=1\n"
@@ -119,8 +119,8 @@ constexpr Preset LIST[] = {
      "voct.a=3\nvoct.b=3\nclock.bpm=112\nmidi.driftcorr=1\n"
      "seq.notes=48,0,48,60,0,55,0,58,48,0,51,0,53,55,0,46\nseq.steps=16\nseq.div=14\nseq.gate=45\nseq.keytranspose=1\n"
      "seq.v1=0eb7c0800d08ca70\n"
-     "out1.mode=3\nout1.gate=12\nout1.attack_ms=2\nout1.decay_ms=260\nout1.sustain=0.3\nout1.release_ms=140\nout1.peak=4.5\n"
-     "out2.mode=3\nout2.gate=13\nout2.attack_ms=2\nout2.decay_ms=130\nout2.sustain=0.1\nout2.release_ms=90\nout2.peak=4\n"
+     "out1.mode=3\nout1.gate=12\nout1.attack_ms=6\nout1.decay_ms=260\nout1.sustain=0.3\nout1.release_ms=140\nout1.peak=4.5\n"
+     "out2.mode=3\nout2.gate=13\nout2.attack_ms=6\nout2.decay_ms=130\nout2.sustain=0.1\nout2.release_ms=90\nout2.peak=4\n"
      "out5.mode=3\nout5.gate=12\nout5.attack_ms=1\nout5.decay_ms=170\nout5.sustain=0.1\nout5.release_ms=120\nout5.peak=0.6\n"
      "out6.mode=5\nout6.gate=12\nout6.jack=8\n"
      "out7.mode=1\nout7.shape=0\nout7.rate=0.07\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
