@@ -525,7 +525,8 @@ void loop() {
     step += qStep;
     qStep = 0;
   }
-  if (!step) return;
+  const int go = modengine::takePatchGoto();
+  if (!step && go < 0) return;
   std::vector<Entry> all = entries();
   // A patch list: only its patches, in its order (a deleted patch is simply not in `all`)
   std::vector<Entry> listed;
@@ -535,6 +536,10 @@ void loop() {
   if (!listed.empty()) all = listed;
   int n = (int)all.size();
   if (!n) return;
+  if (go >= 0) {  // v3.38 a MIDI program change: patch 1 of the list is program 1
+    if (go < n) loadEntry(all[go].preset, all[go].index, all[go].name.c_str());
+    return;
+  }
   String cur;
   {
     QLock lk;

@@ -89,6 +89,7 @@ bool takeDrums(patch::DrumSeqCfg &out, int &pattern);  // pattern = 0..7, the on
 void drumPattern(int p);  // v3.26: go to pattern p (0..7) at the next bar
 void sequencerBank(int q, int b);  // v3.28: sequencer q (0, 1) goes to bank b (0..7) at the next bar
 uint32_t drumTakes();     // counts recordings, so the web page knows when to fetch the new pattern
+int takePatchGoto();  // v3.38: the patch (0..127) a MIDI program change asked for, -1 = none
 int takePatchStep();  // v3.20: +n / -n Next / Previous patch presses since the last call (then 0)
 
 }  // namespace modengine

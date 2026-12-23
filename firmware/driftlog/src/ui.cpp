@@ -53,6 +53,7 @@ static uint16_t modeColour(OutMode m) {
     case OutMode::Gate:
     case OutMode::Velocity:
     case OutMode::MidiPitch:
+    case OutMode::Quantizer:
     case OutMode::ModWheel: return col::MIDI;
     case OutMode::Fixed: return col::TEXT;
     case OutMode::Clock:
@@ -212,6 +213,16 @@ static std::string recText(const UiLive &l) {
   return l.rec == 1 ? "REC in " + std::to_string(l.recBeat) : "REC " + std::to_string(l.recBeat + 1);
 }
 
+// v3.38 the name of a source that goes straight to a CV jack
+static std::string jackSourceName(const ExtraCfg &x) {
+  switch ((JackKind)x.jackKind) {
+    case JackKind::Gate: return TRIG_NAMES[x.jackSrc % TRIG_COUNT];
+    case JackKind::Value: return MOD_SRC_NAMES[x.jackSrc % (int)ModSrc::COUNT];
+    case JackKind::VoctCopy: return x.jackSrc & 1 ? "copy of V/oct B" : "copy of V/oct A";
+    default: return "";
+  }
+}
+
 class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
@@ -251,7 +262,8 @@ class HomePage : public Page {
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
     ui.push(f == VoctFunc::Drift ? ui.driftPage() : voctSeq(f, sel_ - NUM_OUT) ? ui.seqPage()
-            : f == VoctFunc::Samples ? ui.samplesPage() : ui.midiPage());
+            : f == VoctFunc::Samples ? ui.samplesPage()
+            : voctModule(f) >= 0     ? ui.outputPage(voctModule(f)) : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
@@ -321,6 +333,7 @@ class HomePage : public Page {
   // jack n, but a cable on the web page can change it, and this page then still showed (and
   // edited) module n while another one came out of the jack.
   int module(Ui &ui) const {
+    if (ui.settings().extra[sel_].jackKind) return -1;  // v3.38: a source straight to the jack
     const uint8_t m = ui.settings().port[sel_].jackMod;
     return m < NUM_OUT ? m : -1;
   }
@@ -368,7 +381,7 @@ class HomePage : public Page {
     const uint8_t jo = s.port[i].jackOut;
     if (!edit_ && (m != i || jo)) {
       static const char *OUTS[] = {"", " inverted", " EOR", " EOC"};
-      c.text(Canvas::W - 12, 46, m < 0 ? std::string("no cable") : "module " + std::to_string(m + 1) + OUTS[jo & 3], col::DIM,
+      c.text(Canvas::W - 12, 46, s.extra[i].jackKind ? jackSourceName(s.extra[i]) : m < 0 ? std::string("no cable") : "module " + std::to_string(m + 1) + OUTS[jo & 3], col::DIM,
              Font::Small, Align::Right);
     }
     bool muted = l.mutes & (1 << i);
@@ -506,7 +519,11 @@ class HomePage : public Page {
       std::string sub;
       if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
       else if (o.mode == OutMode::MidiPitch) sub = "MIDI voice " + std::to_string(std::max(0, voiceOfTrig(o.trigger)) + 1) + ", 1 V/oct";
-      else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      else if (o.mode == OutMode::Quantizer) {
+        const ExtraCfg &x = s.extra[m];
+        sub = std::string("notes of ") + (x.qscale ? std::string(scale::KEY_NAMES[x.qkey % 12]) + " " + scale::SCALE_NAMES[(x.qscale - 1) % scale::COUNT]
+                                                   : std::string("the patch's scale"));
+      } else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
       if (!sub.empty()) {
         dot(c, x0 + 8, 218, (o.mode == OutMode::Clock ? v > 0.1f : trig) ? 1 : 0);
@@ -546,6 +563,12 @@ class HomePage : public Page {
                Align::Right);
       }
       if (!row) c.text(Canvas::W / 2, 110, "no samples yet: push", col::DIM, Font::Small, Align::Center);
+      return;
+    }
+    if (const int m = voctModule(s.voct[o]); m >= 0) {  // v3.38
+      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.out[m].mode], modeColour(s.out[m].mode), Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 110, volts(l.voctV[o]), col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "module " + std::to_string(m + 1), col::DIM, Font::Small, Align::Center);
       return;
     }
     if (s.voct[o] != VoctFunc::Drift) {
@@ -609,8 +632,20 @@ class OutputPage : public MenuPage {
                                  [o, jk = &s.port[i], i](int v) {
                                    // switched on here = you want it on this jack: plug it in again
                                    if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
+                                   // a quantizer follows its input, until you choose a trigger
+                                   if ((OutMode)v == OutMode::Quantizer && o->mode != OutMode::Quantizer) o->trigger = TRIG_NONE;
                                    o->mode = (OutMode)v;
                                  }));
+    ExtraCfg *x = &s.extra[i];  // v3.38
+    add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
+                                 [x](int v) { x->noise = (uint8_t)v; }))->showIf(is({OutMode::Noise}));
+    std::vector<std::string> scales = {QSCALE_FIRST};
+    for (const char *n : scale::SCALE_NAMES) scales.push_back(n);
+    auto quant = is({OutMode::Quantizer});
+    add(std::make_unique<Choice>("Scale", scales, [x] { return (int)x->qscale; }, [x](int v) { x->qscale = (uint8_t)v; }))
+        ->showIf(quant);
+    add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [x] { return (int)x->qkey; },
+                                 [x](int v) { x->qkey = (uint8_t)v; }))->showIf([quant, x] { return quant() && x->qscale; });
     // v3.36.1 a logic module: its type and its two inputs right at the top
     RhythmCfg *r = &s.rhythm[i];
     auto logicOp = [o, r](std::initializer_list<rhythm::Op> without) {  // shown for every type except these
@@ -706,10 +741,30 @@ class OutputPage : public MenuPage {
         ->showIf(is({OutMode::Envelope, OutMode::Lfo, OutMode::LfoGated, OutMode::Euclid, OutMode::Drums}));
     add(std::make_unique<Number>("Level", [pc] { return pc->level * 100; }, [pc](float v) { pc->level = v / 100; },
                                  0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf([o] { return o->mode != OutMode::Off; });
+    // v3.38 the one output of this module: which of its signals it gives
+    add(std::make_unique<Choice>("Output gives", names(JACK_OUT_NAMES), [x] { return (int)x->output; },
+                                 [x](int v) { x->output = (uint8_t)v; }))
+        ->showIf([o] { return outputChoices(o->mode) == 0b1111; });
+    add(std::make_unique<Choice>("Output gives", std::vector<std::string>{"Main", "Inverted"},
+                                 [x] { return x->output == 1 ? 1 : 0; }, [x](int v) { x->output = (uint8_t)v; }))
+        ->showIf([o] { return outputChoices(o->mode) == 0b0011; });
+    // The jack plays a module, or a source without a module in between
+    add(std::make_unique<Choice>("Jack plays a", names(JACK_KIND_NAMES), [x] { return (int)x->jackKind; },
+                                 [x](int v) {
+                                   x->jackKind = (uint8_t)v;
+                                   x->jackSrc = (JackKind)v == JackKind::Value ? (uint8_t)ModSrc::CcOut1 : 0;
+                                 }));
+    auto kind = [x](JackKind k) { return [x, k] { return x->jackKind == (uint8_t)k; }; };
+    auto src = [x] { return (int)x->jackSrc; };
+    auto setSrc = [x](int v) { x->jackSrc = (uint8_t)v; };
+    add(std::make_unique<Choice>("Source", names(TRIG_NAMES), src, setSrc))->showIf(kind(JackKind::Gate));
+    add(std::make_unique<Choice>("Source", names(MOD_SRC_NAMES), src, setSrc))->showIf(kind(JackKind::Value));
+    add(std::make_unique<Choice>("Source", std::vector<std::string>{"V/oct A", "V/oct B"}, src, setSrc))
+        ->showIf(kind(JackKind::VoctCopy));
     add(std::make_unique<Choice>("Jack plays", names(MODULE_NAMES), [pc] { return (int)pc->jackMod; },
-                                 [pc](int v) { pc->jackMod = (uint8_t)v; }));
+                                 [pc](int v) { pc->jackMod = (uint8_t)v; }))->showIf(kind(JackKind::Module));
     add(std::make_unique<Choice>("Jack output", names(JACK_OUT_NAMES), [pc] { return (int)pc->jackOut; },
-                                 [pc](int v) { pc->jackOut = (uint8_t)v; }));
+                                 [pc](int v) { pc->jackOut = (uint8_t)v; }))->showIf(kind(JackKind::Module));
   }
 
  private:
@@ -718,9 +773,34 @@ class OutputPage : public MenuPage {
 };
 
 // ---------------------------------------------------------------- MIDI
+// v3.38 what the MIDI outputs with a choice give: CCs, single keys and program changes. They are
+// patched on the web page, or chosen here as "CC out 1", "MIDI note 1" ... in a trigger or source list.
+class MidiOutsPage : public MenuPage {
+ public:
+  explicit MidiOutsPage(Ui &ui) : MenuPage("MIDI outputs") {
+    IoCfg *io = &ui.settings().io;
+    auto number = [this](const std::string &name, uint8_t *v, int from) {
+      add(std::make_unique<Number>(name, [v, from] { return (float)(*v + from); },
+                                   [v, from](float x) { *v = (uint8_t)(x - from); }, from, 127 + from, 1,
+                                   Number::Scale::Linear, "", 0));
+    };
+    for (int k = 0; k < NUM_CC_OUT; k++) number("CC out " + std::to_string(k + 1), &io->cc[k], 0);
+    std::vector<std::string> keys;
+    for (int n = 0; n < 128; n++) keys.push_back(noteName(n));
+    for (int k = 0; k < NUM_NOTE_OUT; k++) {
+      uint8_t *v = &io->note[k];
+      add(std::make_unique<Choice>("MIDI note " + std::to_string(k + 1), keys, [v] { return (int)*v; },
+                                   [v](int x) { *v = (uint8_t)x; }));
+    }
+    for (int k = 0; k < NUM_PC_OUT; k++) number("MIDI program " + std::to_string(k + 1), &io->pc[k], 1);
+    add(std::make_unique<Choice>("Program loads patch", std::vector<std::string>{"No", "Yes"},
+                                 [io] { return (int)io->pcLoad; }, [io](int v) { io->pcLoad = (uint8_t)v; }));
+  }
+};
+
 class MidiPage : public MenuPage {
  public:
-  explicit MidiPage(Ui &ui) : MenuPage("MIDI") {
+  MidiPage(Ui &ui, Page *outs) : MenuPage("MIDI") {
     Settings &s = ui.settings();
     MidiCfg *m = &s.midi;
     std::vector<std::string> chans = {"All"};
@@ -742,6 +822,7 @@ class MidiPage : public MenuPage {
                                  [m](float v) { m->bendRange = (uint8_t)v; }, 0, 12, 1, S::Linear, "semi", 0));
     add(std::make_unique<Choice>("Add drift corr.", std::vector<std::string>{"No", "Yes"},
                                  [m] { return (int)m->driftCorr; }, [m](int v) { m->driftCorr = v; }));
+    add(std::make_unique<Link>("CC, notes, program", outs));
     ui_ = &ui;
   }
 
@@ -805,6 +886,11 @@ class ClockPage : public MenuPage {
                                  [g](int v) { g->reset = (uint8_t)v; }));
     add(std::make_unique<Choice>("Run in", names(GATE_SEL_NAMES), [g] { return (int)g->run; },
                                  [g](int v) { g->run = (uint8_t)v; }));
+    for (int k = 0; k < NUM_CLK_OUT; k++) {  // v3.38
+      uint8_t *v = &ui.settings().io.clk[k];
+      add(std::make_unique<Choice>("Clock out " + std::to_string(k + 1), names(DIV_NAMES), [v] { return (int)*v; },
+                                   [v](int x) { *v = (uint8_t)x; }));
+    }
     // The level where the "Audio in L / R" triggers switch on
     add(std::make_unique<Number>("Audio trig level", [g] { return g->audioThr; }, [g](float v) { g->audioThr = v; },
                                  0.05f, 10.0f, 0.05f, Number::Scale::Linear, "Vpp", 2));
@@ -2677,7 +2763,7 @@ void Ui::build() {
   };
   home_ = make(std::make_unique<HomePage>());
   for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
-  Page *midi = make(std::make_unique<MidiPage>(*this));
+  Page *midi = make(std::make_unique<MidiPage>(*this, make(std::make_unique<MidiOutsPage>(*this))));
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));
   seq_ = make(std::make_unique<SeqPage>(*this));

@@ -371,3 +371,18 @@ Warm off-white "paper" with black ink by default (dark mode = warm near-black), 
 corners, no glows or shadows, a serif for headings. The Rack tab puts the 8 modules in the main
 workspace and the module's own hardware (clock, MIDI, V/oct jacks, gates, mutes, audio in) in a
 narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing one red.
+
+## v3.38: menus on the blocks
+
+- **MIDI IN** has a menu for the channel and four CC outputs, each with a menu for the CC. The block
+  **MIDI CC** adds eight more. **MIDI keys + program** turns four single keys and two program changes into
+  triggers; "program loads patch" lets a program change choose the patch.
+- **CLOCK** has four outputs with a menu for the note length. The fixed list of before is only drawn while
+  an older patch uses it.
+- **One output per module**, with a menu for what it gives (normal, inverted, end of rise, end of cycle).
+  Inputs without a use are gone, the others have a name.
+- **Noise** is white, pink, brown or blue (`include/noise.h`).
+- **Quantizer**: the voltage in its input goes to the nearest note of a scale. Its output also fits a V/oct jack.
+- A CC, gate, clock or pitch can go **straight to a CV jack**, without using one of the 8 modules. In the
+  rack a CV jack can also copy a V/oct jack.
+- The modules are in five groups: Sources, Modulation, Rhythm, Sound, Utilities.

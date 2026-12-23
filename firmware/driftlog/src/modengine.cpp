@@ -141,8 +141,16 @@ class Output {
         if (rising || restart) sh_ = cfg_.offset + mod_.depth * (2.0f * random01() - 1.0f);
         v = patch::outCentre(index_) + sh_;
         break;
-      case OutMode::Noise:  // white noise: a new random value every tick (1 ms)
-        v = patch::outCentre(index_) + cfg_.offset + mod_.depth * (2.0f * random01() - 1.0f);
+      case OutMode::Noise:  // a new value every tick (1 ms), in the colour you chose (noise.h)
+        v = patch::outCentre(index_) + cfg_.offset +
+            mod_.depth * noise_.tick((noise::Type)xcfg_.noise, 2.0f * random01() - 1.0f);
+        break;
+      case OutMode::Quantizer:
+        // The signal patched in (it arrives as the offset) -> semitones -> the nearest note of the
+        // scale. Without a trigger it follows all the time, with one it only looks when that comes.
+        if (cfg_.trigger == patch::TRIG_NONE || rising || restart)
+          qNote_ = scale::nearestHyst(cfg_.offset * 12.0f + zeroNote, qNote_, qKey_, qScale_, 0.15f);
+        v = (qNote_ - (int)zeroNote) / 12.0f;
         break;
       case OutMode::Euclid:
       case OutMode::Drums: {
@@ -212,7 +220,8 @@ class Output {
       eoc_ = ranEnv_ && st == synth::Envelope::Stage::Idle;
     } else {
       inv_ = centred ? 2 * centre - v
-             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch || cfg_.mode == OutMode::MidiPitch) ? -v : hi * level_ - v;
+             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch || cfg_.mode == OutMode::MidiPitch ||
+                cfg_.mode == OutMode::Quantizer) ? -v : hi * level_ - v;
       eor_ = trig;
       eoc_ = ran_ && !trig;
       if (cfg_.mode == OutMode::Euclid || cfg_.mode == OutMode::Drums || cfg_.mode == OutMode::Logic) {
@@ -231,6 +240,11 @@ class Output {
     level_ = p.level;
   }
   void setRhythm(const patch::RhythmCfg &r) { rcfg_ = r; }  // v3.19
+  void setExtra(const patch::ExtraCfg &x, const patch::ScaleCfg &sc) {  // v3.38
+    xcfg_ = x;
+    qKey_ = x.qscale ? x.qkey : sc.key;
+    qScale_ = x.qscale ? x.qscale - 1 : sc.type;
+  }
   void setPitch(float v) { pitchV_ = v; }  // v3.35: volts for MIDI pitch
   void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
   float inverted() const { return inv_; }
@@ -273,6 +287,10 @@ class Output {
   bool lastTrig_ = false, lastRt_ = false;
   bool cycle_ = false;
   float pitchV_ = 0;
+  // v3.38
+  patch::ExtraCfg xcfg_{};
+  noise::Noise noise_;
+  int qNote_ = 60, qKey_ = 0, qScale_ = 0;
   float level_ = 1.0f;
   // the other outputs, worked out in tick()
   float inv_ = 0, lastPhase_ = 0, pulseMs_ = 0;
@@ -318,6 +336,7 @@ static int recordedPat = 0;  // the pattern it was recorded into
 static int patReq = -1;      // v3.26: pattern asked for by the web page, -1 = none
 static int seqReq[2] = {-1, -1};  // v3.28: a bank for each sequencer, asked for by the web page
 static volatile uint32_t drumTakeCount = 0;
+static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch, -1 = none
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
@@ -419,6 +438,10 @@ static void task(void *) {
   uint8_t midiLastCh = 0;
   float lastVoct[2] = {NAN, NAN};
   uint8_t ccVal[128] = {};  // last value of every MIDI CC, for the internal cables
+  uint32_t keyDown[4] = {};  // v3.38: a bit per MIDI key that is down now
+  uint8_t noteVel[patch::NUM_NOTE_OUT] = {};
+  bool noteHit[patch::NUM_NOTE_OUT] = {};   // pressed since the last tick
+  uint32_t pcMs[patch::NUM_PC_OUT] = {};    // when that program change came, 0 = never
   int lastCc = -1;          // the CC that moved last ("learn" on the web page)
   float prevCv[patch::NUM_OUT] = {};
   float prevMod[patch::NUM_OUT] = {};               // last tick's main output per module
@@ -477,6 +500,7 @@ static void task(void *) {
       for (int i = 0; i < patch::NUM_OUT; i++) {
         outputs[i].configure(cfg.out[i]);
         outputs[i].setPorts(cfg.port[i]);
+        outputs[i].setExtra(cfg.extra[i], cfg.scale);
       }
       voices.setMode(cfg.midi.voices);
       if (cfg.clock.bpm != lastBpmSetting) {
@@ -606,15 +630,32 @@ static void task(void *) {
       if (type == 0x90 && d2 > 0) {
         voices.noteOn(d1, d2);
         keyT = d1 - 60;  // for "MIDI key transposes": C4 = no change
+        keyDown[(d1 & 127) >> 5] |= 1u << (d1 & 31);
+        for (int k = 0; k < patch::NUM_NOTE_OUT; k++)
+          if (cfg.io.note[k] == d1) noteHit[k] = true, noteVel[k] = d2;
       }
-      else if (type == 0x80 || type == 0x90) voices.noteOff(d1, millis());  // note on with velocity 0 = off
+      else if (type == 0x80 || type == 0x90) {  // note on with velocity 0 = off
+        voices.noteOff(d1, millis());
+        keyDown[(d1 & 127) >> 5] &= ~(1u << (d1 & 31));
+      }
+      else if (type == 0xC0) {  // program change
+        for (int k = 0; k < patch::NUM_PC_OUT; k++)
+          if (cfg.io.pc[k] == d1) pcMs[k] = millis() | 1;
+        if (cfg.io.pcLoad) {
+          Lock lk;
+          patchGoto = d1;
+        }
+      }
       else if (type == 0xE0) bend = (((d2 << 7) | d1) - 8192) / 8192.0f;
       if (type == 0xB0) {
         ccVal[d1 & 127] = d2;
         lastCc = d1;
       }
       if (type == 0xB0 && d1 == 1) modWheel = d2;
-      else if (type == 0xB0 && (d1 == 123 || d1 == 120)) voices.allOff();  // all notes / sound off
+      else if (type == 0xB0 && (d1 == 123 || d1 == 120)) {  // all notes / sound off
+        voices.allOff();
+        for (auto &k : keyDown) k = 0;
+      }
     }
 
     voices.tick(millis());
@@ -846,6 +887,22 @@ static void task(void *) {
       srcTrig[k] = clk.mark(patch::CLKDIV_TICKS[k - patch::TRIG_CLKDIV1]);
       srcVel[k] = 1.0f;
     }
+    // v3.38 the outputs with a menu: single keys, program changes, clock outputs
+    for (int k = 0; k < patch::NUM_NOTE_OUT; k++) {
+      const uint8_t n = cfg.io.note[k] & 127;
+      srcTrig[patch::TRIG_NOTE1 + k] = keyDown[n >> 5] >> (n & 31) & 1;
+      srcRetrig[patch::TRIG_NOTE1 + k] = noteHit[k];
+      srcVel[patch::TRIG_NOTE1 + k] = noteVel[k] / 127.0f;
+      noteHit[k] = false;
+    }
+    for (int k = 0; k < patch::NUM_PC_OUT; k++) {
+      srcTrig[patch::TRIG_PC1 + k] = pcMs[k] && millis() - pcMs[k] < 20;  // a pulse of 20 ms
+      srcVel[patch::TRIG_PC1 + k] = 1.0f;
+    }
+    for (int k = 0; k < patch::NUM_CLK_OUT; k++) {
+      srcTrig[patch::TRIG_CLKOUT1 + k] = clk.mark(patch::DIV_TICKS[cfg.io.clk[k] < patch::DIV_COUNT ? cfg.io.clk[k] : patch::DIV_DEFAULT]);
+      srcVel[patch::TRIG_CLKOUT1 + k] = 1.0f;
+    }
     srcTrig[patch::TRIG_CLOCK] = false;  // per output (its own note length), see below
     srcVel[patch::TRIG_CLOCK] = 1.0f;
     // The EOR / EOC gates of the modules (from the last tick: 1 ms later, nobody hears that,
@@ -884,6 +941,8 @@ static void task(void *) {
       float s = 0;
       const int ms = (int)src;
       if (src == patch::ModSrc::Cc) s = ccVal[cc & 127] / 127.0f;
+      else if (ms >= (int)patch::ModSrc::CcOut1 && ms <= (int)patch::ModSrc::CcOut12)
+        s = ccVal[cfg.io.cc[ms - (int)patch::ModSrc::CcOut1] & 127] / 127.0f;
       else if (ms >= (int)patch::ModSrc::Cv1 && ms <= (int)patch::ModSrc::Cv8) s = prevCv[ms - (int)patch::ModSrc::Cv1] / 5.0f;
       else if (src == patch::ModSrc::ModWheel) s = modWheel / 127.0f;
       else if (src == patch::ModSrc::Vel1) s = srcVel[patch::TRIG_MIDI1];
@@ -923,6 +982,12 @@ static void task(void *) {
         patch::ModParam param = m.param;
         if (e.mode == patch::OutMode::SampleHold && param != patch::ModParam::Depth && param != patch::ModParam::Level)
           param = patch::ModParam::Offset;
+        // v3.38 the same for a quantizer. Its 0 V is the 0 V note of the patch, a pitch source is
+        // 0 at C3: move it, so that a note comes out as the same note
+        if (e.mode == patch::OutMode::Quantizer && param != patch::ModParam::Level) {
+          param = patch::ModParam::Offset;
+          if (patch::isPitch(m.src)) a += m.amount / 5.0f * (patch::PITCH_ZERO - (int)cfg.midi.zeroNote) / 12.0f;
+        }
         switch (param) {
           case patch::ModParam::Rate: e.rate += a; break;
           case patch::ModParam::Depth: e.depth += a; break;
@@ -989,6 +1054,11 @@ static void task(void *) {
       }
       modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
                                 cfg.midi.zeroNote, rtIn, trigB, cmpV);
+      // v3.38 the module's one output gives the signal you chose for it
+      const uint8_t pick = cfg.extra[i].output;
+      if (pick && patch::outputChoices(cfg.out[i].mode) >> pick & 1)
+        modV[i] = pick == (uint8_t)patch::JackOut::Inverted ? outputs[i].inverted()
+                  : (pick == (uint8_t)patch::JackOut::Eor ? outputs[i].eor() : outputs[i].eoc()) ? patch::outMax(i) : 0;
       l.phase[i] = outputs[i].phase();  // for the screen: where the dot is on the shape
       l.stage[i] = outputs[i].stage();
       l.hz[i] = outputs[i].rateHz();
@@ -999,7 +1069,22 @@ static void task(void *) {
     for (int n = 0; n < patch::NUM_OUT; n++) {
       const int m = cfg.port[n].jackMod;
       float v = 0;
-      if (m < patch::NUM_OUT) switch ((patch::JackOut)cfg.port[n].jackOut) {
+      const patch::ExtraCfg &x = cfg.extra[n];
+      const bool direct = x.jackKind != (uint8_t)patch::JackKind::Module;
+      if (direct) {  // v3.38 a source straight to the jack
+        if (x.jackKind == (uint8_t)patch::JackKind::Gate) {
+          const bool high = x.jackSrc == patch::TRIG_CLOCK ? clk.pulse(24) : x.jackSrc < patch::TRIG_COUNT && srcTrig[x.jackSrc];
+          v = high ? patch::outMax(n) : 0;
+        } else if (x.jackKind == (uint8_t)patch::JackKind::VoctCopy) {
+          v = voct::volts(x.jackSrc & 1);
+        } else if (x.jackSrc < (uint8_t)patch::ModSrc::COUNT) {
+          const auto from = (patch::ModSrc)x.jackSrc;
+          const float s = srcVal(from, 1);
+          v = patch::isPitch(from)     ? s * 5.0f + (patch::PITCH_ZERO - (int)cfg.midi.zeroNote) / 12.0f  // 1 V/oct
+              : patch::isBipolar(from) ? patch::outCentre(n) + s * 5.0f
+                                       : s * patch::outMax(n);
+        }
+      } else if (m < patch::NUM_OUT) switch ((patch::JackOut)cfg.port[n].jackOut) {
         case patch::JackOut::Inverted: v = outputs[m].inverted(); break;
         case patch::JackOut::Eor: v = outputs[m].eor() ? patch::outMax(n) : 0; break;  // a gate: 10 V or +5 V
         case patch::JackOut::Eoc: v = outputs[m].eoc() ? patch::outMax(n) : 0; break;
@@ -1007,7 +1092,9 @@ static void task(void *) {
       }
       // v3.25.1 An LFO or S&H swings around the middle of its own slot's range (0 V or 5 V). On a jack
       // with the other range it is moved to that jack's middle, or half of the swing would be cut off.
-      if (m < patch::NUM_OUT && cfg.port[n].jackOut <= (uint8_t)patch::JackOut::Inverted &&
+      const bool wave = m < patch::NUM_OUT && (cfg.extra[m].output <= (uint8_t)patch::JackOut::Inverted ||
+                                               cfg.port[n].jackOut == (uint8_t)patch::JackOut::Inverted);
+      if (!direct && wave && cfg.port[n].jackOut <= (uint8_t)patch::JackOut::Inverted &&
           patch::swings(cfg.out[m].mode))
         v += patch::outCentre(n) - patch::outCentre(m);
       v = v < patch::outMin(n) ? patch::outMin(n) : v > patch::outMax(n) ? patch::outMax(n) : v;  // the jack's range
@@ -1051,13 +1138,20 @@ static void task(void *) {
       float volts;
       if (const int sq = patch::voctSeq(f, o)) {
         volts = (seqIn(seqNote(sq - 1)) - zero) / 12.0f;  // voice 1 on A, voice 2 on B
+      } else if (const int m = patch::voctModule(f); m >= 0) {
+        volts = modV[m];  // v3.38 the module's own volts
+        // A module that gives notes counts from midi.zeroNote, this jack may have another 0 V note
+        const auto mode = cfg.out[m].mode;
+        if (mode == patch::OutMode::Quantizer || mode == patch::OutMode::SeqPitch || mode == patch::OutMode::MidiPitch)
+          volts += ((int)cfg.midi.zeroNote - zero) / 12.0f;
       } else {
         const auto &vc = voices.voice(patch::voctVoice(f));
         int n = midiNote(vc.note);
         volts = (n - zero) / 12.0f;
       }
-      volts += bend * cfg.midi.bendRange / 12.0f;  // v3.34 the pitch wheel, also on a sequencer
-      if (fabsf(bend) > 0.01f) tuner::tuners[o].bending();
+      const bool bends = patch::voctModule(f) < 0;
+      if (bends) volts += bend * cfg.midi.bendRange / 12.0f;  // v3.34 the pitch wheel, also on a sequencer
+      if (bends && fabsf(bend) > 0.01f) tuner::tuners[o].bending();
       volts += tuner::tuners[o].octave();         // v3.28.4 whole octaves, 1 V each
       volts += tuner::tuners[o].linVolts(volts);  // looked up at the pitch voltage, before the rest
       // + the learned drift correction, + the quantizer's correction when it is on
@@ -1088,7 +1182,8 @@ static void task(void *) {
       const bool seqHit = cfg.drum.pads && ((drumOut & ~prevDrumOut) >> p & 1);  // v3.25, the pattern
       if (cfg.pads[p].file[0] && (own || btn || seqHit)) sampler::trigger(p, own ? srcVel[t] : 1.0f);
       // Record what a person plays: gates, MIDI, buttons and audio, not other rhythm modules
-      const bool live = t <= patch::TRIG_MIDI_ANY || patch::voiceOfTrig(t) >= 0 || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1);
+      const bool live = t <= patch::TRIG_MIDI_ANY || patch::voiceOfTrig(t) >= 0 || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1) ||
+                        (t >= patch::TRIG_NOTE1 && t < patch::TRIG_PC1);
       if (btn || (own && live && cfg.pads[p].file[0])) drums.hit(p, clk, dcfg);
     }
     prevDrumOut = drumOut;
@@ -1285,6 +1380,13 @@ int takeSelect(bool &byButton) {
   byButton = selectByButton;
   selectReq = -1;
   return cv;
+}
+
+int takePatchGoto() {
+  Lock lk;
+  int d = patchGoto;
+  patchGoto = -1;
+  return d;
 }
 
 int takePatchStep() {

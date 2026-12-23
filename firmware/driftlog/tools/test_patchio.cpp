@@ -234,3 +234,27 @@ static struct V328Check {
     assert(!patchio::set(s, "rhythm1.map", "NaN") && s.rhythm[0].map == 0.25f);
   }
 } v328Check;
+
+// v3.38: the menus on the blocks, one output per module, sources straight to a jack
+static struct V338Check {
+  V338Check() {
+    patch::Settings s;
+    s.defaults();
+    assert(patchio::set(s, "midi.cc12", "99") && s.io.cc[11] == 99);
+    assert(patchio::set(s, "midi.note4", "60") && s.io.note[3] == 60);
+    assert(patchio::set(s, "midi.pc2", "127") && s.io.pc[1] == 127);
+    assert(patchio::set(s, "clock.out4", "8") && s.io.clk[3] == 8);
+    assert(patchio::set(s, "out8.jackkind", "2") && patchio::set(s, "out8.jacksrc", "59"));
+    assert(patchio::set(s, "out3.qscale", "12") && patchio::set(s, "out3.qkey", "11") && patchio::set(s, "out3.output", "3"));
+    patch::Settings r;
+    r.defaults();
+    patchio::fromText(r, patchio::toText(s));  // a saved patch gives everything back
+    assert(r.io.cc[11] == 99 && r.io.note[3] == 60 && r.io.pc[1] == 127 && r.io.clk[3] == 8);
+    assert(r.extra[7].jackKind == 2 && r.extra[7].jackSrc == 59 && r.extra[2].qscale == 12 && r.extra[2].output == 3);
+    r.defaults();  // an older patch does not have these: they go back to the usual values
+    assert(r.extra[7].jackKind == 0 && r.io.cc[0] == 74);
+    // only modules that make more than one signal have a choice
+    assert(patch::outputChoices(patch::OutMode::Noise) == 1 && patch::outputChoices(patch::OutMode::Lfo) == 15);
+    printf("v3.38: MIDI, clock and jack menus ok\n");
+  }
+} v338Check;

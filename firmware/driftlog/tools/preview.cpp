@@ -431,5 +431,20 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "33_menu_stop.ppm");
+  // v3.38: a quantizer on CV3, and a CC straight to jack CV4
+  ui.settings().out[2].mode = patch::OutMode::Quantizer;
+  ui.settings().extra[2].qscale = 3, ui.settings().extra[2].qkey = 2;
+  ui.settings().extra[3].jackKind = (uint8_t)patch::JackKind::Value, ui.settings().extra[3].jackSrc = (uint8_t)patch::ModSrc::CcOut1;
+  ui.home();
+  ui.turn(-40), ui.turn(2);
+  ui.draw(c, l);
+  save(c, dir + "41_quantizer.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "42_quantizer_page.ppm");
+  ui.home();
+  ui.turn(1);
+  ui.draw(c, l);
+  save(c, dir + "43_direct_jack.ppm");
   printf("ok\n");
 }

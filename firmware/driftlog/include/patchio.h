@@ -92,6 +92,13 @@ void forEachField(patch::Settings &s, F f) {
     f(k("map"), Field{Field::F32, &r.map, 0.0f, 1.0f});
     f(k("fill"), Field{Field::F32, &r.fill, 0.0f, 1.0f});
     f(k("cmp_level"), Field{Field::F32, &r.level, -5.0f, 10.0f});
+    ExtraCfg &x = s.extra[i];  // v3.38
+    f(k("output"), Field{Field::U8, &x.output, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
+    f(k("noise"), Field{Field::U8, &x.noise, 0, (float)noise::Type::COUNT - 1, noise::TYPE_NAMES});
+    f(k("qscale"), Field{Field::U8, &x.qscale, 0, scale::COUNT});
+    f(k("qkey"), Field{Field::U8, &x.qkey, 0, 11, scale::KEY_NAMES});
+    f(k("jackkind"), Field{Field::U8, &x.jackKind, 0, (float)JackKind::COUNT - 1, JACK_KIND_NAMES});
+    f(k("jacksrc"), Field{Field::U8, &x.jackSrc, 0, 255});
   }
   f("voct.a", Field{Field::U8, &s.voct[0], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
   f("voct.b", Field{Field::U8, &s.voct[1], 0, (float)VoctFunc::COUNT - 1, VOCT_FUNC_NAMES});
@@ -100,6 +107,18 @@ void forEachField(patch::Settings &s, F f) {
   f("midi.zeronote", Field{Field::U8, &s.midi.zeroNote, 0, 127});
   f("midi.bend", Field{Field::U8, &s.midi.bendRange, 0, 24});
   f("midi.driftcorr", Field{Field::U8, &s.midi.driftCorr, 0, 1});
+  // v3.38 the outputs with a menu: "midi.cc1" ... "midi.pc2", "clock.out1" ...
+  auto many = [&](const char *name, uint8_t *v, int n, float max, const char *const *names) {
+    for (int i = 0; i < n; i++) {
+      snprintf(key, sizeof(key), "%s%d", name, i + 1);
+      f(key, Field{Field::U8, &v[i], 0, max, names});
+    }
+  };
+  many("midi.cc", s.io.cc, NUM_CC_OUT, 127, nullptr);
+  many("midi.note", s.io.note, NUM_NOTE_OUT, 127, nullptr);
+  many("midi.pc", s.io.pc, NUM_PC_OUT, 127, nullptr);
+  many("clock.out", s.io.clk, NUM_CLK_OUT, DIV_COUNT - 1, DIV_NAMES);
+  f("midi.pcload", Field{Field::U8, &s.io.pcLoad, 0, 1});
   f("clock.source", Field{Field::U8, &s.clock.source, 0, (float)ClockSrc::COUNT - 1, CLOCK_SRC_NAMES});
   f("clock.bpm", Field{Field::F32, &s.clock.bpm, 20.0f, 300.0f});
   f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_MAX});
