@@ -836,6 +836,12 @@ class MidiPage : public MenuPage {
                                  [m](float v) { m->zeroNote = (uint8_t)v; }, 0, 96, 1, S::Linear, "", 0));
     add(std::make_unique<Number>("Bend range", [m] { return (float)m->bendRange; },
                                  [m](float v) { m->bendRange = (uint8_t)v; }, 0, 12, 1, S::Linear, "semi", 0));
+    GlideCfg *g = &s.glide;  // v3.42
+    add(std::make_unique<Number>("Glide", [g] { return g->ms; }, [g](float v) { g->ms = v; }, 0, 2000, 5,
+                                 S::Linear, "ms", 0));
+    add(std::make_unique<Choice>("Glide between", std::vector<std::string>{"tied notes", "all notes"},
+                                 [g] { return (int)g->always; }, [g](int v) { g->always = (uint8_t)v; }))
+        ->showIf([g] { return g->ms > 0; });
     add(std::make_unique<Choice>("Add drift corr.", std::vector<std::string>{"No", "Yes"},
                                  [m] { return (int)m->driftCorr; }, [m](int v) { m->driftCorr = v; }));
     add(std::make_unique<Link>("CC, notes, program", outs));

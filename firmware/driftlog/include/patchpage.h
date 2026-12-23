@@ -403,7 +403,8 @@ function midiPanel(){return `<div class="mod" style="--c:var(--gate)"><div class
  <div class="trig" title="Lowest + highest: MIDI 1 plays the lowest key you hold, MIDI 2 the highest. One key plays on both.">voices <select onchange="setv('midi.voices',this.value)">${opts(['1 (mono)','2: lowest + highest key','2: keys in turn','4 voices'],1,+V['midi.voices'])}</select></div>
  <div class="trig" title="With SW3 at -5..+5 V the two V/oct jacks have their own 0 V note, next to SW3. This one is then only for a sequencer pitch on a CV jack">0 V note${S.bipolar?' (CV)':''} <select onchange="setv('midi.zeronote',this.value)">${Array.from({length:128},(_,n)=>`<option value="${n}"${n==+V['midi.zeronote']?' selected':''}>${note(n)}</option>`).join('')}</select></div>
  <div class="trig">drift corr. <select onchange="setv('midi.driftcorr',this.value)">${opts(['off','on'],0,+V['midi.driftcorr'])}</select></div>
- <div class="knobs">${knob({k:'midi.bend',min:0,max:24,step:1,f:v=>v+' st',label:'bend',col:'var(--gate)'})}</div>
+ <div class="knobs">${knob({k:'midi.bend',min:0,max:24,step:1,f:v=>v+' st',label:'bend',col:'var(--gate)'})}${knob({k:'midi.glide',min:0,max:1000,step:5,f:v=>v?Math.round(v)+' ms':'off',label:'glide',col:'var(--gate)'})}</div>
+ <div class="trig" title="Tied = you press the next key before you let go of the last one">glide between <select onchange="setv('midi.glide_always',this.value)">${opts(['tied notes','all notes'],0,+V['midi.glide_always'])}</select></div>
  <p class="hint small" id="midiInfo">waiting for MIDI&hellip;</p></div>`;}
 function clockPanel(){return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>CLOCK</b><i class="led" id="ledClk" style="--c:var(--clk)"></i></div>
  <div class="modes">${C['clock.source'].map((n,k)=>`<span class="chip${k==+V['clock.source']?' on':''}" onclick="setv('clock.source',${k}).then(render)">${n}</span>`).join('')}</div>

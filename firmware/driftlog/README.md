@@ -425,3 +425,10 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
   stable for 5 s it shows the closest note, how far off it is, and the drift from then on. "Warn above" gives a
   message on the module's screen and the web page when a note is further off than that many cents.
   REST: `GET /api/monitor`, `POST /api/monitor?on=1&limit=10`.
+
+## v3.42: Flute, and glide
+
+- Patch **Flute** (Lead, Two oscillators): vibrato that comes in on held notes, breath noise on the filter, tied notes glide.
+- **Vinyl Pad** is back, now for the cables of Two oscillators: its slow filter LFO is on CV5 instead of CV7.
+- **Glide** (`include/glide.h`) for MIDI voices on the V/oct jacks: 0 to 2000 ms, between tied notes only or between all
+  notes. Module: MIDI and clock > MIDI. Web page: Rack > two sequencers, clock and MIDI.

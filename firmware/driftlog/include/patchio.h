@@ -107,6 +107,8 @@ void forEachField(patch::Settings &s, F f) {
   f("midi.voices", Field{Field::U8, &s.midi.voices, 1, 4});
   f("midi.zeronote", Field{Field::U8, &s.midi.zeroNote, 0, 127});
   f("midi.bend", Field{Field::U8, &s.midi.bendRange, 0, 24});
+  f("midi.glide", Field{Field::F32, &s.glide.ms, 0.0f, 2000.0f});  // v3.42
+  f("midi.glide_always", Field{Field::U8, &s.glide.always, 0, 1});
   f("midi.driftcorr", Field{Field::U8, &s.midi.driftCorr, 0, 1});
   // v3.38 the outputs with a menu: "midi.cc1" ... "midi.pc2", "clock.out1" ...
   auto many = [&](const char *name, uint8_t *v, int n, float max, const char *const *names) {

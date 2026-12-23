@@ -409,6 +409,13 @@ struct DistCfg {
   uint8_t unused[3] = {0, 0, 0};
 };
 
+// v3.42: glide between the notes of a MIDI voice on a V/oct jack (glide.h).
+struct GlideCfg {
+  float ms = 0;        // 0 = off
+  uint8_t always = 0;  // 0 = only between tied notes (the next key before you let go of the last)
+  uint8_t unused[3] = {0, 0, 0};
+};
+
 // v3.22: a second, independent 16-step sequencer. While it is on it plays voice 2 (the trigger
 // "Sequencer 2", V/oct B on Seq). While it is off, voice 2 follows
 // sequencer 1 (the same steps, or the second voice of a song), as before.
@@ -539,7 +546,8 @@ struct Settings {
   SeqBankCfg seqBank[2];      // v3.28, inputs and banks 2..8 of sequencer 1 and 2
   ExtraCfg extra[NUM_OUT];    // v3.38, per module and jack
   IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks
-  DistCfg dist;               // v3.39. New settings go below, at the END.
+  DistCfg dist;               // v3.39
+  GlideCfg glide;             // v3.42. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -569,6 +577,7 @@ struct Settings {
     for (auto &e : extra) e = ExtraCfg{};
     io = IoCfg{};
     dist = DistCfg{};
+    glide = GlideCfg{};
     for (auto &b : button) b = ButtonCfg{};
     seq2 = Seq2Cfg{};
     for (auto &g : gateFn) {
@@ -622,6 +631,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.midi = from.midi;
   to.io = from.io;
   to.dist = from.dist;
+  to.glide = from.glide;
   to.clock = from.clock;
   to.seq = from.seq;
   to.play = from.play;

@@ -4,7 +4,7 @@
 // plus a short description and a suggested way to patch it into the rest of the rack.
 // Load one, then "Save current as" to keep your own version of it.
 //
-// v3.41: a fresh start. The 30 patches of before are gone (they are in git, version 3.40); new ones are
+// v3.41: a fresh start. Most patches of before are gone (they are in git, version 3.40); new ones are
 // added one at a time, each made for a patching style: a fixed way to plug the cables in, so you can
 // change patches without touching a cable.
 //
@@ -44,6 +44,38 @@ constexpr Preset LIST[] = {
      "out4.mode=1\nout4.shape=0\nout4.rate=0.15\nout4.depth=0.2\nout4.offset=0\n"
      "out5.mode=3\nout5.gate=8\nout5.attack_ms=1\nout5.decay_ms=220\nout5.sustain=0.15\nout5.release_ms=120\nout5.peak=2\n"
      "mod1.src=11\nmod1.to=4\nmod1.param=7\nmod1.amount=4\n"},
+    {"Flute", "Lead", "Two oscillators",
+     "A soft flute from MIDI, one note at a time. CV1 swells in like breath and trembles a little (VCA 1), CV2 is the short "
+     "'chiff' at the start and a soft overtone (VCA 2). CV5 opens the filter a bit, more when you play harder, with some "
+     "breath noise on it. Hold a note and the vibrato (CV3 and CV4) comes in by itself; the mod wheel adds more. "
+     "Tied notes glide into each other.",
+     "Oscillator 1: triangle. Oscillator 2: sine or triangle, one octave higher, much softer. Low-pass filter, no resonance, "
+     "cutoff just above the note, CV attenuator about a third. FM attenuators almost closed: turn them up until the "
+     "vibrato of a held note sounds right.",
+     "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\nmidi.glide=45\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=70\nout1.decay_ms=300\nout1.sustain=0.85\nout1.release_ms=180\nout1.peak=5\nout1.level=0.9\n"
+     "out2.mode=3\nout2.gate=8\nout2.attack_ms=12\nout2.decay_ms=110\nout2.sustain=0.35\nout2.release_ms=120\nout2.peak=4\n"
+     "out3.mode=1\nout3.shape=0\nout3.rate=5.2\nout3.depth=0\nout3.offset=0\nout4.jack=2\n"
+     "out5.mode=3\nout5.gate=8\nout5.attack_ms=50\nout5.decay_ms=350\nout5.sustain=0.7\nout5.release_ms=200\nout5.peak=2\nout5.level=0.85\n"
+     "out6.mode=3\nout6.gate=8\nout6.attack_ms=1200\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=80\nout6.peak=5\nout6.jack=8\n"
+     "out7.mode=14\nout7.noise=1\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
+     "mod1.src=19\nmod1.to=2\nmod1.param=1\nmod1.amount=0.4\nmod2.src=10\nmod2.to=2\nmod2.param=1\nmod2.amount=0.6\n"
+     "mod3.src=16\nmod3.to=0\nmod3.param=9\nmod3.amount=100\nmod4.src=11\nmod4.to=4\nmod4.param=7\nmod4.amount=2.5\n"
+     "mod5.src=20\nmod5.to=4\nmod5.param=9\nmod5.amount=15\n"},
+    {"Vinyl Pad", "Pad", "Two oscillators",
+     "A lofi pad from MIDI, two voices (lowest and highest key). The pitch of each voice goes through its own Wobble "
+     "module (3 and 4) before it reaches V/oct, so both move a few cents up and down like an old record, and "
+     "a bit against each other. The mod wheel makes the wobble deeper.",
+     "Both oscillators: triangle or a soft saw. Low-pass filter quite closed, its CV attenuator about a third: CV5 moves it "
+     "slowly up and down. With one VCA use CV1 only.",
+     "voct.a=11\nvoct.b=12\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=350\nout1.decay_ms=1200\nout1.sustain=0.7\nout1.release_ms=1800\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=9\nout2.attack_ms=350\nout2.decay_ms=1200\nout2.sustain=0.7\nout2.release_ms=1800\nout2.peak=5\n"
+     "out3.mode=17\nout3.jack=8\nout3.wobble=1\nout3.depth=0.01\nout3.rate=0.56\nout3.offset=0\n"
+     "out4.mode=17\nout4.jack=8\nout4.wobble=2\nout4.depth=0.008\nout4.rate=0.7\nout4.offset=0\n"
+     "mod1.src=42\nmod1.to=2\nmod1.param=2\nmod1.amount=5\nmod2.src=43\nmod2.to=3\nmod2.param=2\nmod2.amount=5\n"
+     "mod3.src=10\nmod3.to=2\nmod3.param=1\nmod3.amount=0.03\nmod4.src=10\nmod4.to=3\nmod4.param=1\nmod4.amount=0.03\n"
+     "out5.mode=1\nout5.shape=0\nout5.rate=0.07\nout5.depth=1\nout5.offset=-3.5\n"},
     {"Clock Hub", "Utilities", "",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
      "locked to 1 bar, CV8 = an LFO locked to 2 bars. Follows MIDI clock, else 120 BPM.",

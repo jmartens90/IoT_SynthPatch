@@ -10,6 +10,7 @@
 #include "Lfo.h"
 #include "drumseq.h"
 #include "freq.h"
+#include "glide.h"
 #include "pins.h"
 #include "sequencer.h"
 #include "sampler.h"
@@ -348,6 +349,9 @@ static volatile uint32_t drumTakeCount = 0;
 static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch, -1 = none
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
+static Glide glides[2];              // v3.42, per V/oct jack
+static uint32_t glideTrig[2];        // the note count of its voice, and if its key was down: tied or not?
+static bool glideGate[2];
 static float voctCorr[2] = {0, 0};  // drift correction to add to the MIDI pitch, per V/oct
 
 
@@ -1164,7 +1168,14 @@ static void task(void *) {
         const auto &vc = voices.voice(patch::voctVoice(f));
         int n = midiNote(vc.note);
         volts = (n - zero) / 12.0f;
+        const bool jump = !cfg.glide.always && vc.trigCount != glideTrig[o] && !glideGate[o];
+        glideTrig[o] = vc.trigCount;
+        glideGate[o] = vc.gate;
+        const float note = volts;
+        volts = glides[o].tick(note, jump, dt, cfg.glide.ms / 1000.0f);
+        if (glides[o].moving(note)) tuner::tuners[o].bending();  // the quantizer must not pull it back
       }
+      if (patch::voctVoice(f) < 0) glides[o].reset();
       const bool bends = patch::voctModule(f) < 0;
       if (bends) volts += bend * cfg.midi.bendRange / 12.0f;  // v3.34 the pitch wheel, also on a sequencer
       if (bends && fabsf(bend) > 0.01f) tuner::tuners[o].bending();
