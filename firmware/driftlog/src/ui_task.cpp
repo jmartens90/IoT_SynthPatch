@@ -22,6 +22,7 @@
 #include "tuner.h"
 #include "ui.h"
 #include "voct.h"
+#include "psram_alloc.h"
 #include "web.h"
 #include "webpatch.h"
 
@@ -41,9 +42,20 @@ static uint32_t dirtyMs = 0;
 static volatile bool taskStarted = false, canvasGood = false, testReq = false;
 static volatile uint32_t frames = 0;
 // A patch sent from the web page waits here until the ui task (which owns cfg) takes it.
-static patch::Settings webPatch;
+// In the PSRAM (v3.44, almost 4 KB). A mutex guards it: copying takes too long to switch interrupts off.
+static patch::Settings &webPatchRef() {
+  static patch::Settings &t = inPsram<patch::Settings>();
+  return t;
+}
 static volatile bool webPatchReady = false;
-static portMUX_TYPE webPatchMux = portMUX_INITIALIZER_UNLOCKED;
+struct WebLock {
+  static SemaphoreHandle_t mutex() {
+    static SemaphoreHandle_t m = xSemaphoreCreateMutex();
+    return m;
+  }
+  WebLock() { xSemaphoreTake(mutex(), portMAX_DELAY); }
+  ~WebLock() { xSemaphoreGive(mutex()); }
+};
 
 // ---------------------------------------------------------------- settings in flash
 // Settings from a file or the flash, `len` bytes of them in s. An older firmware saved a shorter
@@ -64,10 +76,17 @@ static bool take(const patch::Settings &s, size_t len) {
   return good;
 }
 
+// Room to read them into: too big for the stack since v3.44
+static patch::Settings &scratch() {
+  static patch::Settings &t = inPsram<patch::Settings>();
+  t = patch::Settings();
+  return t;
+}
+
 static void load() {
   Preferences p;
   if (p.begin("app", true)) {
-    patch::Settings s;  // starts with the defaults
+    patch::Settings &s = scratch();  // starts with the defaults
     size_t len = p.getBytesLength("cfg");
     if (len <= sizeof(s) && p.getBytes("cfg", &s, len) == len) take(s, len);
     p.end();
@@ -81,7 +100,7 @@ static const char *WAITING = "/settings.bin";
 static bool waiting = false;  // there is such a file
 
 void recover() {
-  patch::Settings s;
+  patch::Settings &s = scratch();
   size_t len = storage::readBlob(WAITING, &s, sizeof(s));
   if (!len || !take(s, len)) return;
   wifiReq = (uint8_t)cfg.wifi;
@@ -98,7 +117,7 @@ static void save() {
   voct::Busy busy("save settings");
   Preferences p;
   if (p.begin("app", false)) {
-    p.putBytes("cfg", &cfg, sizeof(cfg));
+    if (p.putBytes("cfg", &cfg, sizeof(cfg)) != sizeof(cfg)) Serial.println("settings: no room in the flash");
     p.end();
   }
   dirty = false;
@@ -180,6 +199,7 @@ class FirmwareHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return sampler::files(); }
   void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
   void drumRecord() override { modengine::drumRecord(); }
+  void noteRecord(int q) override { modengine::noteRecord(q); }
   bool seqRunning() override { return modengine::live().clockRunning; }
   void seqRun(bool on) override { modengine::run(on); }
   void screenOff() override { setScreen(false); }
@@ -298,6 +318,11 @@ static UiLive collect() {
   l.seqBank[1] = m.seqBank[1];
   l.rec = m.rec;
   l.recBeat = m.recBeat;
+  l.noteRec = m.noteRec;
+  l.noteBeat = m.noteBeat;
+  l.noteBar = m.noteBar;
+  l.noteBars = m.noteBars;
+  l.noteSeq = m.noteSeq;
   l.seqNote = m.seqNote;
   l.seqGate = m.seqGate;
 
@@ -427,10 +452,11 @@ static void task(void *) {
       tft.backlight(cfg.screen.brightness * 255 / 100);
     }
     if (webPatchReady) {  // a patch from the web page: copy only the "sound" parts
-      portENTER_CRITICAL(&webPatchMux);
-      patch::copyPatchPart(cfg, webPatch, true);
-      webPatchReady = false;
-      portEXIT_CRITICAL(&webPatchMux);
+      {
+        WebLock lk;
+        patch::copyPatchPart(cfg, webPatchRef(), true);
+        webPatchReady = false;
+      }
       host.settingsChanged(cfg);  // engine + saved to flash a few seconds later
     }
     {  // v3.25: a drum recording just ended: it becomes part of the patch
@@ -442,6 +468,15 @@ static void task(void *) {
           for (int b = 0; b < patch::DRUM_STEPS / 8; b++) h[l][b] = d.hit[l][b];
         patch::patSteps(cfg, p) = d.steps;
         cfg.drum.on = d.on;
+        webpatch::markModified();
+        host.settingsChanged(cfg);
+      }
+    }
+    {  // v3.44: a note recording just ended: it goes into its bank
+      static patch::SeqTake t;
+      int q = 0, bank = 0;
+      if (modengine::takeNotes(t, q, bank)) {
+        patch::putTake(cfg, q, bank, t);
         webpatch::markModified();
         host.settingsChanged(cfg);
       }
@@ -625,21 +660,14 @@ void start() {
 patch::Settings settings() { return cfg; }
 
 void settingsForEdit(patch::Settings &out) {
-  portENTER_CRITICAL(&webPatchMux);
-  out = webPatchReady ? webPatch : cfg;
-  portEXIT_CRITICAL(&webPatchMux);
-}
-patch::Settings settingsForEdit() {
-  patch::Settings s;
-  settingsForEdit(s);
-  return s;
+  WebLock lk;
+  out = webPatchReady ? webPatchRef() : cfg;
 }
 
 void requestPatch(const patch::Settings &s) {
-  portENTER_CRITICAL(&webPatchMux);  // 2 KB copy with interrupts off on this core: a few us
-  webPatch = s;
+  WebLock lk;
+  webPatchRef() = s;
   webPatchReady = true;
-  portEXIT_CRITICAL(&webPatchMux);
 }
 
 Info info() {

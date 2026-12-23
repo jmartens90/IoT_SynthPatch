@@ -212,6 +212,9 @@ void Ui::titleBar(Canvas &c, const std::string &title, const UiLive &l) {
 // is shown and set together with the output.
 // v3.25: "REC in 3" while the drum recorder waits for the downbeat, "REC 5" = the 5th beat
 static std::string recText(const UiLive &l) {
+  if (l.noteRec == 1) return "REC wait " + std::to_string(l.noteBeat);
+  if (l.noteRec == 2) return "count " + std::to_string(l.noteBeat);
+  if (l.noteRec) return "REC " + std::to_string(l.noteBar) + "." + std::to_string(l.noteBeat);  // bar.beat
   return l.rec == 1 ? "REC in " + std::to_string(l.recBeat) : "REC " + std::to_string(l.recBeat + 1);
 }
 
@@ -296,7 +299,7 @@ class HomePage : public Page {
       c.text(8, 4, note_, col::ACCENT, Font::Small);
     } else
       for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
-    if (l.rec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
+    if (l.rec || l.noteRec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
     if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
@@ -334,8 +337,7 @@ class HomePage : public Page {
   // v3.43: else it opens the settings of this CV; back on that page returns here.
   bool back(Ui &ui) override {
     if (!edit_) {
-      if (sel_ < NUM_OUT) longPress(ui);
-      else if (sel_ != BANK) press(ui);
+      if (sel_ != BANK) ui.push(ui.recordPage());  // v3.44: record what you play
       return true;
     }
     ui.settings().out[mod_] = backup_;
@@ -1017,12 +1019,13 @@ static std::vector<std::string> seqNoteNames() {
 static int drawSteps(Canvas &c, Settings &s, int seq, const UiLive &l, int now, int y) {
   // the bank that plays, or the chosen one while it stands still
   const int b = now >= 0 ? l.seqBank[seq] : s.seqBank[seq].bank;
-  const auto &note = bankNotes(s, seq, b);
-  int w = (Canvas::W - 12) / SEQ_MAX;
-  for (int i = 0; i < bankSteps(s, seq, b); i++) {
-    int x = 6 + i * w;
-    uint16_t cc = i == now ? col::ACCENT : note[i] ? col::DIM : col::LINE;
-    if (note[i] || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
+  const int n = bankSteps(s, seq, b), w = (Canvas::W - 12) / std::max(SEQ_MAX, n);
+  for (int i = 0; i < n; i++) {
+    const int x = 6 + i * w;
+    const bool on = stepNote(s, seq, b, i) != 0;
+    const uint16_t cc = i == now ? col::ACCENT : on ? col::DIM : col::LINE;
+    if (w < 8) c.fillRect(x + 1, on || i == now ? y + 4 : y + 16, w - 1, on || i == now ? 14 : 2, cc);  // a long bank
+    else if (on || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
     else c.rect(x + 1, y + 4, w - 3, 14, cc);
   }
   c.text(6, y + 21, "bank " + std::to_string(b + 1), col::DIM, Font::Small);
@@ -1043,7 +1046,7 @@ static void addSteps(MenuPage &p, Settings *s, int n) {
   trig("Next bank in", &b->next);
   trig("Prev. bank in", &b->prev);
   p.add(std::make_unique<Number>("Steps", [s, n, b] { return (float)bankSteps(*s, n, b->bank); },
-                               [s, n, b](float v) { bankSteps(*s, n, b->bank) = (uint8_t)v; }, 1, SEQ_MAX, 1,
+                               [s, n, b](float v) { bankSteps(*s, n, b->bank) = (uint8_t)v; }, 1, SEQ_LONG, 1,
                                Number::Scale::Linear, "", 0));
   p.add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
                                [q](int v) { q->div = (uint8_t)v; }));
@@ -1123,6 +1126,69 @@ class SeqPage : public MenuPage {
  private:
   Settings *set_;
 };
+
+// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Back on the home screen
+// opens it. The recording goes on when you leave the page.
+class RecordPage : public MenuPage {
+ public:
+  explicit RecordPage(Ui &ui) : MenuPage("Record"), s_(&ui.settings()) {
+    add(std::make_unique<Action>("Record / stop", [this](Ui &u) { u.host().noteRecord(q_); }));
+    add(std::make_unique<Choice>("Sequencer", std::vector<std::string>{"1", "2"}, [this] { return q_; },
+                                 [this](int v) { q_ = v; }));
+    add(std::make_unique<Number>("Bank", [this] { return s_->seqBank[q_].bank + 1.0f; },
+                                 [this](float v) { s_->seqBank[q_].bank = (uint8_t)(v - 1); }, 1, SEQ_BANKS, 1,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Bars", [this] { return (float)bars(); },
+                                 [this](float v) { s_->seqMore[q_].recBars = (uint8_t)std::min((int)v, most()); }, 1, 16, 1,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Beats per bar", [this] { return (float)s_->bar.beats; },
+                                 [this](float v) { s_->bar.beats = (uint8_t)v; }, 1, 16, 1, Number::Scale::Linear, "", 0));
+    std::vector<std::string> grid;
+    for (uint8_t d : GRID) grid.push_back(DIV_NAMES[d]);
+    add(std::make_unique<Choice>("Quantize", grid,
+                                 [this] {
+                                   for (int k = 0; k < (int)sizeof(GRID); k++)
+                                     if (GRID[k] == s_->seqMore[q_].recDiv) return k;
+                                   return 3;
+                                 },
+                                 [this](int v) { s_->seqMore[q_].recDiv = GRID[v]; }));
+    add(std::make_unique<Number>("Tempo", [this] { return s_->clock.bpm; }, [this](float v) { s_->clock.bpm = v; }, 20, 300,
+                                 1, Number::Scale::Linear, "BPM", 0));
+    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"its own jacks", "the MIDI voices"},
+                                 [this] { return (int)s_->seqMore[q_].toMidi; },
+                                 [this](int v) { s_->seqMore[q_].toMidi = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
+                                 [this] { return (int)s_->play.keyTranspose; },
+                                 [this](int v) { s_->play.keyTranspose = (uint8_t)v; }));
+    add(std::make_unique<RunItem>(ui));
+    add(std::make_unique<Action>("Clear this bank", [this](Ui &u) {
+      clearBank(*s_, q_, s_->seqBank[q_].bank);
+      u.changed();
+    }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    const bool mine = l.noteRec && l.noteSeq == q_;
+    if (!mine) return drawSteps(c, *s_, q_, l, q_ ? l.seqStep2 : l.seqStep, y);
+    // Big: the count 1 2 3 4, then the bar and the beat
+    const std::string big = l.noteRec == 3 ? std::to_string(l.noteBar) + "." + std::to_string(l.noteBeat) : std::to_string(l.noteBeat);
+    const char *what = l.noteRec == 1 ? "starts in" : l.noteRec == 2 ? "get ready" : "recording";
+    c.text(8, y + 4, what, l.noteRec == 3 ? col::BAD : col::DIM);
+    c.text(8, y + 22, std::to_string(l.noteBars) + (l.noteBars == 1 ? " bar" : " bars"), col::DIM);
+    c.text(Canvas::W / 2, y + 3, big, l.noteRec == 3 ? col::BAD : col::ACCENT, Font::Big, Align::Center);
+    c.hline(0, y + 43, Canvas::W, col::LINE);
+    return 46;
+  }
+
+ private:
+  static constexpr uint8_t GRID[] = {8, 11, 13, 14, 15, 16};  // DIV_NAMES: 1/4 1/8 1/8T 1/16 1/16T 1/32
+  int most() const { return recBarsMax(std::max<int>(1, s_->bar.beats), s_->seqMore[q_].recDiv); }  // 64 steps at most
+  int bars() const { return std::min<int>(s_->seqMore[q_].recBars, most()); }
+  Settings *s_;
+  int q_ = 0;  // the sequencer it records into
+};
+constexpr uint8_t RecordPage::GRID[];
 
 // v3.22 sequencer 2: plays voice 2 (trigger "Sequencer 2", V/oct B) while it is on
 class Seq2Page : public MenuPage {
@@ -1207,7 +1273,7 @@ class DrumPage : public MenuPage {
       }
     }
     c.text(6, y + 45, "pattern " + std::to_string(p + 1), col::DIM, Font::Small);
-    if (l.rec) c.text(Canvas::W / 2, y + 45, recText(l), col::BAD, Font::Small, Align::Center);
+    if (l.rec || l.noteRec) c.text(Canvas::W / 2, y + 45, recText(l), col::BAD, Font::Small, Align::Center);
     c.hline(0, y + 62, Canvas::W, col::LINE);
     return 65;
   }
@@ -2915,6 +2981,8 @@ void Ui::build() {
   main->add(std::make_unique<Link>("Save patch", save_));
 
   MenuPage &seqs = folder(*main, "Sequencers");
+  record_ = make(std::make_unique<RecordPage>(*this));
+  seqs.add(std::make_unique<Link>("Record MIDI", record_));
   seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
   seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));

@@ -439,3 +439,9 @@ uses it on CV5: every new key starts with the filter closed, then it opens in 7 
 **v3.43:** save a patch on the module (Menu > Save patch, or hold the encoder on the PATCHES page). Opening a patch goes
 straight to CV1. Back on a CV or V/oct page opens its settings, back again returns. New patch "Soft Piano", envelopes with a
 natural decay ("Decay curve") and the MIDI sustain pedal (CC 64) for every patch that plays MIDI notes.
+
+**v3.44:** record a MIDI melody into a sequencer (`include/noterec.h`). Back on a CV page opens the Record page: choose the
+sequencer, bank, bars, beats per bar and quantize, press Record, it counts one bar and records by itself, then plays it
+back. A bank now holds up to 64 steps, with held notes and how hard each was played. When no jack follows the sequencer, it
+plays through the MIDI voices, so any MIDI patch plays the recording. New patch "Key Runner"; Soft Piano opens the VCA and
+the filter less when played hard.

@@ -8,6 +8,7 @@
 
 #include "Envelope.h"  // from firmware/synthpatch/lib/engine (Jokke's C++ lesson classes)
 #include "Lfo.h"
+#include "noterec.h"
 #include "drumseq.h"
 #include "freq.h"
 #include "glide.h"
@@ -341,7 +342,11 @@ class Output {
 
 // ---------------------------------------------------------------- shared state
 static SemaphoreHandle_t mtx;  // guards `pending`, `live` and the small flags below
-static patch::Settings pending;
+// In the PSRAM (v3.44): the settings are almost 4 KB now, and WiFi needs the internal RAM
+static patch::Settings &pendingRef() {
+  static patch::Settings &t = inPsram<patch::Settings>();
+  return t;
+}
 static uint32_t pendingVersion = 0;
 static Live liveData{};
 static uint8_t mutes = 0;
@@ -357,6 +362,10 @@ static int recordedPat = 0;  // the pattern it was recorded into
 static int patReq = -1;      // v3.26: pattern asked for by the web page, -1 = none
 static int seqReq[2] = {-1, -1};  // v3.28: a bank for each sequencer, asked for by the web page
 static volatile uint32_t drumTakeCount = 0;
+static int noteReq = -1;     // v3.44: record / stop on sequencer 0 or 1 was pressed, -2 = cancel, -1 = nothing
+static patch::SeqTake take;  // a finished note recording, until takeNotes()
+static bool takeNew = false;
+static int takeSeq = 0, takeBank = 0;
 static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch, -1 = none
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
@@ -445,6 +454,12 @@ static void task(void *) {
   uint8_t prevDrumOut = 0;
   bool recWas = false;  // it was armed or recording at the last tick
   static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
+  static patch::SeqMoreNow smore[2];  // v3.44: steps 17..64 and the velocities of the bank that plays
+  static NoteRec noteRec;
+  int recSeq = 0, recBank = 0;        // where it records into
+  uint8_t liveKey = 60;               // the newest MIDI key
+  bool liveOn = false, liveHit = false;
+  int seqKey[2] = {-1, -1};           // the key each sequencer holds down on the MIDI voices
   float lastBpmSetting = -1;
   uint32_t seenVersion = 0;
   uint32_t lastTrigCount[VoiceAllocator::MAX_VOICES + 1] = {};  // voice 1..4, any
@@ -505,7 +520,8 @@ static void task(void *) {
     // 1. new settings from the menu?
     if (pendingVersion != seenVersion) {
       Lock lk;
-      cfg = pending;
+      cfg = pendingRef();
+      if (takeNew) patch::putTake(cfg, takeSeq, takeBank, take);  // the ui task has not fetched it yet
       if (cfg.bank.pattern != lastPatSetting) {  // another start pattern was chosen (or a patch loaded)
         nextPat = lastPatSetting = cfg.bank.pattern;
       } else if (nextPat < 0 && patch::patEmpty(cfg, drumPat)) {
@@ -516,6 +532,7 @@ static void task(void *) {
         else if (nextSeq[q] < 0 && patch::bankEmpty(cfg, q, seqBank[q]) && !patch::bankEmpty(cfg, q, cfg.seqBank[q].bank))
           nextSeq[q] = cfg.seqBank[q].bank;  // the bank that played was cleared
         scfg[q] = patch::seqWith(cfg, q, seqBank[q]);
+        smore[q] = patch::seqMoreOf(cfg, q, seqBank[q]);
       }
       // While it records (or the ui task has not fetched the result yet) the engine has the newest pattern
       if (drums.state() != DrumSeq::Rec::Recording && !recordedNew) dcfg = patch::drumWith(cfg, drumPat);
@@ -654,13 +671,19 @@ static void task(void *) {
       midiCount++;
       if (type == 0x90 && d2 > 0) {
         voices.noteOn(d1, d2);
-        keyT = d1 - 60;  // for "MIDI key transposes": C4 = no change
+        // for "MIDI key transposes": C4 = no change. Not while you record: those keys are the melody.
+        if (noteRec.state() == NoteRec::State::Idle) keyT = d1 - 60;
+        noteRec.noteOn(d1, d2, clk.pos());
+        liveKey = d1;
+        liveOn = liveHit = true;
         keyDown[(d1 & 127) >> 5] |= 1u << (d1 & 31);
         for (int k = 0; k < patch::NUM_NOTE_OUT; k++)
           if (cfg.io.note[k] == d1) noteHit[k] = true, noteVel[k] = d2;
       }
       else if (type == 0x80 || type == 0x90) {  // note on with velocity 0 = off
         voices.noteOff(d1, millis());
+        noteRec.noteOff(d1, clk.pos());
+        if (d1 == liveKey) liveOn = false;
         keyDown[(d1 & 127) >> 5] &= ~(1u << (d1 & 31));
       }
       else if (type == 0xC0) {  // program change
@@ -680,6 +703,7 @@ static void task(void *) {
       if (type == 0xB0 && d1 == 1) modWheel = d2;
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) {  // all notes / sound off
         voices.allOff();
+        liveOn = false;
         for (auto &k : keyDown) k = 0;
       }
     }
@@ -768,6 +792,7 @@ static void task(void *) {
           seqBank[q] = nextSeq[q];
           nextSeq[q] = -1;
           scfg[q] = patch::seqWith(cfg, q, seqBank[q]);
+          smore[q] = patch::seqMoreOf(cfg, q, seqBank[q]);
         }
       if (nextPat >= 0 && drums.state() == DrumSeq::Rec::Idle && !recordedNew) {
         const bool still = !clk.running() || !dcfg.on;
@@ -806,6 +831,46 @@ static void task(void *) {
       recordedPat = drumPat;
       recordedNew = true;
     }
+    // v3.44 recording notes (noterec.h)
+    {
+      int req;
+      {
+        Lock lk;
+        req = noteReq;
+        noteReq = -1;
+      }
+      if (req == -2) {
+        noteRec.cancel();
+      } else if (req >= 0 && noteRec.state() != NoteRec::State::Idle) {
+        noteRec.stop(clk);
+      } else if (req >= 0) {
+        if (!clk.running() && !clk.external() && !cfg.gatein.run) {
+          clk.resetPos();
+          clk.setRunning(true);
+        }
+        recSeq = req & 1;
+        recBank = cfg.seqBank[recSeq].bank & 7;
+        noteRec.arm(clk, cfg.bar.beats, cfg.seqMore[recSeq].recBars, cfg.seqMore[recSeq].recDiv);
+      }
+      noteRec.tick(clk);
+      patch::SeqTake t;
+      if (noteRec.takeDone(t)) {
+        t.toMidi = !patch::seqUsed(cfg, recSeq);  // no jack follows this sequencer: play the MIDI voices
+        patch::putTake(cfg, recSeq, recBank, t);
+        // From here on it plays, without waiting for the ui task to save it
+        seqBank[recSeq] = lastSeqSetting[recSeq] = recBank;
+        nextSeq[recSeq] = -1;
+        scfg[recSeq] = patch::seqWith(cfg, recSeq, recBank);
+        smore[recSeq] = patch::seqMoreOf(cfg, recSeq, recBank);
+        (recSeq ? seqB : seq).startAt(clk, noteRec.startTicks(), patch::DIV_TICKS[t.div]);
+        keyT = 0;  // it starts as you played it; the next key can transpose it
+        Lock lk;
+        take = t;
+        takeSeq = recSeq;
+        takeBank = recBank;
+        takeNew = true;
+      }
+    }
     patch::PlayCfg play = cfg.play;
     // The Transpose buttons move both sequencers and the MIDI voices (below). int8_t is wide
     // enough for the setting, not for the sum of 8 buttons, so they go in through keyT.
@@ -823,13 +888,32 @@ static void task(void *) {
       in.cont = p.cont;
       return in;
     };
-    seq.tick(clk, scfg[0], songs().current(), play, moveT, seqInputs(cfg.seqPort[0]));
+    seq.tick(clk, scfg[0], songs().current(), play, moveT, seqInputs(cfg.seqPort[0]), &smore[0]);
     // v3.22 second sequencer: its own steps, length, speed and direction on the same clock
     const bool two2 = cfg.seq2.on;
     patch::PlayCfg play2;
     play2.transpose = cfg.seq2.transpose;
     play2.direction = cfg.seq2.direction;
-    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(cfg.seqPort[1]));
+    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(cfg.seqPort[1]), &smore[1]);
+    // While you record into a sequencer it is silent, and its jacks play your keys: you hear the
+    // same sound as when it plays back
+    const bool recNow = noteRec.state() >= NoteRec::State::Count;
+    if (recNow) (recSeq ? seqB : seq).live(liveKey, liveOn, liveHit);
+    liveHit = false;
+    // v3.44 a sequencer can press the keys of the MIDI voices, so any MIDI patch plays the recording
+    for (int q = 0; q < 2; q++) {
+      const Sequencer &sq = q ? seqB : seq;
+      const bool on = cfg.seqMore[q].toMidi && (q == 0 || two2) && !(recNow && recSeq == q) && sq.gate();
+      if (seqKey[q] >= 0 && (!on || sq.retrig())) {
+        voices.noteOff((uint8_t)seqKey[q], millis());
+        seqKey[q] = -1;
+      }
+      if (on && seqKey[q] < 0) {
+        const int n = sq.note() - btnTranspose;  // the MIDI voices add the Transpose buttons themselves
+        seqKey[q] = n < 0 ? 0 : n > 127 ? 127 : n;
+        voices.noteOn((uint8_t)seqKey[q], sq.vel() ? sq.vel() : 100);
+      }
+    }
     // Voice 1 = sequencer 1. Voice 2 = sequencer 2 when it is on, else voice 2 of sequencer 1.
     auto seqNote = [&](int k) { return k == 1 && two2 ? seqB.note(0) : seq.note(k); };
     auto midiNote = [&](uint8_t n) {  // MIDI note + the Transpose buttons, then into the key
@@ -870,10 +954,11 @@ static void task(void *) {
     lastTrigCount[ANY] = allCount;
     srcTrig[patch::TRIG_SEQ] = seq.gate(0);
     srcRetrig[patch::TRIG_SEQ] = seq.retrig(0);
-    srcVel[patch::TRIG_SEQ] = 1.0f;
+    auto seqVel = [](uint8_t v) { return v ? v / 127.0f : 1.0f; };  // a drawn note is always full
+    srcVel[patch::TRIG_SEQ] = seqVel(seq.vel());
     srcTrig[patch::TRIG_SEQ2] = two2 ? seqB.gate(0) : seq.gate(1);
     srcRetrig[patch::TRIG_SEQ2] = two2 ? seqB.retrig(0) : seq.retrig(1);
-    srcVel[patch::TRIG_SEQ2] = 1.0f;
+    srcVel[patch::TRIG_SEQ2] = seqVel(two2 ? seqB.vel() : seq.vel(1));
     // "V/oct A / B": follow whatever plays that jack
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
@@ -1296,6 +1381,11 @@ static void task(void *) {
     l.drumMuted = drumMuted;
     l.rec = (uint8_t)drums.state();
     l.recBeat = drums.beats(clk);
+    l.noteRec = (uint8_t)noteRec.state();
+    l.noteBeat = (uint8_t)noteRec.beat(clk);
+    l.noteBar = (uint8_t)noteRec.barNow(clk);
+    l.noteBars = (uint8_t)noteRec.bars();
+    l.noteSeq = (uint8_t)recSeq;
     l.seqNote = seq.note();
     l.seqGate = seq.gate();
     {
@@ -1329,7 +1419,7 @@ void apply(const patch::Settings &s) {
   }
   {
     Lock lk;
-    pending = s;
+    pendingRef() = s;
     pendingVersion++;  // ... then the engine starts writing at its next tick
   }
   for (int o = 0; o < 2; o++) {
@@ -1358,7 +1448,8 @@ void drumRecord() {
 void drumRecordCancel() {
   Lock lk;
   recReq = 2;
-  recordedNew = false;  // it belonged to the patch that is leaving
+  noteReq = -2;
+  recordedNew = takeNew = false;  // it belonged to the patch that is leaving
 }
 
 bool takeDrums(patch::DrumSeqCfg &out, int &pattern) {
@@ -1368,6 +1459,21 @@ bool takeDrums(patch::DrumSeqCfg &out, int &pattern) {
   pattern = recordedPat;
   recordedNew = false;
   drumTakeCount++;
+  return true;
+}
+
+void noteRecord(int q) {
+  Lock lk;
+  noteReq = q & 1;
+}
+
+bool takeNotes(patch::SeqTake &out, int &q, int &bank) {
+  Lock lk;
+  if (!takeNew) return false;
+  out = take;
+  q = takeSeq;
+  bank = takeBank;
+  takeNew = false;
   return true;
 }
 

@@ -979,18 +979,27 @@ const KEYS=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'],NAME=n=>KEYS[n
 // the sequencer on the module use the same one, so the grid shows what the module plays.
 // v3.28: 8 banks per sequencer, each with its own notes and length. Bank 1 is seq.notes / seq.steps,
 // bank n is seq.b<n> / seq.b<n>steps; everything else is shared by the banks.
-const bKey=(n,b,k)=>(n==2?'seq2.':'seq.')+(b>1&&k=='notes'?'b'+b:b>1&&k=='steps'?'b'+b+'steps':k);
+const bKey=(n,b,k)=>(n==2?'seq2.':'seq.')+(k=='x'||k=='v'?k+b:b>1&&k=='notes'?'b'+b:b>1&&k=='steps'?'b'+b+'steps':k);
 const playBank=n=>(S.seq&&S.seq[n==2?'bank2':'bank'])||+V[(n==2?'seq2':'seq')+'.bank']+1||1;
 let SQ=1,EB=[0,0];const bankOf=()=>EB[SQ-1]||(EB[SQ-1]=playBank(SQ));  // which sequencer and which bank the grid shows
-const Q=k=>bKey(SQ,bankOf(),k),QN=()=>Array.from({length:16},(_,i)=>(V[Q('notes')]||[])[i]||0);
-const bFull=(n,b)=>(V[bKey(n,b,'notes')]||[]).some(x=>x);
+const Q=k=>bKey(SQ,bankOf(),k),QN=()=>sqAll().n.slice(SP*16,SP*16+16);
+// v3.44: a bank has up to 64 steps. 1-16 are 'notes', 17-64 are in 'x' (hex), and 'v' has a digit per step for how
+// hard it is played (15 = held on from the step before). The grid shows 16 at a time: page SP.
+let SP=0;
+function sqAll(){const h=V[Q('x')]||'',v=V[Q('v')]||'',a=V[Q('notes')]||[];return {n:Array.from({length:64},(_,i)=>i<16?a[i]||0:parseInt(h.substr((i-16)*2,2),16)||0),
+ v:Array.from({length:64},(_,i)=>parseInt(v[i^1],16)||0)};}
+const sqText=a=>({[Q('notes')]:a.n.slice(0,16).join(','),[Q('x')]:a.n.slice(16).map(n=>n.toString(16).padStart(2,'0')).join('').replace(/(00)+$/,''),
+ [Q('v')]:a.v.map((_,i)=>a.v[i^1].toString(16)).join('').replace(/(00)+$/,'')});
+const sendAll=a=>setMany(sqText(a)).then(()=>drawRoll2());
+function seqPage(p){SP=p;drawSeqTop();fitRoll();drawRoll2();}
+const bFull=(n,b)=>(V[bKey(n,b,'notes')]||[]).some(x=>x)||!!V[bKey(n,b,'x')];
 // Choosing a bank shows it here, and the module goes to it at the next bar
 async function bankSel(b){EB[SQ-1]=b;if(S.seq)S.seq[SQ==2?'bank2':'bank']=b;await setv((SQ==2?'seq2':'seq')+'.bank',b-1);post(`/api/seqbank?s=${SQ}&b=${b}`);drawSeqTop();fitRoll();drawRoll2();}
-async function bankCopy(){const to=[1,2,3,4,5,6,7,8].find(b=>!bFull(SQ,b));if(!to)return toast('All 8 banks are in use');await setMany({[bKey(SQ,to,'notes')]:QN().join(','),[bKey(SQ,to,'steps')]:V[Q('steps')]});await bankSel(to);toast('Copied to bank '+to);}
+async function bankCopy(){const to=[1,2,3,4,5,6,7,8].find(b=>!bFull(SQ,b));if(!to)return toast('All 8 banks are in use');const t=sqText(sqAll());await setMany({[bKey(SQ,to,'notes')]:t[Q('notes')],[bKey(SQ,to,'x')]:t[Q('x')],[bKey(SQ,to,'v')]:t[Q('v')],[bKey(SQ,to,'steps')]:V[Q('steps')]});await bankSel(to);toast('Copied to bank '+to);}
 async function bankButton(){await setMany({'btn8.func':14});drawSeqTop();toast('Button 8 goes to the next bank, on the bar');}
 let rollKey=0,rollScale='Chromatic',rollBase=+(localStorage.sb||36),rollDrag=null;
 function rollRows(){const sc=SCALES[rollScale]||SCALES.Chromatic,r=[];for(let n=rollBase;n<=rollBase+24;n++)if(sc.includes(((n-rollKey)%12+12)%12))r.push(n);return r.reverse();}
-function drawSeqTop(){syncScale();knN=1000;$('seqTop').innerHTML=`
+function drawSeqTop(){syncScale();knN=1000;const pages=Math.ceil(+V[Q('steps')]/16)||1;SP=Math.min(SP,pages-1);$('seqTop').innerHTML=`
  ${knob({k:'clock.bpm',min:20,max:300,step:0.5,f:v=>v.toFixed(1)+' bpm',label:'Tempo',col:'var(--hi)'})}
  <div class="seg">${KEYS.map((k,i)=>`<span class="${i==rollKey?'on':''}" onclick="setKey(${i})">${k}</span>`).join('')}</div>
  <div class="seg">${Object.keys(SCALES).map(k=>`<span class="${k==rollScale?'on':''}" onclick="setScale('${k}')">${k}</span>`).join('')}</div>
@@ -1005,21 +1014,22 @@ function drawSeqTop(){syncScale();knN=1000;$('seqTop').innerHTML=`
   <div><label>pitch goes to</label><div class="seg">${[0,1].map(o=>`<span class="${vSeq(o)==SQ?'on':''}" onclick="seqPitch(${o})">V/oct ${'AB'[o]}</span>`).join('')}</div></div></div>
  <div class="seqrow"><div><label>gate triggers</label><div class="seg">${N8.map(n=>`<span class="${usesTrig(val(n,'mode'))&&val(n,'gate')==11+SQ?'on':''}" onclick="seqTrig(${n})">CV ${n+1}</span>`).join('')}</div></div>
   ${SQ==2?`<div><label>sequencer 2</label><div class="seg"><span class="${+V['seq2.on']?'on':''}" onclick="setv('seq2.on',1).then(drawSeqTop)">on</span><span class="${+V['seq2.on']?'':'on'}" onclick="setv('seq2.on',0).then(drawSeqTop)">off (follows sequencer 1)</span></div></div>`
-   :+V['seq.source']?`<div class="bad">The song plays now. <button onclick="setv('seq.source',0).then(drawSeqTop)">Play these 16 steps</button></div>`:''}</div>
+   :+V['seq.source']?`<div class="bad">The song plays now. <button onclick="setv('seq.source',0).then(drawSeqTop)">Play these steps</button></div>`:''}</div>
  <div class="seqrow">${tinSel(Q('run'),'run while high','drawSeqTop')}${+V[Q('run')]!=NOTRIG?`<div class="trig">on start <select onchange="setv('${Q('start')}',this.value)">${opts(C['seq.start'],0,+V[Q('start')])}</select></div>`:''}${tinSel(Q('dir_in'),'reverse while high','drawSeqTop')}${tinSel(Q('reset'),'reset to step 1','drawSeqTop')}${tinSel(Q('next'),'next bank','drawSeqTop')}${tinSel(Q('prev'),'previous bank','drawSeqTop')}</div>
  <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:18px">
-  ${knob({k:Q('steps'),min:1,max:16,step:1,f:v=>v+' steps',label:'Length',col:'var(--hi)',on:drawRoll2})}
+  ${knob({k:Q('steps'),min:1,max:64,step:1,f:v=>v+' steps',label:'Length',col:'var(--hi)',on:drawRoll2})}
   ${knob({k:Q('gate'),min:5,max:100,step:1,f:v=>v+' %',label:'Gate',col:'var(--hi)'})}
-  ${knob({k:Q('transpose'),min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'Transpose',col:'var(--hi)'})}</div>`;initKnobs($('seqTop'));}
+  ${knob({k:Q('transpose'),min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'Transpose',col:'var(--hi)'})}</div>
+ ${pages>1?`<div class="seqrow"><div><label>steps shown</label><div class="seg" id="sqPage">${Array.from({length:pages},(_,p)=>`<span class="${p==SP?'on':''}" onclick="seqPage(${p})">${p*16+1}-${p*16+16}</span>`).join('')}</div></div></div>`:''}`;initKnobs($('seqTop'));}
 function syncScale(){rollKey=+V['scale.key']||0;rollScale=Object.keys(SCALES)[+V['scale.type']||0]||'Chromatic';}
 function setKey(k){setv('scale.key',k).then(()=>{syncScale();drawSeqTop();drawRoll2();});}
 function setScale(k){setv('scale.type',Object.keys(SCALES).indexOf(k)).then(()=>{syncScale();drawSeqTop();drawRoll2();});}
 function rollGeo(){const c=$('roll2'),r=c.getBoundingClientRect(),dpr=devicePixelRatio||1;if(c.width!=Math.round(r.width*dpr)){c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);}
  const rows=rollRows(),KW=60*dpr,g=2*dpr,cw=(c.width-KW)/16,rh=c.height/rows.length;return {c,dpr,KW,cw,rh,rows,g};}
-function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('2d'),ns=QN(),steps=+V[Q('steps')];
+function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('2d'),ns=QN(),steps=+V[Q('steps')]-SP*16,vs=sqAll().v.slice(SP*16);
  const cl={};['--panel2','--cell','--cell2','--root','--rootoff','--now','--note','--noteoff','--notenow','--txt','--dim','--hi','--raise','--panel'].forEach(k=>cl[k]=cssv(k));
  g.fillStyle=cl['--panel2'];g.fillRect(0,0,c.width,c.height);
- const now=S.seq&&S.seq.running?(playBank(SQ)!=bankOf()?-1:SQ==2?S.seq.step2??-1:S.seq.step):-1;
+ const now=S.seq&&S.seq.running?(playBank(SQ)!=bankOf()?-1:SQ==2?S.seq.step2??-1:S.seq.step)-SP*16:-1;
  rows.forEach((n,r)=>{const y=r*rh,root=((n-rollKey)%12+12)%12==0;
   g.fillStyle=cl['--raise'];g.fillRect(0,y+gp/2,KW-gp,rh-gp);if(root){g.fillStyle=cl['--hi'];g.fillRect(0,y+gp/2,3*dpr,rh-gp);}
   g.fillStyle=root?cl['--hi']:cl['--dim'];g.font=`${root?700:500} ${Math.min(13,rh/dpr*0.5)*dpr}px 'Segoe UI',system-ui`;g.textAlign='center';g.textBaseline='middle';g.fillText(rollScale=='Chromatic'?NAME(n):KEYS[n%12]+(root?Math.floor(n/12)-1:''),KW/2,y+rh/2);
@@ -1027,25 +1037,26 @@ function drawRoll2(){const {c,dpr,KW,cw,rh,rows,g:gp}=rollGeo(),g=c.getContext('
    g.fillStyle=col;g.fillRect(x+gp/2+(s%4==0?gp/2:0),y+gp/2,cw-gp-(s%4==0?gp/2:0),rh-gp);}});
  for(let s=0;s<16;s++){const n=ns[s];if(!n)continue;let r=rows.indexOf(n),out=r<0;
   if(out){r=0;let best=1e9;rows.forEach((m,k)=>{if(Math.abs(m-n)<best){best=Math.abs(m-n);r=k;}});}  // off-scale / out of view: nearest row, outlined
-  const x=KW+s*cw+gp/2+(s%4==0?gp/2:0),y=r*rh+gp/2,w=cw-gp-(s%4==0?gp/2:0),h=rh-gp;
+  const tie=vs[s]==15&&s>0&&ns[s-1]==n,x=KW+s*cw+(tie?-gp:gp/2+(s%4==0?gp/2:0)),y=r*rh+gp/2,w=tie?cw+gp/2:cw-gp-(s%4==0?gp/2:0),h=rh-gp;
   if(out){g.strokeStyle=cl['--note'];g.lineWidth=2*dpr;g.strokeRect(x+dpr,y+dpr,w-2*dpr,h-2*dpr);g.fillStyle=cl['--txt'];g.font=`${10*dpr}px system-ui`;g.textAlign='left';g.fillText(NAME(n),x+5*dpr,y+h/2);}
   else{g.fillStyle=s>=steps?cl['--noteoff']:s==now?cl['--notenow']:cl['--note'];const rr=Math.min(5*dpr,h/3);g.beginPath();g.roundRect?g.roundRect(x,y,w,h,rr):g.rect(x,y,w,h);g.fill();g.fillStyle=cl['--panel'];g.fillRect(x+w-5*dpr,y+h*0.25,1.5*dpr,h*0.5);}}}
 function rollHit(ev){const {c,dpr,KW,cw,rh,rows}=rollGeo(),r=c.getBoundingClientRect(),x=(ev.clientX-r.left)*dpr,y=(ev.clientY-r.top)*dpr;
  const k=Math.max(0,Math.min(rows.length-1,Math.floor(y/rh)));return {s:Math.floor((x-KW)/cw),n:rows[k]};}
 function initRoll(){const c=$('roll2');
  c.addEventListener('pointerdown',ev=>{const h=rollHit(ev);if(h.s<0||h.s>15)return;c.setPointerCapture(ev.pointerId);const ns=QN();
-  const erase=ns[h.s]==h.n;ns[h.s]=erase?0:h.n;rollDrag={ns,s:h.s,erase};V[Q('notes')]=ns;drawRoll2();});
+  const erase=ns[h.s]==h.n;ns[h.s]=erase?0:h.n;rollDrag={ns,s:h.s,erase};putPage(ns);drawRoll2();});
  c.addEventListener('pointermove',ev=>{if(!rollDrag)return;const h=rollHit(ev);if(h.s<0||h.s>15)return;const d=rollDrag;
-  const want=d.erase?0:h.n;if(d.ns[h.s]!=want&&(h.s!=d.s||!d.erase)){d.ns[h.s]=want;d.s=h.s;V[Q('notes')]=d.ns;drawRoll2();}});
+  const want=d.erase?0:h.n;if(d.ns[h.s]!=want&&(h.s!=d.s||!d.erase)){d.ns[h.s]=want;d.s=h.s;putPage(d.ns);drawRoll2();}});
  c.addEventListener('pointerup',()=>{const d=rollDrag;rollDrag=null;if(d)sendNotes(d.ns);});
  c.addEventListener('wheel',ev=>{ev.preventDefault();rollOct(ev.deltaY<0?1:-1);},{passive:false});}
 function rollOct(d){rollBase=Math.max(12,Math.min(96,rollBase+(Math.abs(d)>=12?d:d*12)));localStorage.sb=rollBase;drawRoll2();}
 function fitRoll(){const ns=QN().filter(n=>n);if(!ns.length)return;const mn=Math.min(...ns),mx=Math.max(...ns);if(mn>=rollBase&&mx<=rollBase+24)return;rollBase=Math.max(12,Math.floor(mn/12)*12);}
-const sendNotes=ns=>setv(Q('notes'),ns.join(',')).then(drawRoll2);
-function shift(d){const k=+V[Q('steps')],ns=QN(),a=ns.slice(0,k);for(let i=0;i<k;i++)ns[i]=a[(i-d+k)%k];sendNotes(ns);}
-function transpose(d){sendNotes(QN().map(n=>n?Math.min(119,Math.max(24,n+d)):0));}
+const putPage=ns=>{const a=sqAll();ns.forEach((n,i)=>a.n[SP*16+i]=n);V[Q('notes')]=a.n.slice(0,16);V[Q('x')]=sqText(a)[Q('x')];};
+const sendNotes=ns=>{const a=sqAll();ns.forEach((n,i)=>a.n[SP*16+i]=n);return sendAll(a);};
+function shift(d){const k=+V[Q('steps')],a=sqAll();for(const x of [a.n,a.v]){const o=x.slice(0,k);for(let i=0;i<k;i++)x[i]=o[(i-d+k)%k];}sendAll(a);}
+function transpose(d){const a=sqAll();a.n=a.n.map(n=>n?Math.min(119,Math.max(24,n+d)):0);sendAll(a);}
 function randomize(){const r=rollRows().filter(n=>n<rollBase+24);sendNotes(QN().map(()=>Math.random()<.15?0:r[Math.floor(Math.random()*r.length)]));}  // notes of the key + scale shown
-function clearSeq(){sendNotes(QN().map(()=>0));}
+function clearSeq(){sendAll({n:Array(64).fill(0),v:Array(64).fill(0)});}
 // ---- the window with sequencer 1, sequencer 2 and the song; opened from the rack and the patch cables
 let SEQWIN=0;  // 0 = closed, 1 / 2 = that sequencer, 3 = song
 function openSeq(n){SEQWIN=n;if(n<3){SQ=n;EB[n-1]=playBank(n);}closePopQuiet();$('seqdlg').style.display='block';drawSeqWin();}

@@ -58,6 +58,8 @@ struct Live {
   uint8_t drumMuted;          // lanes that are muted now (bits)
   uint8_t rec;                // drum recording: 0 = no, 1 = waits for the downbeat, 2 = records
   int recBeat;                // beats until it starts, or beats recorded
+  uint8_t noteRec;            // v3.44 note recording: 0 = no, 1 = waits for the bar, 2 = counts, 3 = records
+  uint8_t noteBeat, noteBar, noteBars, noteSeq;  // beat and bar now, how many bars, sequencer 0 / 1
   uint8_t seqNote;
   bool seqGate;
 };
@@ -85,6 +87,9 @@ void run(bool on);       // v3.29: start / stop the clock, so both sequencers, t
 void rewind();           // v3.31: back to the first step, like the Reset input
 void drumRecord();        // the same as the Record button
 void drumRecordCancel();  // another patch is coming
+// v3.44: record MIDI notes into sequencer q (0 / 1), into its chosen bank. Again = stop.
+void noteRecord(int q);
+bool takeNotes(patch::SeqTake &out, int &q, int &bank);
 bool takeDrums(patch::DrumSeqCfg &out, int &pattern);  // pattern = 0..7, the one that was recorded into
 void drumPattern(int p);  // v3.26: go to pattern p (0..7) at the next bar
 void sequencerBank(int q, int b);  // v3.28: sequencer q (0, 1) goes to bank b (0..7) at the next bar

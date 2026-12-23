@@ -90,9 +90,24 @@ constexpr Preset LIST[] = {
      "out3.mode=3\nout3.gate=8\nout3.curve=1\nout3.attack_ms=1\nout3.decay_ms=30\nout3.sustain=0\nout3.release_ms=30\nout3.peak=2\n"
      "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=30\nout4.sustain=0\nout4.release_ms=30\nout4.peak=2\n"
      "out5.mode=3\nout5.gate=10\nout5.curve=1\nout5.attack_ms=1\nout5.decay_ms=2200\nout5.sustain=0.08\nout5.release_ms=400\nout5.peak=0.8\n"
-     "mod1.src=11\nmod1.to=0\nmod1.param=7\nmod1.amount=3.8\nmod2.src=12\nmod2.to=1\nmod2.param=7\nmod2.amount=3.8\n"
+     "mod1.src=11\nmod1.to=0\nmod1.param=7\nmod1.amount=2.6\nmod2.src=12\nmod2.to=1\nmod2.param=7\nmod2.amount=2.6\n"
      "mod3.src=42\nmod3.to=0\nmod3.param=4\nmod3.amount=-7000\nmod4.src=43\nmod4.to=1\nmod4.param=4\nmod4.amount=-6000\n"
-     "mod5.src=11\nmod5.to=4\nmod5.param=7\nmod5.amount=1.6\nmod6.src=12\nmod6.to=4\nmod6.param=7\nmod6.amount=1.6\n"},
+     "mod5.src=11\nmod5.to=4\nmod5.param=7\nmod5.amount=0.9\nmod6.src=12\nmod6.to=4\nmod6.param=7\nmod6.amount=0.9\n"},
+    {"Key Runner", "Generative", "Two oscillators",
+     "A rhythmic melody of one bar that plays by itself and moves with the key you press: C4 = as written, another key = the "
+     "whole melody from there, and it stays there. Some notes are louder: they open the filter (CV5) further, and a slow LFO "
+     "makes it a bit brighter and darker over time. Start / Stop sequencers is at the top of the menu.",
+     "Oscillator 1: saw or pulse. Oscillator 2: the same note or one octave higher. Low-pass filter quite closed with some "
+     "resonance, its CV attenuator about halfway. FM attenuators closed.",
+     "voct.a=3\nvoct.b=3\nclock.bpm=112\nmidi.driftcorr=1\n"
+     "seq.notes=48,0,48,60,0,55,0,58,48,0,51,0,53,55,0,46\nseq.steps=16\nseq.div=14\nseq.gate=45\nseq.keytranspose=1\n"
+     "seq.v1=0eb7c0800d08ca70\n"
+     "out1.mode=3\nout1.gate=12\nout1.attack_ms=2\nout1.decay_ms=260\nout1.sustain=0.3\nout1.release_ms=140\nout1.peak=4.5\n"
+     "out2.mode=3\nout2.gate=13\nout2.attack_ms=2\nout2.decay_ms=130\nout2.sustain=0.1\nout2.release_ms=90\nout2.peak=4\n"
+     "out5.mode=3\nout5.gate=12\nout5.attack_ms=1\nout5.decay_ms=170\nout5.sustain=0.1\nout5.release_ms=120\nout5.peak=0.6\n"
+     "out6.mode=5\nout6.gate=12\nout6.jack=8\n"
+     "out7.mode=1\nout7.shape=0\nout7.rate=0.07\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
+     "mod1.src=19\nmod1.to=4\nmod1.param=7\nmod1.amount=2\nmod2.src=20\nmod2.to=4\nmod2.param=7\nmod2.amount=0.5\n"},
     {"Clock Hub", "Utilities", "",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
      "locked to 1 bar, CV8 = an LFO locked to 2 bars. Follows MIDI clock, else 120 BPM.",

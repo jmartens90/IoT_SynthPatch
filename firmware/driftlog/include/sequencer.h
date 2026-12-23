@@ -34,7 +34,7 @@ class Sequencer {
     bool cont = false;     // a new start goes on where it stopped, instead of from step 1
   };
   void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play, int keyT,
-            const Inputs &in) {
+            const Inputs &in, const patch::SeqMoreNow *more = nullptr) {
     t_ = play.transpose + keyT;
     bool useSong = c.source == 1;
     if (useSong && !song) {  // Song chosen, but none loaded: silence
@@ -43,7 +43,7 @@ class Sequencer {
     }
     uint8_t divIdx = useSong ? song->div : c.div;
     uint16_t div = patch::DIV_TICKS[divIdx < patch::DIV_COUNT ? divIdx : patch::DIV_DEFAULT];
-    int steps = useSong ? song->steps : (c.steps < 1 ? 1 : (c.steps > patch::SEQ_MAX ? patch::SEQ_MAX : c.steps));
+    int steps = useSong ? song->steps : (c.steps < 1 ? 1 : (c.steps > longest(more) ? longest(more) : c.steps));
     const bool playing = clk.running() && follow(clk, div, in);
     int st = wait_ ? step_ < 0 ? 0 : step_ % steps : position(n_, steps, play.direction);
     // (counted, not compared: a sequence of 1 step also plays a new note every step)
@@ -58,10 +58,13 @@ class Sequencer {
         x = song->v[kk][step_];
         next = play.direction == 0 && !in.reverse ? song->v[kk][(step_ + 1) % steps] : 0;  // ties only make sense forward
       } else {
-        x = c.note[step_];  // 16 steps: every note is a new note
-        next = 0;
+        x = stepAt(c, more, step_);  // a drawn step is a new note, a recorded one can be held (v3.44)
+        next = play.direction == 0 && !in.reverse && step_ + 1 < steps ? stepAt(c, more, step_ + 1) : 0;
+        if (more && Song::isNew(x)) v.vel = patch::stepVel(more->vel, step_) * 9;
+        if (!more) v.vel = 0;
       }
-      if (x) v.note = Song::noteOf(x);  // a rest keeps the last pitch (no jump during the release)
+      if (useSong) v.vel = 0;
+      if (x) v.raw = Song::noteOf(x);  // a rest keeps the last pitch (no jump during the release)
       // Held into the next step (a tie follows): the gate stays high to the end of this step.
       bool held = Song::isTie(next) && Song::noteOf(next) == Song::noteOf(x);
       // (The last step of a long note is like any other step: gateLen of it.)
@@ -76,7 +79,7 @@ class Sequencer {
   }
   int step() const { return step_; }
   uint8_t note(int k = 0) const {  // MIDI note, transposed
-    int n = v_[k].note + t_;
+    int n = v_[k].raw + t_;
     return (uint8_t)(n < 0 ? 0 : n > 127 ? 127 : n);
   }
   // Which step plays at clock count `pos`: forward, backward, ping-pong (1 2 3 4 3 2 1 2 ...)
@@ -99,14 +102,38 @@ class Sequencer {
       default: return (int)(pos % n);
     }
   }
+  uint8_t vel(int k = 0) const { return v_[k].vel; }  // MIDI velocity, 0 = not known
+  // v3.44 step 1 falls on clock position `ticks` (a recording that began there). Until the clock starts again.
+  void startAt(const TempoClock &clk, double ticks, uint16_t div) {
+    origin_ = (int64_t)std::floor(ticks / div + 0.5);
+    last_ = clk.count(div);
+    n_ = last_ - origin_;
+    first_ = wait_ = false;
+  }
+  // While you record into this sequencer it plays the key you play, not its steps
+  void live(uint8_t note, bool gate, bool retrig) {
+    for (auto &v : v_) {
+      if (gate) v.raw = note - t_;
+      v.gate = gate;
+      v.retrig = retrig;
+    }
+  }
   bool gate(int k = 0) const { return v_[k].gate; }
   bool retrig(int k = 0) const { return v_[k].retrig; }
 
  private:
   struct Voice {
-    uint8_t note = 36;
     bool gate = false, retrig = false;
+    uint8_t vel = 0;
+    int raw = 36;  // the note, before the transpose
   };
+  static int longest(const patch::SeqMoreNow *m) { return m ? patch::SEQ_LONG : patch::SEQ_MAX; }
+  // Step i as in a song: 0 = rest, a note, or a note + 128 = held on from the step before
+  static uint8_t stepAt(const patch::SeqCfg &c, const patch::SeqMoreNow *m, int i) {
+    auto note = [&](int k) { return k < patch::SEQ_MAX ? c.note[k] : m->note[k - patch::SEQ_MAX]; };
+    const uint8_t n = note(i) & 127;
+    return m && n && i > 0 && patch::stepVel(m->vel, i) == patch::SEQ_TIE && note(i - 1) == n ? n | Song::TIE : n;
+  }
   // Keeps n_, "how many steps are we from step 1". Returns false while the run input holds it still.
   // A start or reset in the first half of a clock step plays at once (a gate or a finger is always a
   // bit late); in the second half it waits for the next clock step. So it always stays on the beat.
@@ -114,7 +141,8 @@ class Sequencer {
     const int64_t k = clk.count(div);
     fired_ = false;
     if (!in.patched) {
-      n_ = k;
+      if (k < last_) origin_ = 0;  // the clock started again
+      n_ = k - origin_;
       last_ = k;
       wait_ = false;
       late_ = 0;
@@ -148,7 +176,7 @@ class Sequencer {
     }
     return true;
   }
-  int64_t n_ = 0, last_ = 0;
+  int64_t n_ = 0, last_ = 0, origin_ = 0;
   float late_ = 0;
   bool wait_ = false, first_ = false, fired_ = false, runWas_ = true, resetWas_ = false;
   int step_ = -1;

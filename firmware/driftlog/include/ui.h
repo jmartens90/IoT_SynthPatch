@@ -49,6 +49,8 @@ struct UiLive {
   int seqStep = 0;          // sequencer
   int seqStep2 = -1;        // sequencer 2, -1 = off
   int drumStep = -1;        // v3.25 drum sequencer, -1 = not playing
+  // v3.44 note recording: 0 = no, 1 = waits for the bar, 2 = counts, 3 = records
+  uint8_t noteRec = 0, noteBeat = 0, noteBar = 0, noteBars = 0, noteSeq = 0;
   int seqBank[2] = {0, 0};  // v3.28 the bank each sequencer plays, 0..7
   int drumPat = 0;          // v3.26 the pattern that plays, 0..7
   uint8_t rec = 0;          // drum recording: 1 = waits for the downbeat, 2 = records
@@ -126,6 +128,7 @@ class UiHost {
   virtual bool seqRunning() = 0;                       // v3.29: the clock runs
   virtual void seqRun(bool on) = 0;
   virtual void drumRecord() = 0;                       // v3.25: the drum Record button
+  virtual void noteRecord(int seq) = 0;                // v3.44: record / stop on sequencer 0 / 1
   virtual void screenOff() = 0;
   // QR code of `text`: size x size modules, mods[y * size + x] = 1 for a dark square
   virtual bool qr(const std::string &text, std::vector<uint8_t> &mods, int &size) = 0;
@@ -336,6 +339,7 @@ class Ui {
   Page *tunerPage() const { return tuner_; }
   Page *bankPage() const { return bank_; }
   Page *savePage() const { return save_; }
+  Page *recordPage() const { return record_; }
   Page *calPage() const { return cal_; }
   Page *sweepPage() const { return sweep_; }
   Page *monitorPage() const { return monitor_; }
@@ -357,7 +361,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
        *monitor_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };

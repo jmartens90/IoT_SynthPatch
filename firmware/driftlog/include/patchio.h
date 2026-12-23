@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <ctype.h>
 
+#include <memory>
 #include <string>
 
 #include "patch.h"
@@ -44,7 +45,7 @@ inline std::string cleanName(const std::string &in) {
 
 // Where one setting lives and what it may hold.
 struct Field {
-  enum Type : uint8_t { U8, I8, F32, Ms, Notes, Text, Steps } type;  // Ms: stored in seconds, written in ms. Steps: "x---x-x-"
+  enum Type : uint8_t { U8, I8, F32, Ms, Notes, Text, Steps, Hex } type;  // Ms: stored in seconds, written in ms. Steps: "x---x-x-"
   void *ptr;        // points INTO the Settings struct
   float min, max;   // allowed range (U8: index range, F32: value range, Text: max = size of the char array)
   const char *const *names = nullptr;  // for choices: the text for each index (for the web page)
@@ -135,7 +136,7 @@ void forEachField(patch::Settings &s, F f) {
   f("dist.drive_amt", Field{Field::F32, &s.dist.amt, -1.0f, 1.0f});
   f("clock.source", Field{Field::U8, &s.clock.source, 0, (float)ClockSrc::COUNT - 1, CLOCK_SRC_NAMES});
   f("clock.bpm", Field{Field::F32, &s.clock.bpm, 20.0f, 300.0f});
-  f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_MAX});
+  f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_LONG});
   f("seq.div", Field{Field::U8, &s.seq.div, 0, DIV_COUNT - 1, DIV_NAMES});
   f("seq.gate", Field{Field::U8, &s.seq.gateLen, 5, 100});
   f("seq.source", Field{Field::U8, &s.seq.source, 0, 1, SEQ_SOURCE_NAMES});
@@ -145,7 +146,7 @@ void forEachField(patch::Settings &s, F f) {
   f("seq.notes", Field{Field::Notes, s.seq.note, 0, 127});
   Seq2Cfg &q2 = s.seq2;  // v3.22 second sequencer
   f("seq2.on", Field{Field::U8, &q2.on, 0, 1});
-  f("seq2.steps", Field{Field::U8, &q2.s.steps, 1, SEQ_MAX});
+  f("seq2.steps", Field{Field::U8, &q2.s.steps, 1, SEQ_LONG});
   f("seq2.div", Field{Field::U8, &q2.s.div, 0, DIV_COUNT - 1, DIV_NAMES});
   f("seq2.gate", Field{Field::U8, &q2.s.gateLen, 5, 100});
   f("seq2.direction", Field{Field::U8, &q2.direction, 0, 3, SEQ_DIR_NAMES});
@@ -186,8 +187,22 @@ void forEachField(patch::Settings &s, F f) {
       snprintf(key, sizeof(key), "%s.b%d", q, b + 1);
       f(key, Field{Field::Notes, sb.note[b - 1], 0, 127});
       snprintf(key, sizeof(key), "%s.b%dsteps", q, b + 1);
-      f(key, Field{Field::U8, &sb.steps[b - 1], 1, SEQ_MAX});
+      f(key, Field{Field::U8, &sb.steps[b - 1], 1, SEQ_LONG});
     }
+    // v3.44 steps 17..64 of bank n ("seq.x1") and how hard every step is played ("seq.v1"), as hex
+    SeqMoreCfg &sm = s.seqMore[i];
+    for (int b = 0; b < SEQ_BANKS; b++) {
+      snprintf(key, sizeof(key), "%s.x%d", q, b + 1);
+      f(key, Field{Field::Hex, sm.note[b], 0, (float)sizeof(sm.note[b])});
+      snprintf(key, sizeof(key), "%s.v%d", q, b + 1);
+      f(key, Field{Field::Hex, sm.vel[b], 0, (float)sizeof(sm.vel[b])});
+    }
+    snprintf(key, sizeof(key), "%s.to_midi", q);
+    f(key, Field{Field::U8, &sm.toMidi, 0, 1});
+    snprintf(key, sizeof(key), "%s.rec_bars", q);
+    f(key, Field{Field::U8, &sm.recBars, 1, 16});
+    snprintf(key, sizeof(key), "%s.rec_div", q);
+    f(key, Field{Field::U8, &sm.recDiv, 0, DIV_COUNT - 1, DIV_NAMES});
   }
   DrumBankCfg &bk = s.bank;  // v3.26 drum sequencer: inputs, and patterns 2..8 ("pat2.1" = lane 1)
   f("drum.next", Field{Field::U8, &bk.next, 0, TRIG_COUNT - 1, TRIG_NAMES});
@@ -287,6 +302,17 @@ inline std::string valueText(const Field &fd) {
     case Field::I8: return std::to_string(*(int8_t *)fd.ptr);
     case Field::F32: snprintf(b, sizeof(b), "%g", *(float *)fd.ptr); return b;
     case Field::Ms: snprintf(b, sizeof(b), "%g", roundf(*(float *)fd.ptr * 10000.0f) / 10.0f); return b;
+    case Field::Hex: {  // two digits per byte, without the zeros at the end
+      const uint8_t *p = (const uint8_t *)fd.ptr;
+      int n = (int)fd.max;
+      while (n && !p[n - 1]) n--;
+      std::string out;
+      for (int i = 0; i < n; i++) {
+        snprintf(b, sizeof(b), "%02x", p[i]);
+        out += b;
+      }
+      return out;
+    }
     case Field::Notes: {
       std::string out;
       bool any = false;
@@ -324,6 +350,13 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
         if (ch == 'x' || ch == 'X') bits[i >> 3] |= 1 << (i & 7);
         i++;
       }
+      ok = true;
+      return;
+    }
+    if (fd.type == Field::Hex) {
+      auto digit = [](char ch) { return ch >= '0' && ch <= '9' ? ch - '0' : (ch | 32) >= 'a' && (ch | 32) <= 'f' ? (ch | 32) - 'a' + 10 : 0; };
+      for (size_t i = 0; i < (size_t)fd.max; i++)
+        ((uint8_t *)fd.ptr)[i] = i * 2 + 1 < value.size() ? (uint8_t)(digit(value[i * 2]) << 4 | digit(value[i * 2 + 1])) : 0;
       ok = true;
       return;
     }
@@ -413,7 +446,7 @@ inline std::string toJson(patch::Settings &s) {
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
     out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"
-                                                : fd.type == Field::Text || fd.type == Field::Steps ? "\"" + v + "\""
+                                                : fd.type == Field::Text || fd.type == Field::Steps || fd.type == Field::Hex ? "\"" + v + "\""
                                                                          : v);
   });
   return out + "}";
@@ -422,7 +455,8 @@ inline std::string toJson(patch::Settings &s) {
 // The lists of choice names, for the web page's drop-down menus: {"out1.mode":["Off","LFO",...],...}
 // Only the first output's keys are listed ("out.mode"), the other 7 use the same lists.
 inline std::string choicesJson() {
-  patch::Settings s;
+  auto own = std::make_unique<patch::Settings>();  // almost 4 KB: not on the stack
+  patch::Settings &s = *own;
   std::string out = "{";
   forEachField(s, [&](const char *name, const Field &fd) {
     if (!fd.names) return;

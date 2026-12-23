@@ -39,6 +39,7 @@ class FakeHost : public UiHost {
   std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
   void samplePlay(int) override {}
   void drumRecord() override {}
+  void noteRecord(int) override {}
   voctcode::Code voctCode(int, float v) override { return voctcode::toCode(6553.6f, 0, true, v); }
   int zeroN[2] = {60, 60}, linSt = 0;
   VcoTable table;
@@ -501,4 +502,29 @@ int main(int argc, char **argv) {
   ui.draw(c, l);
   save(c, dir + "46_wobble_page.ppm");
   printf("ok\n");
+  {  // v3.44 the Record page: standing still, counting, recording
+    ui.home();
+    ui.showOutput(0);
+    ui.back();
+    for (int i = 0; i < 64; i++) patch::stepNote(s, 0, 0, i) = i % 3 ? 0 : 60;
+    s.seq.steps = 64;
+    s.seqBank[0].bank = 0;
+    s.seqMore[0].recBars = 4;
+    l.seqBank[0] = 0;
+    l.seqStep = 20;
+    ui.draw(c, l);
+    save(c, dir + "90_record.ppm");
+    l.noteRec = 2;
+    l.noteBeat = 3;
+    l.noteBars = 4;
+    ui.draw(c, l);
+    save(c, dir + "91_record_count.ppm");
+    l.noteRec = 3;
+    l.noteBar = 2;
+    ui.draw(c, l);
+    save(c, dir + "92_record_rec.ppm");
+    ui.back();
+    ui.draw(c, l);
+    save(c, dir + "93_record_home.ppm");
+  }
 }

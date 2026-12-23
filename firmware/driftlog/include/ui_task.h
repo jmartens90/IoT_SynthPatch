@@ -18,7 +18,6 @@ patch::Settings settings();      // a copy of the current settings
 void requestPatch(const patch::Settings &s);
 void requestTool(int tool);  // open a tool on the screen: 1 VCO calibration, 2 piano sweep, 3 oscillator monitor
 // The settings to edit from the web: a patch sent but not applied yet, else the current ones.
-patch::Settings settingsForEdit();
 void settingsForEdit(patch::Settings &out);  // the same, into a place of your own (it is 2 KB)
 
 // The WiFi mode chosen in the menu; main.cpp's loop applies it (WiFi calls belong there).

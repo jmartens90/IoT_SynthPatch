@@ -58,6 +58,7 @@ constexpr const char *DIV_NAMES[] = {"4 bars", "2 bars", "1/1",  "1/2.", "1/1T",
 constexpr uint8_t DIV_COUNT = sizeof(DIV_TICKS) / sizeof(DIV_TICKS[0]);
 constexpr uint8_t DIV_DEFAULT = 8;  // 1/4
 constexpr uint8_t DIV_EIGHTH = 11;  // 1/8
+constexpr uint8_t DIV_16TH = 14;
 
 // Where the trigger (gate) of an output comes from.
 // 0..7 = gate jack GATE 1..8 (J2..J9), then the MIDI voices.
@@ -476,6 +477,27 @@ struct SeqBankCfg {
   uint8_t note[SEQ_BANKS - 1][SEQ_MAX] = {};
 };
 
+// v3.44: a bank can be longer than the 16 steps it started with. Steps 17..64 are here, and for all
+// 64 steps how hard the note was played: 0 = not known, 1..14 = velocity / 9, 15 = the note before
+// it is held. Two steps per byte. Bank 1 is index 0 here. (NoteRec fills it.)
+constexpr int SEQ_LONG = 64;
+constexpr uint8_t SEQ_TIE = 15;
+struct SeqMoreCfg {
+  uint8_t note[SEQ_BANKS][SEQ_LONG - SEQ_MAX] = {};
+  uint8_t vel[SEQ_BANKS][SEQ_LONG / 2] = {};
+  uint8_t toMidi = 0;           // 1 = its notes are played like MIDI keys, by the MIDI voices of the patch
+  uint8_t recBars = 2;          // recording: how many bars
+  uint8_t recDiv = DIV_16TH;    // and the step length ("quantize")
+  uint8_t pad = 0;
+};
+struct SeqTake {  // one recording, before it is in a bank
+  uint8_t steps = 16, div = DIV_16TH, toMidi = 0;
+  uint8_t note[SEQ_LONG] = {}, vel[SEQ_LONG] = {};
+};
+constexpr int recBarsMax(int beats, int div) {  // as many bars as fit in 64 steps, 1..16
+  const int n = SEQ_LONG * DIV_TICKS[div < DIV_COUNT ? div : DIV_16TH] / (beats * 24);
+  return n < 1 ? 1 : n > 16 ? 16 : n;
+}
 struct BarCfg {
   uint8_t beats = 4;  // quarter notes in a bar: where the downbeat is
   uint8_t pad[3] = {0, 0, 0};
@@ -548,7 +570,8 @@ struct Settings {
   IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks
   DistCfg dist;               // v3.39
   GlideCfg glide;             // v3.42
-  uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural. New settings go below, at the END.
+  uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural
+  SeqMoreCfg seqMore[2];      // v3.44. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -589,6 +612,7 @@ struct Settings {
     seqPort[0] = seqPort[1] = SeqPortCfg{};
     bank = DrumBankCfg{};
     seqBank[0] = seqBank[1] = SeqBankCfg{};
+    seqMore[0] = seqMore[1] = SeqMoreCfg{};
     bar = BarCfg{};
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
@@ -644,6 +668,8 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.bank = from.bank;
   to.seqBank[0] = from.seqBank[0];
   to.seqBank[1] = from.seqBank[1];
+  to.seqMore[0] = from.seqMore[0];
+  to.seqMore[1] = from.seqMore[1];
   to.bar = from.bar;
   to.scale = from.scale;
   to.gatein = from.gatein;
@@ -688,6 +714,58 @@ inline uint8_t (&bankNotes(Settings &s, int q, int b))[SEQ_MAX] {
 inline uint8_t &bankSteps(Settings &s, int q, int b) {
   return b > 0 && b < SEQ_BANKS ? s.seqBank[q].steps[b - 1] : seqOf(s, q).steps;
 }
+inline uint8_t &stepNote(Settings &s, int q, int b, int i) {  // step 0..63
+  return i < SEQ_MAX ? bankNotes(s, q, b)[i] : s.seqMore[q].note[b & 7][i - SEQ_MAX];
+}
+inline uint8_t stepVel(const uint8_t *vel, int i) { return i & 1 ? vel[i >> 1] >> 4 : vel[i >> 1] & 15; }
+inline void setStepVel(uint8_t *vel, int i, uint8_t v) {
+  uint8_t &x = vel[i >> 1];
+  x = i & 1 ? (uint8_t)((x & 0x0F) | v << 4) : (uint8_t)((x & 0xF0) | v);
+}
+// What the engine needs of bank b on top of its SeqCfg
+struct SeqMoreNow {
+  uint8_t note[SEQ_LONG - SEQ_MAX] = {}, vel[SEQ_LONG / 2] = {};
+};
+inline SeqMoreNow seqMoreOf(const Settings &s, int q, int b) {
+  SeqMoreNow m;
+  for (int i = 0; i < SEQ_LONG - SEQ_MAX; i++) m.note[i] = s.seqMore[q].note[b & 7][i];
+  for (int i = 0; i < SEQ_LONG / 2; i++) m.vel[i] = s.seqMore[q].vel[b & 7][i];
+  return m;
+}
+inline void clearBank(Settings &s, int q, int b) {
+  for (int i = 0; i < SEQ_LONG; i++) stepNote(s, q, b, i) = 0;
+  for (auto &v : s.seqMore[q].vel[b & 7]) v = 0;
+}
+// Does a jack or a module follow sequencer q (0 / 1) in this patch?
+inline bool seqUsed(const Settings &s, int q) {
+  for (int o = 0; o < 2; o++) {
+    const int n = voctSeq(s.voct[o], o);
+    if (n == q + 1 || (n == 2 && !s.seq2.on && q == 0)) return true;
+  }
+  for (const auto &o : s.out)
+    if (o.mode != OutMode::Off && (o.trigger == TRIG_SEQ + q || o.mode == OutMode::SeqPitch)) return true;
+  return false;
+}
+// A recording goes into bank b, and the sequencer plays it as it was played
+inline void putTake(Settings &s, int q, int b, const SeqTake &t) {
+  for (int i = 0; i < SEQ_LONG; i++) {
+    stepNote(s, q, b, i) = t.note[i];
+    setStepVel(s.seqMore[q].vel[b & 7], i, t.vel[i]);
+  }
+  bankSteps(s, q, b) = t.steps;
+  seqOf(s, q).div = t.div;
+  s.seqMore[q].toMidi = t.toMidi;
+  s.seqBank[q].bank = (uint8_t)b;
+  if (q) {
+    s.seq2.on = 1;
+    s.seq2.transpose = 0;
+    s.seq2.direction = 0;
+  } else {
+    s.seq.source = 0;
+    s.play.transpose = 0;
+    s.play.direction = 0;
+  }
+}
 inline SeqCfg seqWith(Settings &s, int q, int b) {  // the sequencer's settings with bank b in them
   SeqCfg c = seqOf(s, q);
   for (int i = 0; i < SEQ_MAX; i++) c.note[i] = bankNotes(s, q, b)[i];
@@ -696,6 +774,8 @@ inline SeqCfg seqWith(Settings &s, int q, int b) {  // the sequencer's settings 
 }
 inline bool bankEmpty(Settings &s, int q, int b) {
   for (uint8_t n : bankNotes(s, q, b))
+    if (n) return false;
+  for (uint8_t n : s.seqMore[q].note[b & 7])
     if (n) return false;
   return true;
 }
