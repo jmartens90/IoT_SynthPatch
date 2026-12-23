@@ -1970,7 +1970,7 @@ class QrPage : public Page {
       line2 = l.ip;
       line3 = l.ssid;
     } else {
-      c.text(Canvas::W / 2, 110, l.wifi == UiLive::Wifi::Off ? "WiFi is off (Menu > WiFi)" : "connecting...", col::DIM,
+      c.text(Canvas::W / 2, 110, l.wifi == UiLive::Wifi::Off ? "WiFi is off (Menu > System)" : "connecting...", col::DIM,
              Font::Small, Align::Center);
       return;
     }
@@ -2499,66 +2499,83 @@ void Ui::build() {
   Page *wifi = make(std::make_unique<WifiPage>(*this, saved, scan, qr));
   Page *info = make(std::make_unique<InfoPage>());
 
+  // v3.36: the main menu fits on one screen, the rest sits in five folders. A folder is an
+  // ordinary MenuPage; folder() adds the line that opens it and returns it to be filled.
   auto main = std::make_unique<MenuPage>("Menu");
+  auto folder = [&make](MenuPage &in, const char *name) -> MenuPage & {
+    auto page = std::make_unique<MenuPage>(name);
+    MenuPage &ref = *page;
+    in.add(std::make_unique<Link>(name, make(std::move(page))));
+    return ref;
+  };
   main->add(std::make_unique<RunItem>(*this));
   main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>()), [this] {
     std::string a = host_.patchActive();
     return a.empty() ? std::string(">") : a.substr(0, 16);
   }));
-  main->add(std::make_unique<Link>("MIDI", midi, [this] {
+
+  MenuPage &seqs = folder(*main, "Sequencers");
+  seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
+  seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
+                                  [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
+  seqs.add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
+                                  [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
+  seqs.add(std::make_unique<Link>("Samples", samples_));
+
+  MenuPage &notes = folder(*main, "MIDI and clock");
+  notes.add(std::make_unique<Link>("MIDI", midi, [this] {
     return std::string(s_.midi.voices > 3 ? "4" : s_.midi.voices > 1 ? "2" : "1") + (s_.midi.voices > 1 ? " voices" : " voice");
   }));
-  main->add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
-  main->add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
-  main->add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
-  main->add(std::make_unique<Link>("Sequencer 1", seq_));
-  main->add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
-                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
-  main->add(std::make_unique<Link>("Samples", samples_));
-  main->add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
-                                   [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
-  {
-    Page *scalePg = make(std::make_unique<ScalePage>(*this));
-    main->add(std::make_unique<Link>("Key / scale", scalePg, [this] {
-      return std::string(scale::KEY_NAMES[s_.scale.key % 12]) + " " + scale::SCALE_NAMES[s_.scale.type % scale::COUNT];
-    }));
-  }
-  main->add(std::make_unique<Link>("Tuner", tuner_));
+  notes.add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
+  notes.add(std::make_unique<Link>("Key / scale", make(std::make_unique<ScalePage>(*this)), [this] {
+    return std::string(scale::KEY_NAMES[s_.scale.key % 12]) + " " + scale::SCALE_NAMES[s_.scale.type % scale::COUNT];
+  }));
+
+  MenuPage &controls = folder(*main, "Controls");
+  controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
+  controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
+
+  cal_ = make(std::make_unique<CalPage>(*this));
+  sweep_ = make(std::make_unique<SweepPage>(*this));
+  MenuPage &tuning = folder(*main, "Tuning");
+  tuning.add(std::make_unique<Link>("Tuner", tuner_));
+  tuning.add(std::make_unique<Link>("VCO calibration", cal_));
+  tuning.add(std::make_unique<Link>("Piano sweep", sweep_));
+  tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
+  MenuPage &voct = folder(tuning, "V/oct setup");
   // The switch can't be read by the ESP, so tell the module where it stands
-  main->add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
-                                     [this] { return host_.bipolar() ? 1 : 0; },
-                                     [this](int v) { host_.setBipolar(v == 1); }));
+  voct.add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
+                                    [this] { return host_.bipolar() ? 1 : 0; },
+                                    [this](int v) { host_.setBipolar(v == 1); }));
   // v3.33: the note at 0 V, per oscillator. Tune the oscillator to it (Piano sweep shows how far off).
   {
-    std::vector<std::string> notes;
-    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    std::vector<std::string> names;
+    for (int n = 24; n <= 72; n++) names.push_back(noteName(n));
     for (int o = 0; o < 2; o++)
-      main->add(std::make_unique<Choice>(o ? "V/oct B 0 V note" : "V/oct A 0 V note", notes,
-                                         [this, o] { return std::min(72, std::max(24, host_.voctZeroNote(o))) - 24; },
-                                         [this, o](int v) { host_.setVoctZeroNote(o, 24 + v); }))
+      voct.add(std::make_unique<Choice>(o ? "V/oct B 0 V note" : "V/oct A 0 V note", names,
+                                        [this, o] { return std::min(72, std::max(24, host_.voctZeroNote(o))) - 24; },
+                                        [this, o](int v) { host_.setVoctZeroNote(o, 24 + v); }))
           ->showIf([this] { return host_.bipolar(); });
   }
   // An oscillator that plays too low or too high: whole octaves, for this jack only
   for (int o = 0; o < 2; o++)
-    main->add(std::make_unique<Number>(o ? "V/oct B octave" : "V/oct A octave",
-                                       [this, o] { return (float)host_.voctOctave(o); },
-                                       [this, o](float v) { host_.setVoctOctave(o, (int)std::lround(v)); }, -4, 4, 1,
-                                       Number::Scale::Linear, "", 0));
-  cal_ = make(std::make_unique<CalPage>(*this));
-  main->add(std::make_unique<Link>("VCO calibration", cal_));
-  sweep_ = make(std::make_unique<SweepPage>(*this));
-  main->add(std::make_unique<Link>("Piano sweep", sweep_));
-  {
+    voct.add(std::make_unique<Number>(o ? "V/oct B octave" : "V/oct A octave",
+                                      [this, o] { return (float)host_.voctOctave(o); },
+                                      [this, o](float v) { host_.setVoctOctave(o, (int)std::lround(v)); }, -4, 4, 1,
+                                      Number::Scale::Linear, "", 0));
+
+  MenuPage &system = folder(*main, "System");
+  system.add(std::make_unique<Link>("Screen", screen));
+  system.add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
+  system.add(std::make_unique<Link>("QR code (phone / web)", qr));
+  system.add(std::make_unique<Link>("Info", info));
+
+  {  // the patch bank on the home screen
     auto some = std::make_unique<PatchesPage>();
     PatchesPage *p = some.get();
     make(std::move(some));
     bank_ = make(std::make_unique<BankPage>(p));
   }
-  main->add(std::make_unique<Link>("Pitch hold / quantize", drift));
-  main->add(std::make_unique<Link>("Screen", screen));
-  main->add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
-  main->add(std::make_unique<Link>("QR code (phone / web)", qr));
-  main->add(std::make_unique<Link>("Info", info));
   main_ = make(std::move(main));
 
   stack_.push_back(home_);

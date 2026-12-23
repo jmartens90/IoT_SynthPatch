@@ -691,7 +691,7 @@ void begin() {
 }
 
 // v3.15.8 diagnostics: how long one handleClient() took at most (one request = one call), and
-// which address that was, plus the last address asked for. Shown on Menu > WiFi.
+// which address that was, plus the last address asked for. Shown on Menu > System > WiFi.
 static volatile uint32_t maxHandlerMs = 0;
 static char maxUri[24] = "-", lastUri[24] = "-";
 void loop() {

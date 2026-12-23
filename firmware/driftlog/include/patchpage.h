@@ -427,7 +427,7 @@ function voctPanel(o){const k=o?'voct.b':'voct.a',f=+V[k],c='var(--pitch)';
  return `<div class="mod" style="--c:${c}"><div class="bar"></div><div class="mh"><b>V/OCT ${o?'B':'A'}</b><span class="rng">${voctCol(o)?'right':'left'} jack (${voctCol(o)?'J23':'J22'})</span></div>
  <div class="seg" style="margin-top:10px">${[[0],[1],[2],...(+V['midi.voices']>3||f>6?[[7],[8]]:[]),[seqV(1,o),'Seq 1'],[seqV(2,o),'Seq 2'],[4]].map(([i,l])=>`<span class="${i==f||(l&&vSeq(o)==+l[4])?'on':''}" onclick="setv('${k}',${i}).then(render)">${l||VO[i]}</span>`).join('')}</div>
  <div style="font-size:22px;margin:12px 0 2px" id="vv${o}">&ndash;</div><div class="hint" id="vn${o}"></div>
- <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The pitch of a sequencer, 1 V/oct.','Drum samples from the SD card, set up under Samples below. This jack goes to a mixer, not to a VCO. Set SW3 to &minus;5..+5 V.','','','MIDI voice 3, 1 V/oct.','MIDI voice 4, 1 V/oct.'][vSeq(o)?3:f]||''}</p></div>`;}
+ <p class="hint small">${['Pitch hold: the tuner keeps the VCO on its note (Menu &gt; Tuning &gt; Pitch hold).','MIDI voice 1, 1 V/oct.','MIDI voice 2, 1 V/oct.','The pitch of a sequencer, 1 V/oct.','Drum samples from the SD card, set up under Samples below. This jack goes to a mixer, not to a VCO. Set SW3 to &minus;5..+5 V.','','','MIDI voice 3, 1 V/oct.','MIDI voice 4, 1 V/oct.'][vSeq(o)?3:f]||''}</p></div>`;}
 // ---- drum samples (v3.23): 8 pads, each plays a file from the SD card when its trigger comes
 let SMP=null,smpT=0,smpBusy=false;  // SMP = the last answer of /api/samples
 const smpJack=()=>+V['voct.a']==4||+V['voct.b']==4;
@@ -500,7 +500,7 @@ function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
  <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
  <div class="knobs">${knob({k:'audio.threshold',min:0.05,max:10,step:0.05,f:v=>v.toFixed(2)+' Vpp',label:'gate level',unit:'Vpp',col:'var(--fix)'})}</div>
- <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Pitch hold). It is also a source: "Audio in ${ch?'R':'L'}" triggers a module while the input is louder than the gate level, and "Audio ${ch?'R':'L'} level" follows its loudness on a patch cable. AC-coupled: audio only, no slow CV.</p></div>`;}
+ <p class="hint small">Measures the VCO that its paired V/oct jack plays (pairing: Menu &gt; Tuning &gt; Pitch hold). It is also a source: "Audio in ${ch?'R':'L'}" triggers a module while the input is louder than the gate level, and "Audio ${ch?'R':'L'} level" follows its loudness on a patch cable. AC-coupled: audio only, no slow CV.</p></div>`;}
 // One narrow card per CV jack; the chosen one (SELM) has all its settings in the panel below the row
 let SELM=+(localStorage.selm||0),ADV=localStorage.adv=='1';
 function cvCard(i){const m=val(i,'mode'),jm=val(i,'jack'),jo=val(i,'jackout');

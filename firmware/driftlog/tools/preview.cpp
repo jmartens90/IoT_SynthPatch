@@ -219,22 +219,38 @@ int main(int argc, char **argv) {
   ui.turn(-1);  // V/oct A (drift hold)
   ui.draw(c, l);
   save(c, dir + "07_home_voct_a.ppm");
+  // Opens a line of the menu, or a line in one of its folders (v3.36), counted from 0
+  enum { PATCHES = 1, SEQUENCERS, NOTES, CONTROLS, TUNING, SYSTEM };
+  auto open = [&](int line, int inFolder = -1) {
+    ui.home();
+    ui.menu();
+    ui.turn(-20);
+    ui.turn(line);
+    ui.press();
+    if (inFolder < 0) return;
+    ui.turn(-20);
+    ui.turn(inFolder);
+    ui.press();
+  };
   ui.menu();  // top button
   ui.draw(c, l);
   save(c, dir + "09_menu.ppm");
-  ui.turn(1);  // past Start / Stop
-  ui.press();  // Patches (v3.20)
+  for (int k = SEQUENCERS; k <= SYSTEM; k++) {
+    open(k);
+    ui.draw(c, l);
+    save(c, dir + "09_menu_" + std::to_string(k) + ".ppm");
+  }
+  open(TUNING, 4);
+  ui.draw(c, l);
+  save(c, dir + "09_menu_voct.ppm");
+  open(PATCHES);
   ui.turn(1);
   ui.draw(c, l);
   save(c, dir + "09b_patches.ppm");
-  ui.back();
-  ui.turn(3);  // Buttons
-  ui.press();
+  open(CONTROLS, 0);  // Buttons
   ui.draw(c, l);
   save(c, dir + "09c_buttons.ppm");
-  ui.back();
-  ui.turn(-2);
-  ui.press();  // MIDI
+  open(NOTES, 0);  // MIDI
   ui.draw(c, l);
   save(c, dir + "10_midi.ppm");
   l.voices = 4;  // v3.35
@@ -242,29 +258,21 @@ int main(int argc, char **argv) {
   ui.draw(c, l);
   save(c, dir + "10b_midi4.ppm");
   l.voices = 2;
-  ui.back();
-  ui.turn(1);
-  ui.press();  // clock
+  open(NOTES, 1);  // clock
   l.beat = true;
   ui.draw(c, l);
   save(c, dir + "11_clock.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();  // sequencer
+  open(SEQUENCERS, 0);  // sequencer 1
   l.seqStep = 2;
   ui.draw(c, l);
   save(c, dir + "12_sequencer.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();  // tuner
+  open(TUNING, 0);  // tuner
   for (int k = 2; k < 6; k++) {
     l.in[0] = {true, 130.82f, 2.0f, (uint32_t)k};
     ui.draw(c, l);
   }
   save(c, dir + "13_tuner_in.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();  // VCO calibration: step 1, tuning
+  open(TUNING, 1);  // VCO calibration: step 1, tuning
   l.in[0] = {true, 64.9f, 2.0f, 3};
   ui.draw(c, l);
   save(c, dir + "14a_vco_cal_tune.ppm");
@@ -279,9 +287,7 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "14_vco_cal.ppm");
-  ui.back();
-  ui.turn(1);
-  ui.press();  // pitch hold / quantize
+  open(TUNING, 3);  // pitch hold / quantize
   l.drift[0].mode = 2;
   ui.draw(c, l);
   ui.draw(c, l);
@@ -298,27 +304,16 @@ int main(int argc, char **argv) {
   l.wifi = UiLive::Wifi::Connected;
   l.ip = "192.168.129.57";
   l.ssid = "telenet-home";
-  ui.home();
-  ui.menu();
-  ui.turn(-20);
-  ui.turn(9);  // QR code (Key / scale was added above it in 3.13)
-  ui.press();
+  open(SYSTEM, 2);  // QR code
   ui.draw(c, l);
   save(c, dir + "17_qr.ppm");
   // Key / scale page (3.13), A minor pentatonic
   ui.settings().scale.key = 9;
   ui.settings().scale.type = 8;
-  ui.home();
-  ui.menu();
-  ui.turn(-20);
-  ui.turn(3);  // Key / scale
-  ui.press();
+  open(NOTES, 2);  // Key / scale
   ui.draw(c, l);
   save(c, dir + "21_scale.ppm");
-  ui.back();
-  ui.turn(6);   // back on the QR code line, as before
-  ui.turn(-1);  // WiFi
-  ui.press();
+  open(SYSTEM, 1);  // WiFi
   l.hotspot = true;
   ui.draw(c, l);
   save(c, dir + "18_wifi.ppm");
@@ -361,8 +356,7 @@ int main(int argc, char **argv) {
   ui.turn(-20);
   ui.draw(c, l);
   save(c, dir + "27_menu.ppm");
-  ui.turn(4);
-  ui.press();
+  open(CONTROLS, 1);
   ui.draw(c, l);
   save(c, dir + "28_gates.ppm");
   // v3.29: the patch bank, its categories, and Utilities with the calibration

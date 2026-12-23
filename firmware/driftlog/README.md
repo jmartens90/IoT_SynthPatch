@@ -128,6 +128,10 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 - **Home**: one output at a time, big: CV1..CV8 (left to right on the panel: J10 J14 J12 J16 J11 J15 J13 J17), then V/oct A and B. CV outputs show their mode,
   a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
   Turn = next output, push = its settings.
+- **Menu** (v3.36, 7 lines): Start / Stop, Patches, and five folders:
+  *Sequencers* (sequencer 1 and 2, drum sequencer, samples), *MIDI and clock* (MIDI, clock, key / scale),
+  *Controls* (buttons, gate inputs), *Tuning* (tuner, VCO calibration, piano sweep, pitch hold, and
+  *V/oct setup*: SW3 switch, 0 V notes, octaves) and *System* (screen, WiFi, QR code, info).
 - **CVn** (push on home): mode and its settings, the gate first:
   - *LFO*: shape (sine, triangle, saw, square), rate 0.01..50 Hz, depth (peak volts), offset
   - *LFO gated*: the same, but it restarts at every trigger and only runs while the trigger is high
@@ -290,9 +294,9 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
   strongest one it knows. None in range: it opens the hotspot **SynthPatch-Setup** (password
   `synthpatch`), web page http://192.168.4.1/wifi (phones usually open it by themselves). While the
   hotspot is open it looks for a known network every minute. Add/forget networks on /wifi or on the
-  module: Menu -> WiFi -> Add network (scan, then type the password with the encoder: turn = pick,
+  module: Menu -> System -> WiFi -> Add network (scan, then type the password with the encoder: turn = pick,
   push = type, hold = done, back = delete). The network from secrets.h is saved the first time.
-- **QR code** page (Menu -> QR code): scan it with a phone to open http://<ip>/patch. With the
+- **QR code** page (Menu -> System -> QR code): scan it with a phone to open http://<ip>/patch. With the
   hotspot open, push for a code that joins the hotspot.
 
 ## v3.11
@@ -320,7 +324,7 @@ The Rack tab now also shows the module's own jacks and buttons:
 - **Web page style:** dark graphite panels with a coloured edge per module type, rounded chips,
   LED-segment sliders (lit segments in the module colour, a thin bar as the handle).
   **Light mode:** the button top right (remembered in the browser; first visit follows the OS setting).
-- **Key / scale on the module** (Menu > Key / scale, also the key and scale rows on the web Sequencer tab):
+- **Key / scale on the module** (Menu > MIDI and clock > Key / scale, also the key and scale rows on the web Sequencer tab):
   - the pitch quantizer (Pitch hold / quantize, mode Quantize) pulls the VCO to the nearest note
     **of the scale** (20 ct hysteresis), not just the nearest semitone;
   - "MIDI notes: in key" and "Sequencer: in key" move notes to the nearest scale note before they

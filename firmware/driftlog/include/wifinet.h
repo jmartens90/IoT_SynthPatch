@@ -8,7 +8,7 @@
 // While the hotspot is open it keeps looking (every minute) for a known network, so after a
 // power cut at home it finds the home WiFi again by itself.
 //
-// Networks can be added on the web page (/wifi) or on the module (Menu -> WiFi -> Add network).
+// Networks can be added on the web page (/wifi) or on the module (Menu -> System -> WiFi -> Add network).
 // The network from secrets.h is put in the list the first time, so nothing changes for you.
 //
 // Threads: loop() runs in the Arduino loop (core 1). The screen task (core 0) and the web server
