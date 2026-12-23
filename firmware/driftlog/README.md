@@ -454,3 +454,6 @@ jack (CV 8 when the patch leaves it free, see Record > Click): patch it to your 
 
 **v3.45.1:** fewer clicks: an envelope's voltage no longer jumps when a harder or softer note comes while the last one still
 sounds, and the VCA attacks of the built-in patches are 4 to 6 ms (they were 1 to 3 ms: two or three big steps).
+
+**v3.45.2:** while the Tuner page is open, a Wobble module on that oscillator's V/oct (Vinyl Pad) stops wobbling, so the pitch
+stands still while you turn the knob. Notes still come through.

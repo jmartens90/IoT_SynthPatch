@@ -121,6 +121,7 @@ class Tuner {
   // is that note with a fresh correction (you just tuned the oscillator to it at base).
   bool snapToNote();         // target = the nearest note (C, C#, ...) to what is measured now
   void pause();
+  bool paused() const { return paused_; }  // read by the engine every tick, so without the lock
   void resume(float targetHz);
   // Octave trim guide: while paused, put exactly this voltage on the jack (NAN = base again).
   void setOverride(float volts);
@@ -145,7 +146,7 @@ class Tuner {
   State s_{};
   bool changed_ = false;
   bool external_ = false;
-  bool paused_ = false;
+  volatile bool paused_ = false;
   float override_ = NAN;
   volatile int8_t octave_ = 0;
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median

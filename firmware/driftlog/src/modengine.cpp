@@ -168,7 +168,8 @@ class Output {
         v = (qNote_ - (int)zeroNote) / 12.0f;
         break;
       case OutMode::Wobble:  // v3.40: the signal patched in (it arrives as the offset) plus the wobble
-        v = cfg_.offset + mod_.depth * wobble_.tick(dt, (wobble::Type)xcfg_.wobble, wobbleHz_);
+        v = cfg_.offset;
+        if (!still_) v += mod_.depth * wobble_.tick(dt, (wobble::Type)xcfg_.wobble, wobbleHz_);
         break;
       case OutMode::Euclid:
       case OutMode::Drums: {
@@ -256,6 +257,7 @@ class Output {
     cycle_ = p.cycle;
     level_ = p.level;
   }
+  void setStill(bool on) { still_ = on; }  // v3.45.2 Wobble: let the signal through without the wobble
   void setNatural(bool on) { env_.setNatural(on); }  // v3.43
   void setRhythm(const patch::RhythmCfg &r) { rcfg_ = r; }  // v3.19
   void setExtra(const patch::ExtraCfg &x, const patch::ScaleCfg &sc) {  // v3.38
@@ -311,6 +313,7 @@ class Output {
   float drop_ = 0, lastEnv_ = 0;  // envelope that starts from 0: the way down
   noise::Noise noise_;
   wobble::Wobble wobble_;
+  bool still_ = false;  // see setStill()
   float wobbleHz_ = 1;
   int qNote_ = 60, qKey_ = 0, qScale_ = 0;
   float level_ = 1.0f;
@@ -1167,6 +1170,11 @@ static void task(void *) {
         const auto &vc = voices.voice(patch::voiceOfTrig(src));  // not a MIDI voice: voice 1
         outputs[i].setPitch((midiNote(vc.note) - (int)cfg.midi.zeroNote + bend * cfg.midi.bendRange) / 12.0f);
       }
+      // v3.45.2  Is somebody tuning an oscillator that this module plays (Tuner page)? Then no wobble, or
+      // you would turn the knob after a pitch that moves by itself. The notes still come through
+      bool still = false;
+      for (int o = 0; o < 2; o++) still |= patch::voctModule(cfg.voct[o]) == i && tuner::tuners[o].paused();
+      outputs[i].setStill(still);
       modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
                                 cfg.midi.zeroNote, rtIn, trigB, cmpV);
       // v3.38 the module's one output gives the signal you chose for it
