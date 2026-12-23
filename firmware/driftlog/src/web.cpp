@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "datalog.h"
+#include "logday.h"
 #include "freq.h"
 #include "modengine.h"
 #include "tuner.h"
@@ -151,7 +152,7 @@ canvas{width:100%;height:120px;display:block}
  <div class="ro"><span>since</span><b id="tSince">&ndash;</b></div>
  <div class="ro"><span>SD copy</span><b id="tSd">&ndash;</b></div>
  <div class="seg" id="ranges"></div>
- <div class="tr-end"><a href="/log.csv" download><button>CSV all</button></a><button onclick="dlRange()">CSV range</button></div>
+ <div class="tr-end"><a href="/log.csv" download><button>CSV: everything</button></a><button onclick="dlRange()">CSV: this range</button></div>
 </div>
 
 <div class="devs" id="oscs"></div>
@@ -295,7 +296,7 @@ function drawHist(){const h=hist,o={xmin:h.from,xmax:h.to};
 function dlRange(){const now=st.time||Math.floor(Date.now()/1000);location.href=`/log.csv?from=${range?now-range:0}&to=${now}`;}
 async function days(){
  let d;try{d=await (await fetch('/api/days')).json();}catch(e){return;}
- $('days').innerHTML='Per day: '+d.map(x=>{const s=String(x.day),t0=Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6))/1000;
+ $('days').innerHTML='CSV of one day (UTC): '+d.map(x=>{const s=String(x.day),t0=Date.UTC(+s.slice(0,4),+s.slice(4,6)-1,+s.slice(6))/1000;
   return `<a href="/log.csv?from=${t0}&to=${t0+86399}" download="drift_${s}.csv">${s.slice(0,4)}-${s.slice(4,6)}-${s.slice(6)}</a><span class="hint">${(x.bytes/1024).toFixed(0)} KB</span>`}).join(' ');
 }
 async function erase(){if(!confirm('Delete the whole log on the ESP flash? Download a backup first.'))return;
@@ -555,11 +556,12 @@ static void handleHist() {
 static void handleCsv() {
   uint32_t from = server.hasArg("from") ? server.arg("from").toInt() : 0;
   uint32_t to = server.hasArg("to") ? server.arg("to").toInt() : 0xFFFFFFFF;
-  char fname[64];
-  time_t t = time(nullptr);
-  struct tm tm;
-  gmtime_r(&t, &tm);
-  strftime(fname, sizeof fname, "attachment; filename=\"driftlog_%Y%m%d_%H%M.csv\"", &tm);
+  // Named after the days that are IN it (UTC). Until v3.37.3 it had the time of the download, so a
+  // file with only 21 December was called ..._20261223.
+  const uint32_t first = logDayOf(max(from, datalog::oldestTime())), last = logDayOf(min(to, (uint32_t)time(nullptr)));
+  char fname[80];
+  if (first >= last) snprintf(fname, sizeof fname, "attachment; filename=\"driftlog_%u.csv\"", (unsigned)first);
+  else snprintf(fname, sizeof fname, "attachment; filename=\"driftlog_%u_to_%u.csv\"", (unsigned)first, (unsigned)last);
   server.sendHeader("Content-Disposition", fname);
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/csv", "");
