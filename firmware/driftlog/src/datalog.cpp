@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "logday.h"
 #include "pins.h"
 #include "psram_alloc.h"
 #include "tftbus.h"
@@ -32,13 +33,6 @@ static SemaphoreHandle_t mtx;
 static SemaphoreHandle_t writeMtx;  // one write at a time (control task, web page, serial)
 static void lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
 static void unlock() { xSemaphoreGive(mtx); }
-
-static uint32_t dayOf(uint32_t t) {
-  time_t tt = t;
-  struct tm tm;
-  gmtime_r(&tt, &tm);
-  return (tm.tm_year + 1900) * 10000 + (tm.tm_mon + 1) * 100 + tm.tm_mday;
-}
 
 // File names. Since v3 a day is "/log/YYYYMMDD.r32" (32-byte records). The first driftlog
 // (v1) wrote 20-byte records to "/log/YYYYMMDD.bin", and v2/v3 appended their 32-byte records
@@ -93,9 +87,9 @@ static void appendTo(fs::FS &fs, const Record *r, int n) {
   // Records of one flush can straddle midnight: write each to its own day file.
   int i = 0;
   while (i < n) {
-    uint32_t day = dayOf(r[i].t);
+    uint32_t day = logDayOf(r[i].t);
     int j = i;
-    while (j < n && dayOf(r[j].t) == day) j++;
+    while (j < n && logDayOf(r[j].t) == day) j++;
     File f = fs.open(pathOf(day), FILE_APPEND);
     if (f) {
       f.write((const uint8_t *)&r[i], sizeof(Record) * (j - i));
@@ -326,7 +320,7 @@ uint32_t oldestTime() {
 }
 
 void forEach(uint32_t from, uint32_t to, const std::function<void(const Record &)> &fn) {
-  uint32_t d0 = dayOf(from), d1 = dayOf(to), last = 0;
+  uint32_t d0 = logDayOf(from), d1 = logDayOf(to), last = 0;
   for (uint32_t day : days()) {
     if (day < d0 || day > d1) continue;
     readDay(day, [&](const Record &r) {
