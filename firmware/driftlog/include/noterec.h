@@ -4,8 +4,9 @@
 // chose and stops by itself. Every note goes to the nearest step ("quantize" = the step length),
 // with how hard you played it, and it is held as long as you held the key.
 //   - One note at a time, like the sequencer itself: with two keys down the newest one counts.
-//   - A note played just before the first beat counts as on it, one just after the last step is
-//     the first note of the next round.
+//   - A note goes to the nearest step, so forward as often as back. Only the first one gets more room: up
+//     to an eighth note before the first beat counts as on it.
+//   - A note played just before the end is the first note of the next round.
 //   - Nothing played = the bank keeps what it had.
 //
 // Plain C++, PC-testable: tools/test_noterec.cpp.
@@ -63,8 +64,10 @@ class NoteRec {
 
   void noteOn(uint8_t note, uint8_t vel, double pos) {
     if (state_ == State::Count) {
-      if (start_ - pos >= ticks_ * 0.5) return;
-      pos = start_;  // people play a little early
+      // People play the first note early: an eighth note before the bar still counts as step 1. If you
+      // play another one on the beat, that one replaces it.
+      if (start_ - pos > (ticks_ > 24 ? ticks_ * 0.5 : 12)) return;
+      pos = start_;
     } else if (state_ != State::Record) {
       return;
     }

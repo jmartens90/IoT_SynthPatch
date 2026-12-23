@@ -100,6 +100,18 @@ int main() {
     CHECK(r.rec.takeDone(r.take) && r.take.steps == 16);
     CHECK(r.take.note[1] == 50 && r.take.note[2] == 52 && r.take.note[3] == 52 && r.take.note[4] == 0);
   }
+  {  // the first note much too early (almost 1/8): still step 1. Earlier than that is not recorded
+    Rig r;
+    r.rec.arm(r.clk, 4, 1, patch::DIV_16TH);
+    r.run({{80, true, 40, 90}, {82, false, 40, 0}, {85, true, 60, 90}, {100, false, 60, 0}, {118, true, 62, 90}, {122, false, 62, 0}}, 200);
+    CHECK(r.take.note[0] == 60 && r.take.note[4] == 62 && r.take.note[3] == 0);  // 118 is 2 ticks early: forward to 120
+  }
+  {  // a pickup note, then one on the beat: the one on the beat stays
+    Rig r;
+    r.rec.arm(r.clk, 4, 1, patch::DIV_16TH);
+    r.run({{88, true, 55, 90}, {93, false, 55, 0}, {97, true, 60, 90}, {101, false, 60, 0}}, 200);
+    CHECK(r.take.note[0] == 60);
+  }
   {  // stop during the count = never mind
     Rig r;
     r.rec.arm(r.clk, 3, 2, patch::DIV_16TH);

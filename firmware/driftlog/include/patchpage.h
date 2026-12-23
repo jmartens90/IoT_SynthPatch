@@ -549,7 +549,7 @@ function cvCard(i){const m=val(i,'mode'),jm=val(i,'jack'),jo=val(i,'jackout');
   <div class="jack" style="margin-top:8px"><span class="hole"></span><div class="meter"><i id="cmt${i}"></i></div></div>
   <div style="margin-top:4px">${BIP[i]?'&minus;5..+5 V':'0..10 V'}${val(i,'jackkind')?' &middot; plays '+jackText(i):jm==i&&!jo?'':jm>7?' &middot; '+(m?'internal, not on this jack':'nothing plugged in'):` &middot; plays ${mName(jm)}${jo?' '+C['out.jackout'][jo].toLowerCase():''}`}</div></div>`;}
 function pick(i){SELM=i;localStorage.selm=i;drawRack();}
-function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...trigUsers(11+n),...tinUsers(11+n)],B=playBank(n),ns=V[bKey(n,B,'notes')]||[],k=+V[bKey(n,B,'steps')],vo=seqJacks(n),run=+V[p+'run']!=NOTRIG;
+function seqPanel(n){const p=n==2?'seq2.':'seq.',on=n==1||+V['seq2.on'],u=[...trigUsers(11+n),...tinUsers(11+n)],B=playBank(n),ns=allNotes(n,B),k=+V[bKey(n,B,'steps')],vo=seqJacks(n),run=+V[p+'run']!=NOTRIG;
  return `<div class="mod" style="--c:var(--clk)"><div class="bar"></div><div class="mh"><b>SEQUENCER ${n}</b><span class="rng">${on?(n==1&&+V['seq.source']?'plays the song':'bank '+B+', '+k+' x '+C['seq.div'][+V[p+'div']]):'off'}</span></div>
  <div class="steps" style="margin-top:12px;cursor:pointer" onclick="openSeq(${n})">${Array.from({length:k},(_,s)=>`<i class="${ns[s]?'on':''}" style="height:22px"></i>`).join('')}</div>
  <p class="hint small">Triggers: ${u.length?u.join(', '):'nothing yet'}. Pitch: ${vo.join(', ')||'no V/oct jack'}.</p>
@@ -734,10 +734,10 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
  // ---- the free space + the modules in use
  h+=`<rect x="${WS.x0}" y="${WS.y0-8}" width="${WS.x1-WS.x0}" height="${WS.y1-WS.y0+8}" rx="3" style="fill:none;stroke:var(--line);stroke-dasharray:4 4" id="ws"/>`;
  let used=0;
- for(const n of [1,2]){if(!seqShown(n))continue;used++;const {x,y:yy}=nodePos('s'+n),B=playBank(n),k=+V[bKey(n,B,'steps')],ns=V[bKey(n,B,'notes')]||[],off=n==2&&!+V['seq2.on'],song=n==1&&+V['seq.source'];
+ for(const n of [1,2]){if(!seqShown(n))continue;used++;const {x,y:yy}=nodePos('s'+n),B=playBank(n),k=+V[bKey(n,B,'steps')],ns=allNotes(n,B),off=n==2&&!+V['seq2.on'],song=n==1&&+V['seq.source'],sw=Math.min(10.5,168/k);  // the steps always fit in the block
   h+=`<g class="blk mblk" data-n="s${n}"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="140"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv('--clk')}"/>
    <text x="${x+66}" y="${yy+24}" style="font-weight:800">SEQUENCER ${n}</text><text x="${x+66}" y="${yy+44}" class="small" style="fill:var(--dim)">${off?'off: follows sequencer 1':song?'plays the song':`bank ${B}: ${k} steps`}</text>
-   ${Array.from({length:k},(_,s)=>`<rect x="${x+66+s*10.5}" y="${yy+88-(ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2)}" width="8.5" height="${ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2}" style="fill:${ns[s]?'var(--clk)':'var(--ring)'}"/>`).join('')}</g>`;
+   ${Array.from({length:k},(_,s)=>`<rect x="${x+66+s*sw}" y="${yy+88-(ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2)}" width="${Math.max(1.5,sw-(sw<6?1:2))}" height="${ns[s]?6+Math.max(0,Math.min(22,(ns[s]-30)*.5)):2}" style="fill:${ns[s]?'var(--clk)':'var(--ring)'}"/>`).join('')}</g>`;
   h+=port('s'+n+'g',x+NW,yy+20,'out','trig','gate',{trig:11+n,seq:n});h+=port('s'+n+'p',x+NW,yy+42,'out','pitch','pitch',{seq:n,src:39+n});
   TIN.filter(t=>t.b=='s'+n).forEach((t,k)=>h+=port(t.id,x,yy+22+k*24,'in','tin',t.l,{key:t.k}));}
  if(dseqUsed()){used++;const {x,y:yy}=nodePos('q0'),P0=playPat(),n=+V[pSteps(P0)],w=132/n,mu=+V['drum.mutes'];
@@ -980,13 +980,16 @@ const KEYS=['C','Db','D','Eb','E','F','F#','G','Ab','A','Bb','B'],NAME=n=>KEYS[n
 // v3.28: 8 banks per sequencer, each with its own notes and length. Bank 1 is seq.notes / seq.steps,
 // bank n is seq.b<n> / seq.b<n>steps; everything else is shared by the banks.
 const bKey=(n,b,k)=>(n==2?'seq2.':'seq.')+(k=='x'||k=='v'?k+b:b>1&&k=='notes'?'b'+b:b>1&&k=='steps'?'b'+b+'steps':k);
+// All 64 steps of a bank: 1-16 are 'notes', 17-64 two hex digits each in 'x'
+const joinNotes=(a,h)=>Array.from({length:64},(_,i)=>i<16?+(a||[])[i]||0:parseInt((h||'').substr((i-16)*2,2),16)||0);
+const allNotes=(n,b)=>joinNotes(V[bKey(n,b,'notes')],V[bKey(n,b,'x')]);
 const playBank=n=>(S.seq&&S.seq[n==2?'bank2':'bank'])||+V[(n==2?'seq2':'seq')+'.bank']+1||1;
 let SQ=1,EB=[0,0];const bankOf=()=>EB[SQ-1]||(EB[SQ-1]=playBank(SQ));  // which sequencer and which bank the grid shows
 const Q=k=>bKey(SQ,bankOf(),k),QN=()=>sqAll().n.slice(SP*16,SP*16+16);
 // v3.44: a bank has up to 64 steps. 1-16 are 'notes', 17-64 are in 'x' (hex), and 'v' has a digit per step for how
 // hard it is played (15 = held on from the step before). The grid shows 16 at a time: page SP.
 let SP=0;
-function sqAll(){const h=V[Q('x')]||'',v=V[Q('v')]||'',a=V[Q('notes')]||[];return {n:Array.from({length:64},(_,i)=>i<16?a[i]||0:parseInt(h.substr((i-16)*2,2),16)||0),
+function sqAll(){const v=V[Q('v')]||'';return {n:allNotes(SQ,bankOf()),
  v:Array.from({length:64},(_,i)=>parseInt(v[i^1],16)||0)};}
 const sqText=a=>({[Q('notes')]:a.n.slice(0,16).join(','),[Q('x')]:a.n.slice(16).map(n=>n.toString(16).padStart(2,'0')).join('').replace(/(00)+$/,''),
  [Q('v')]:a.v.map((_,i)=>a.v[i^1].toString(16)).join('').replace(/(00)+$/,'')});
@@ -1158,8 +1161,8 @@ function patchDetail(name,text,about,wiring){const o=parsePatch(text),g=k=>o[k]!
  if(about)row('About',about);if(wiring)row('Patch it',wiring);
  const cs=g('clock.source');if(cs!==undefined||g('clock.bpm')!==undefined)row('Clock',`${nm('clock.source','clock.source')||'internal'}${g('clock.bpm')?', '+g('clock.bpm')+' BPM':''}`,'var(--clk)');
  const gi=[['gatein.clock','clock in'],['gatein.reset','reset'],['gatein.run','run']].filter(([k])=>g(k)).map(([k,l])=>`${l} = Gate ${g(k)}`);if(gi.length)row('Gate inputs',gi.join(', ')+(g('gatein.clock')?` (one pulse = ${nm('out.div','gatein.div')||'1/16'})`:''),'var(--gate)');
- if(o['seq.notes']){const n=o['seq.notes'].split(',').map(Number).slice(0,g('seq.steps')||16);row('Sequencer',`${n.length} steps, ${nm('out.div','seq.div')||'1/16'}: `+n.map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');}
- if(g('seq2.on')&&o['seq2.notes'])row('Sequencer 2',`${g('seq2.steps')||16} steps, ${nm('out.div','seq2.div')||'1/16'}: `+o['seq2.notes'].split(',').map(Number).slice(0,g('seq2.steps')||16).map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');
+ if(o['seq.notes']){const n=joinNotes(o['seq.notes'].split(','),o['seq.x1']).slice(0,g('seq.steps')||16);row('Sequencer',`${n.length} steps, ${nm('out.div','seq.div')||'1/16'}: `+n.map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');}
+ if(g('seq2.on')&&o['seq2.notes'])row('Sequencer 2',`${g('seq2.steps')||16} steps, ${nm('out.div','seq2.div')||'1/16'}: `+joinNotes(o['seq2.notes'].split(','),o['seq2.x1']).slice(0,g('seq2.steps')||16).map(x=>x?note(x):'&middot;').join(' '),'var(--clk)');
  ['seq','seq2'].forEach((q,k)=>{const bn=[2,3,4,5,6,7,8].filter(b=>/[1-9]/.test(o[`${q}.b${b}`]||''));if(bn.length)row(`Sequencer ${k+1} banks`,'1, '+bn.join(', '),'var(--clk)');const l=[['run','runs while'],['dir_in','reverse on'],['reset','reset on'],['next','next bank on'],['prev','previous bank on']].filter(([n])=>g(q+'.'+n)!==undefined&&g(q+'.'+n)!=NOTRIG).map(([n,t])=>t+' '+nm('out.gate',q+'.'+n));if(l.length)row(`Sequencer ${k+1} inputs`,l.join(', '),'var(--clk)');});
  if(o['seq.song'])row('Song',o['seq.song'],'var(--clk)');
  ['a','b'].forEach((ab,k)=>{const f=g('voct.'+ab);if(f!==undefined)row(`V/oct ${ab.toUpperCase()}`,(C['voct.a']||[])[f],'var(--pitch)');});

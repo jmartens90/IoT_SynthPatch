@@ -445,3 +445,6 @@ sequencer, bank, bars, beats per bar and quantize, press Record, it counts one b
 back. A bank now holds up to 64 steps, with held notes and how hard each was played. When no jack follows the sequencer, it
 plays through the MIDI voices, so any MIDI patch plays the recording. New patch "Key Runner"; Soft Piano opens the VCA and
 the filter less when played hard.
+
+**v3.44.1:** web page: a sequence longer than 16 steps fits in its block in the patch cables, and steps 17-64 are drawn there,
+in the rack and in the patch details. Recording: the first note may be up to an eighth note early and still lands on step 1.
