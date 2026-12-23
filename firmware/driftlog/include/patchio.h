@@ -119,6 +119,15 @@ void forEachField(patch::Settings &s, F f) {
   many("midi.pc", s.io.pc, NUM_PC_OUT, 127, nullptr);
   many("clock.out", s.io.clk, NUM_CLK_OUT, DIV_COUNT - 1, DIV_NAMES);
   f("midi.pcload", Field{Field::U8, &s.io.pcLoad, 0, 1});
+  f("dist.on", Field{Field::U8, &s.dist.on, 0, 1});  // v3.39
+  f("dist.type", Field{Field::U8, &s.dist.type, 0, (float)distort::Type::COUNT - 1, distort::TYPE_NAMES});
+  f("dist.out", Field{Field::U8, &s.dist.out, 0, 7, PAD_OUT_NAMES});
+  f("dist.pads", Field{Field::U8, &s.dist.pads, 0, 255});
+  f("dist.drive", Field{Field::F32, &s.dist.drive, 0.0f, 1.0f});
+  f("dist.mix", Field{Field::F32, &s.dist.mix, 0.0f, 1.0f});
+  f("dist.level", Field{Field::F32, &s.dist.level, 0.0f, 1.0f});
+  f("dist.drive_in", Field{Field::U8, &s.dist.src, 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
+  f("dist.drive_amt", Field{Field::F32, &s.dist.amt, -1.0f, 1.0f});
   f("clock.source", Field{Field::U8, &s.clock.source, 0, (float)ClockSrc::COUNT - 1, CLOCK_SRC_NAMES});
   f("clock.bpm", Field{Field::F32, &s.clock.bpm, 20.0f, 300.0f});
   f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_MAX});
@@ -234,7 +243,7 @@ void forEachField(patch::Settings &s, F f) {
     };
     f(k("file"), Field{Field::Text, p.file, 0, (float)SAMPLE_NAME_MAX});
     f(k("trig"), Field{Field::U8, &p.trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
-    f(k("out"), Field{Field::U8, &p.out, 0, 3, PAD_OUT_NAMES});
+    f(k("out"), Field{Field::U8, &p.out, 0, 7, PAD_OUT_NAMES});
     f(k("semis"), Field{Field::I8, &p.semis, -24, 24});
     f(k("level"), Field{Field::F32, &p.level, 0.0f, 1.0f});
     PadFxCfg &x = s.padFx[i];  // v3.27

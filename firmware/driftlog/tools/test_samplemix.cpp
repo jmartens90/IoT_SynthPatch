@@ -202,5 +202,22 @@ int main() {
     }
     assert(m.playing() == 0b110 && jump < 0.05f);
   }
+  {  // v3.39: three outputs, and pads that go through the distortion
+    static int16_t d[4000];
+    for (auto &x : d) x = 6554;  // 0.2
+    static Mixer m;
+    float a[16], b[16], c[16];
+    m.trigger(0, d, 4000, 1, 0, 4);  // only the CV jack
+    m.trigger(1, d, 4000, 1, 0, 6);  // B + CV jack
+    m.render(a, b, c, 16);
+    assert(a[5] == 0 && fabsf(b[5] - 0.2f) < 1e-3f && fabsf(c[5] - 0.4f) < 1e-3f);
+    distort::Set hard;
+    hard.type = distort::Type::Hard;
+    hard.drive = 1;
+    hard.level = 0.5f;
+    m.setDistortion(1 << 1, 0, hard);  // pad 2 -> distortion -> A
+    for (int k = 0; k < 40; k++) m.render(a, b, c, 16);
+    assert(fabsf(a[5] - 0.5f) < 0.01f && b[5] == 0 && fabsf(c[5] - 0.2f) < 1e-3f);
+  }
   printf("all samplemix tests passed\n");
 }

@@ -11,6 +11,7 @@
 #pragma once
 #include <stdint.h>
 
+#include "distort.h"
 #include "noise.h"
 
 namespace patch {
@@ -360,8 +361,11 @@ struct ButtonCfg {
 // trigger goes high, on a V/oct jack that is set to "Samples". See sampler.h.
 constexpr int NUM_PADS = 8;
 constexpr int SAMPLE_NAME_MAX = 24;  // with the closing 0
-constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both", "None"};
+constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both", "None",  // the order of Mixer::outMask
+                                         "CV jack", "V/oct A + CV jack", "V/oct B + CV jack", "All"};
 constexpr int PAD_OUT_NONE = 3;
+// Which jacks a pad plays on: bit 0 V/oct A, bit 1 V/oct B, bit 2 the CV jack
+constexpr uint8_t padOutMask(int out) { return (const uint8_t[]){1, 2, 3, 0, 4, 5, 6, 7}[out & 7]; }
 struct SampleCfg {
   char file[SAMPLE_NAME_MAX] = "";  // without ".wav", "" = empty pad
   uint8_t trigger = 0;  // TRIG_... (the clock = every quarter note)
@@ -387,6 +391,19 @@ struct PadFxCfg {
   uint8_t keep = 0;                 // 1 = the pitch leaves the length alone
   uint8_t solo = 0;                 // 1 = shown as a block of its own on the web page
   uint8_t unused[2] = {0, 0};
+};
+
+// v3.39: the distortion block (distort.h). The pads in `pads` go through it instead of to their own
+// `out`, and it has an out of its own.
+struct DistCfg {
+  uint8_t on = 0;
+  uint8_t type = 0;  // distort::Type
+  uint8_t out = PAD_OUT_NONE;
+  uint8_t pads = 0;  // bit n = pad n
+  float drive = 0.4f, mix = 1, level = 0.8f;
+  float amt = 0.5f;  // the input that moves the drive: source x amount
+  uint8_t src = 0;   // ModSrc
+  uint8_t unused[3] = {0, 0, 0};
 };
 
 // v3.22: a second, independent 16-step sequencer. While it is on it plays voice 2 (the trigger
@@ -459,8 +476,8 @@ struct BarCfg {
 // every cable from the module, to a jack or to another module, gets the same signal.
 // `jackKind`: what CV jack n plays when it is not a module: a source goes straight to the jack,
 // without using up one of the 8 modules. `jackSrc` = which one (a TRIG_... or a ModSrc).
-enum class JackKind : uint8_t { Module, Gate, Value, VoctCopy, COUNT };
-constexpr const char *JACK_KIND_NAMES[] = {"Module", "Gate", "MIDI / value", "Copy of V/oct"};
+enum class JackKind : uint8_t { Module, Gate, Value, VoctCopy, Samples, COUNT };  // Samples: v3.39, one jack at a time
+constexpr const char *JACK_KIND_NAMES[] = {"Module", "Gate", "MIDI / value", "Copy of V/oct", "Samples"};
 constexpr const char *QSCALE_FIRST = "Scale of the patch";  // quantizer scale 0, then scale::SCALE_NAMES
 struct ExtraCfg {
   uint8_t output = 0;    // JackOut
@@ -517,7 +534,8 @@ struct Settings {
   PadFxCfg padFx[NUM_PADS];   // v3.27, what a pad does to its sample
   SeqBankCfg seqBank[2];      // v3.28, inputs and banks 2..8 of sequencer 1 and 2
   ExtraCfg extra[NUM_OUT];    // v3.38, per module and jack
-  IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks. New settings go below, at the END.
+  IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks
+  DistCfg dist;               // v3.39. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -546,6 +564,7 @@ struct Settings {
     for (auto &r : rhythm) r = RhythmCfg{};
     for (auto &e : extra) e = ExtraCfg{};
     io = IoCfg{};
+    dist = DistCfg{};
     for (auto &b : button) b = ButtonCfg{};
     seq2 = Seq2Cfg{};
     for (auto &g : gateFn) {
@@ -598,6 +617,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   for (int o = 0; o < 2; o++) to.voct[o] = from.voct[o];
   to.midi = from.midi;
   to.io = from.io;
+  to.dist = from.dist;
   to.clock = from.clock;
   to.seq = from.seq;
   to.play = from.play;
@@ -716,6 +736,12 @@ inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter f
                                       o.mode == OutMode::SampleHold || o.mode == OutMode::Quantizer));
 }
 // Which signals a module's output can be (bit = JackOut): the choices of ExtraCfg::output
+// The CV jack (0..7) that plays samples, -1 = none. When two ask for it, the first one gets it.
+inline int audioJack(const Settings &s) {
+  for (int i = 0; i < NUM_OUT; i++)
+    if (s.extra[i].jackKind == (uint8_t)JackKind::Samples) return i;
+  return -1;
+}
 inline uint8_t outputChoices(OutMode m) {
   switch (m) {
     case OutMode::Lfo: case OutMode::LfoGated: case OutMode::Envelope: case OutMode::Drums: return 0b1111;

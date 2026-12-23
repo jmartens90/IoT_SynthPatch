@@ -386,3 +386,13 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
 - A CC, gate, clock or pitch can go **straight to a CV jack**, without using one of the 8 modules. In the
   rack a CV jack can also copy a V/oct jack.
 - The modules are in five groups: Sources, Modulation, Rhythm, Sound, Utilities.
+
+## v3.39: samples on a CV jack, and a distortion
+
+- The samples and the sample players can go to V/oct A, V/oct B and **one CV jack** (12 bit, around 0 V, or
+  around 5 V on the 0..10 V jacks 1, 2, 5 and 6). Drag their out to the jack; on the module: Samples >
+  CV jack for samples. One CV jack at a time: every 50 us slot on the SPI bus has room for one extra frame
+  (`include/dacstream.h`).
+- **Distortion** (`include/distort.h`, group Sound): Soft, Hard, Fold or Crush, with drive, mix and level and an
+  input for the drive. The pads you patch into it go out through it. It works on the samples only, not on
+  the audio inputs.

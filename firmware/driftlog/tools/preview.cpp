@@ -446,5 +446,12 @@ int main(int argc, char **argv) {
   ui.turn(1);
   ui.draw(c, l);
   save(c, dir + "43_direct_jack.ppm");
+  // v3.39: samples on CV8, and through the distortion
+  ui.settings().extra[7].jackKind = (uint8_t)patch::JackKind::Samples;
+  ui.settings().dist.on = 1, ui.settings().dist.pads = 3, ui.settings().dist.out = 4;
+  ui.home();
+  ui.turn(40), ui.turn(-3);
+  ui.draw(c, l);
+  save(c, dir + "44_samples_jack.ppm");
   printf("ok\n");
 }

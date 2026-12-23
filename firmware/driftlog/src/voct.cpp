@@ -141,15 +141,15 @@ void begin() {
 
 // ---------------------------------------------------------------- audio on the V/oct jacks (v3.24)
 // While a jack is set to Samples, the whole DAC bus is played by hardware (why and how the bytes
-// look: dacstream.h). The LCD port sends a ring of 12 blocks x 16 samples = 9.6 ms from memory to
+// look: dacstream.h). The LCD port sends a ring of 11 blocks x 16 samples = 8.8 ms from memory to
 // the bus pins, round and round, without the processor. All we have to do is keep refilling the
-// blocks that were sent. So a busy moment of up to ~9 ms is no problem, and a CV jump can no
+// blocks that were sent. So a busy moment of up to ~8 ms is no problem, and a CV jump can no
 // longer push a sample aside: both have their own place in every slot.
 //
 // The task "synth" (core 0, above the network task) does the refilling, once per millisecond.
 namespace {
 using namespace dacstream;
-constexpr int BLOCK = 16, BLOCKS = 12;  // samples per block, blocks in the ring
+constexpr int BLOCK = 16, BLOCKS = 11;  // samples per block, blocks in the ring
 constexpr int BLOCK_BYTES = BLOCK * SLOT_BYTES;
 constexpr uint32_t RING_US = 1000000ull * BLOCK * BLOCKS / AUDIO_RATE;
 static_assert(AUDIO_RATE == SLOT_RATE, "one sample per slot");
@@ -160,9 +160,13 @@ struct Jack {
   volatile uint8_t dac = 0;   // DAC8562 channel (0 = A, 1 = B), after the pairing swap
 };
 Jack jacks[2];
+// v3.39 the CV jack (0..7) that plays samples, -1 = none. One at a time: every slot has room for one.
+volatile int cvAudio = -1;
 AudioRender renderFn = nullptr;
 TaskHandle_t synthTask = nullptr;
-uint32_t *ringMem = nullptr;             // BLOCKS x BLOCK slots, internal RAM (31 KB)
+// One piece of internal RAM per block of BLOCK slots (3.2 KB, together 35 KB). Separate pieces:
+// one of 35 KB in a row may not be left when the web server has been busy.
+uint32_t *blockMem[BLOCKS] = {};
 dma_descriptor_t *desc = nullptr;        // one per block, linked in a circle
 gdma_channel_handle_t dmaChan = nullptr;
 int dmaId = 0;
@@ -185,9 +189,15 @@ static uint16_t audioCode(int dac, float x) {
   return (uint16_t)(c < 0 ? 0 : c > 65535 ? 65535 : (int32_t)(c + 0.5f));
 }
 
+// The same for CV jack i: around the middle of its range (0 V, or 5 V on a 0..10 V jack), 12 bits
+static uint16_t cvAudioCode(int i, float x) {
+  const float c = cvCal[i].a * ((CV_BIPOLAR[i] ? 0.0f : 5.0f) + 5.0f * x) + cvCal[i].b;
+  return (uint16_t)(c < 0 ? 0 : c > 4095 ? 4095 : (int32_t)(c + 0.5f));
+}
+
 static void fillBlock(int k) {
-  float x[2][BLOCK] = {};
-  if (!halted && renderFn(x[0], x[1], BLOCK)) soundMs = millis() | 1;
+  float x[3][BLOCK] = {};
+  if (!halted && renderFn(x[0], x[1], x[2], BLOCK)) soundMs = millis() | 1;
   uint16_t code[2][BLOCK];
   for (int d = 0; d < 2; d++) {
     int from = -1;  // which jack plays samples on this DAC channel
@@ -195,19 +205,21 @@ static void fillBlock(int k) {
       if (jacks[ch].on && jacks[ch].dac == d) from = ch;
     for (int i = 0; i < BLOCK; i++) code[d][i] = from >= 0 ? audioCode(d, x[from][i]) : voctCode[d];
   }
-  uint32_t *w = ringMem + k * BLOCK * SLOT_WORDS;
+  const int ca = cvAudio;
+  uint32_t *w = blockMem[k];
   for (int i = 0; i < BLOCK; i++, w += SLOT_WORDS) {
     int cv = -1;  // the next CV output that has to change, if any
     for (int t = 0; t < 8 && cv < 0; t++) {
       cvTurn = (cvTurn + 1) & 7;
-      if (sentCv[cvTurn] != lastCode[cvTurn]) cv = cvTurn;
+      if (cvTurn != ca && sentCv[cvTurn] != lastCode[cvTurn]) cv = cvTurn;
     }
     uint16_t frame = 0;
     if (cv >= 0) {
       sentCv[cv] = lastCode[cv];
       frame = dac124Frame(cvChannel(cv), sentCv[cv]);
     }
-    putSlot(w, dac8562Frame(0, code[0][i]), dac8562Frame(1, code[1][i]), cv < 0 ? -1 : cvChip(cv), frame);
+    putSlot(w, dac8562Frame(0, code[0][i]), dac8562Frame(1, code[1][i]), cv < 0 ? -1 : cvChip(cv), frame,
+            ca < 0 ? -1 : cvChip(ca), ca < 0 ? 0 : dac124Frame(cvChannel(ca), cvAudioCode(ca, x[2][i])));
   }
 }
 
@@ -221,14 +233,20 @@ static int playingBlock() {
 }
 
 static bool streamSetup() {  // once, at the first use: memory, the DMA channel, the LCD port
-  ringMem = (uint32_t *)heap_caps_malloc(BLOCKS * BLOCK_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+  bool ok = true;
+  for (auto &m : blockMem) ok &= (m = (uint32_t *)heap_caps_malloc(BLOCK_BYTES, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL)) != nullptr;
   desc = (dma_descriptor_t *)heap_caps_calloc(BLOCKS, sizeof(dma_descriptor_t), MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
-  if (!ringMem || !desc) return false;
+  if (!ok || !desc) {  // give it back: the web page needs it
+    for (auto &m : blockMem) heap_caps_free(m), m = nullptr;
+    heap_caps_free(desc);
+    desc = nullptr;
+    return false;
+  }
   for (int k = 0; k < BLOCKS; k++) {
     desc[k].dw0.size = desc[k].dw0.length = BLOCK_BYTES;
     desc[k].dw0.suc_eof = 1;  // so the DMA notes the address of every block it finishes
     desc[k].dw0.owner = DMA_DESCRIPTOR_BUFFER_OWNER_DMA;
-    desc[k].buffer = ringMem + k * BLOCK * SLOT_WORDS;
+    desc[k].buffer = blockMem[k];
     desc[k].next = &desc[(k + 1) % BLOCKS];
   }
   gdma_channel_alloc_config_t cfg = {};
@@ -246,9 +264,9 @@ static bool streamSetup() {  // once, at the first use: memory, the DMA channel,
   periph_module_reset(PERIPH_LCD_CAM_MODULE);
   lcd_ll_enable_clock(&LCD_CAM, true);
   lcd_ll_select_clk_src(&LCD_CAM, LCD_CLK_SRC_PLL160M);
-  lcd_ll_set_group_clock_coeff(&LCD_CAM, 25, 1, 0);  // 160 MHz / 25 = 6.4 MHz
-  lcd_ll_set_pixel_clock_prescale(&LCD_CAM, 2);      // / 2 = 3.2 MHz = one byte
-  static_assert(160000000 / 25 / 2 == BYTE_RATE, "clock dividers");
+  lcd_ll_set_group_clock_coeff(&LCD_CAM, 20, 1, 0);  // 160 MHz / 20 = 8 MHz
+  lcd_ll_set_pixel_clock_prescale(&LCD_CAM, 2);      // / 2 = 4 MHz = one byte
+  static_assert(160000000 / 20 / 2 == BYTE_RATE, "clock dividers");
   lcd_ll_enable_rgb_mode(&LCD_CAM, false);
   lcd_ll_enable_rgb_yuv_convert(&LCD_CAM, false);
   lcd_ll_enable_auto_next_frame(&LCD_CAM, false);
@@ -370,26 +388,34 @@ static void centre(int ch) {  // the jack at rest: the middle of the wave
   writeVoct(jacks[ch].dac, audioCode(jacks[ch].dac, 0));
 }
 
-// Only called by the engine task
+// Starts or stops the stream after a jack changed. Only called by the engine task.
+static void audioUpdate() {
+  const bool want = jacks[0].on || jacks[1].on || cvAudio >= 0;
+  if (failed || want == streaming) return;
+  if (!want) return streamStop();
+  if (!synthTask) {
+    if (!streamSetup() || xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 19, &synthTask, 0) != pdPASS) {
+      failed = true;
+      return;
+    }
+  }
+  streamStart();
+  xTaskNotifyGive(synthTask);
+}
+void audioCv(int i) {
+  if (halted || !renderFn || i == cvAudio) return;
+  const int was = cvAudio;
+  cvAudio = i;
+  if (was >= 0) sentCv[was] = -1;  // the jack gets its normal voltage again
+  audioUpdate();
+}
+bool audioAny() { return jacks[0].on || jacks[1].on || cvAudio >= 0; }
 void audioOn(int ch, bool on) {
   ch &= 1;
   if (halted || !renderFn || on == jacks[ch].on) return;
   if (on) centre(ch);
   jacks[ch].on = on;
-  if (failed) return;
-  if (on && !streaming) {
-    if (!synthTask) {
-      if (!streamSetup() ||
-          xTaskCreatePinnedToCore(synthLoop, "synth", 4096, nullptr, 19, &synthTask, 0) != pdPASS) {
-        failed = true;
-        return;
-      }
-    }
-    streamStart();
-    xTaskNotifyGive(synthTask);
-  } else if (!on && !jacks[0].on && !jacks[1].on) {
-    streamStop();
-  }
+  audioUpdate();
 }
 bool audioIsOn(int ch) { return jacks[ch & 1].on; }
 uint32_t audioUnderruns() { return underruns; }

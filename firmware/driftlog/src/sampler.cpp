@@ -18,6 +18,8 @@
 namespace sampler {
 
 static_assert(RATE == voct::AUDIO_RATE, "samples are stored at the rate they are played");
+static_assert(Mixer::outMask(2) == patch::padOutMask(2) && Mixer::outMask(3) == patch::padOutMask(3) &&
+              Mixer::outMask(6) == patch::padOutMask(6), "the same order of outs");
 static_assert(Mixer::VOICES == patch::NUM_PADS, "one voice per pad");
 
 static const char *DIR = "/samples";
@@ -36,6 +38,8 @@ static SemaphoreHandle_t mtx = nullptr;  // guards everything below. Only ever h
 static Loaded loaded[patch::NUM_PADS];   // reading a file happens outside it
 static patch::SampleCfg pads[patch::NUM_PADS];
 static patch::PadFxCfg padFx[patch::NUM_PADS];
+static patch::DistCfg dist;               // v3.39 the distortion block
+static std::atomic<float> distIn{0};      // what its input adds to the drive
 static std::atomic<float> inputs[patch::NUM_PADS][patch::PAD_INS];
 static Mixer mixer;
 static std::atomic<uint32_t> fired{0};   // bit n = pad n must start
@@ -53,9 +57,10 @@ struct Lock {
 static String pathOf(const char *name) { return String(DIR) + "/" + name + ".wav"; }
 
 // ---------------------------------------------------------------- playing
-void configure(const patch::SampleCfg *p, const patch::PadFxCfg *fx) {
+void configure(const patch::SampleCfg *p, const patch::PadFxCfg *fx, const patch::DistCfg &d) {
   if (!mtx) return;
   Lock lk;
+  dist = d;
   memcpy(padFx, fx, sizeof(padFx));
   if (!memcmp(pads, p, sizeof(pads))) return;
   memcpy(pads, p, sizeof(pads));
@@ -64,11 +69,12 @@ void configure(const patch::SampleCfg *p, const patch::PadFxCfg *fx) {
 
 void trigger(int pad, float vel) {
   if (pad < 0 || pad >= patch::NUM_PADS) return;
-  if (!voct::audioIsOn(0) && !voct::audioIsOn(1)) return;  // no jack plays samples
+  if (!voct::audioAny()) return;  // no jack plays samples
   velocity[pad] = vel;
   fired |= 1u << pad;
 }
 
+void modulateDrive(float v) { distIn = v; }
 void modulate(int pad, const float *in) {
   for (int k = 0; k < patch::PAD_INS; k++) inputs[pad][k] = in[k];
 }
@@ -91,12 +97,12 @@ static Fx fxOf(int i) {
   return f;
 }
 
-bool render(float *a, float *b, int n) {
+bool render(float *a, float *b, float *cv, int n) {
   Lock lk;
   uint32_t f = fired.exchange(0);
   for (int i = 0; f; i++, f >>= 1) {
     if (!(f & 1)) continue;
-    if (pads[i].out == patch::PAD_OUT_NONE) continue;
+    if (pads[i].out == patch::PAD_OUT_NONE && !(dist.on && dist.pads >> i & 1)) continue;
     for (const Loaded &s : loaded)
       if (s.data && !strcmp(s.name, pads[i].file))
         mixer.trigger(i, s.data, s.len, pads[i].level * velocity[i], fxOf(i), pads[i].out);
@@ -115,7 +121,8 @@ bool render(float *a, float *b, int n) {
   static int turn = 0;
   turn = (turn + 1) % patch::NUM_PADS;
   if (mixer.playing() >> turn & 1) mixer.change(turn, fxOf(turn));
-  bool any = mixer.render(a, b, n);
+  mixer.setDistortion(dist.on ? dist.pads : 0, dist.out, {(distort::Type)dist.type, dist.drive + distIn, dist.mix, dist.level});
+  bool any = mixer.render(a, b, cv, n);
   playMask = mixer.playing();
   return any;
 }

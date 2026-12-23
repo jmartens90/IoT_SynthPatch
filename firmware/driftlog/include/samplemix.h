@@ -8,8 +8,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// Small functions in the innermost loops: always written out in place, a call would cost more than the work
-#define HOT __attribute__((always_inline))
+#include "distort.h"
 
 namespace sampler {
 
@@ -112,22 +111,6 @@ struct Fx {
   float drive = 0;       // distortion, 0..1
   bool keep = false;     // true: the pitch leaves the length alone. false: like a tape, higher = shorter
 };
-// Distortion: a soft S-curve (close to tanh, but cheap), flat at +-1 from +-3 on
-HOT inline float saturate(float x) {
-  if (x > 3) return 1;
-  if (x < -3) return -1;
-  return x * (27 + x * x) / (27 + 9 * x * x);
-}
-// Loud sums are rounded off instead of cut off: below 0.6 nothing changes, above it bends
-// towards 1.0. Kick + snare + hat together then stay inside the DAC's range.
-// (v3.28: with saturate() instead of tanhf(), which cost more than playing the sample itself)
-HOT inline float softClip(float x) {
-  const float a = fabsf(x);
-  if (a <= 0.6f) return x;
-  const float y = 0.6f + 0.4f * saturate((a - 0.6f) * 2.5f);
-  return x < 0 ? -y : y;
-}
-
 // ---------------------------------------------------------------- the mixer: one voice per pad
 //
 // Time stretching: a sample has two speeds. `step` is how fast its wave is read (that is the pitch),
@@ -144,7 +127,9 @@ class Mixer {
   static constexpr int XFADE = RATE / 100;       // then 10 ms fading over to the next one
   static constexpr uint32_t HOLDOFF = RATE / 200;  // 5 ms: a second trigger this soon is a bouncing contact
 
-  // Starts pad v from the beginning. out: 0 = A, 1 = B, 2 = both.
+  // Starts pad v from the beginning. out (the order of patch::PAD_OUT_NAMES): 0 = A, 1 = B, 2 = both,
+  // 3 = nowhere, 4..7 = the CV jack: alone, with A, with B, with both. outMask: bit 0 A, 1 B, 2 CV jack.
+  static constexpr uint8_t outMask(int out) { return (const uint8_t[]){1, 2, 3, 0, 4, 5, 6, 7}[out & 7]; }
   // v3.24.1: a pad that is still playing plays on while it fades out, so the change makes no click.
   void trigger(int v, const int16_t *data, uint32_t len, float gain, float semis, int out) {
     Fx fx;
@@ -166,7 +151,7 @@ class Mixer {
     o.now.set(fx);
     o.now.arrive();
     o.age = 0;
-    o.out = (uint8_t)out;
+    o.out = outMask(out);
   }
   // Changes the sound of a pad while it plays (a cable moves its pitch, length, decay or drive)
   void change(int v, const Fx &fx) {
@@ -180,15 +165,30 @@ class Mixer {
     }
   }
   static constexpr int MAX_BLOCK = 32;
-  // Fills n (up to MAX_BLOCK) samples for both jacks, -1..+1. false = it was all silence.
+  // v3.39: the pads in `pads` (bit n = pad n) go through the distortion, and that goes to `out`
+  void setDistortion(uint8_t pads, int out, const distort::Set &set) {
+    distPads_ = pads;
+    distOut_ = outMask(out);
+    distSet_ = set;
+  }
+  // Fills n (up to MAX_BLOCK) samples for V/oct A, V/oct B and the CV jack, -1..+1. false = it was
+  // all silence.
   // v3.28: a pad is worked out a block at a time instead of sample by sample. The checks ("does it
   // stretch? has it a decay?") are then done once per block, and the loops stay short and fast.
   bool render(float *a, float *b, int n) {
-    for (int i = 0; i < n; i++) a[i] = b[i] = 0;
-    bool any = false;
+    float c[MAX_BLOCK];
+    return render(a, b, c, n);
+  }
+  bool render(float *a, float *b, float *c, int n) {
+    float dist[MAX_BLOCK] = {};
+    float *const to[3] = {a, b, c};
+    for (int i = 0; i < n; i++) a[i] = b[i] = c[i] = 0;
+    bool any = false, dirty = false;
+    int nr = -1;
     looked_ = false;
     thinOut();
     for (Voice &o : v_) {
+      nr++;
       if (!o.now.data && !o.old.data && o.tail == 0) continue;
       any = true;
       float x[MAX_BLOCK] = {}, y[MAX_BLOCK];
@@ -209,17 +209,19 @@ class Mixer {
         o.tail += t - tailWas;
       }
       o.age += n;
-      if (o.out != 1)
-        for (int i = 0; i < n; i++) a[i] += x[i];
-      if (o.out != 0)
-        for (int i = 0; i < n; i++) b[i] += x[i];
+      if (distPads_ >> nr & 1) {
+        dirty = true;
+        for (int i = 0; i < n; i++) dist[i] += x[i];
+      } else addTo(to, o.out, x, n);
       if (fabsf(o.tail) < 1e-4f) o.tail = 0;
     }
+    if (dirty) {
+      dist_.process(dist, n, distSet_);
+      addTo(to, distOut_, dist, n);
+    }
     if (any)
-      for (int i = 0; i < n; i++) {
-        a[i] = softClip(a[i]);
-        b[i] = softClip(b[i]);
-      }
+      for (float *y : to)
+        for (int i = 0; i < n; i++) y[i] = softClip(y[i]);
     return any;
   }
   // The most pads that may sound together (1..8). When more play, the softest one fades out in 10 ms.
@@ -395,6 +397,11 @@ class Mixer {
     p.data = nullptr;
     p.last = 0;
   }
+  static void addTo(float *const to[3], uint8_t mask, const float *x, int n) {
+    for (int k = 0; k < 3; k++)
+      if (mask >> k & 1)
+        for (int i = 0; i < n; i++) to[k][i] += x[i];
+  }
   void thinOut() {
     for (;;) {
       int count = 0;
@@ -428,6 +435,9 @@ class Mixer {
   }
   Voice v_[VOICES];
   int limit_ = VOICES;
+  uint8_t distPads_ = 0, distOut_ = 0;
+  distort::Set distSet_;
+  distort::Distortion dist_;
   bool looked_ = false;  // align() ran in this block
   int16_t window_[400 + 7 + (POINTS - 1) * MAX_GAP];  // its workspace (2.3 KB)
 };

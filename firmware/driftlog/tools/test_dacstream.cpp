@@ -45,11 +45,14 @@ int main() {
     uint32_t w[SLOT_WORDS];
     uint16_t a = rand(), b = rand(), code = rand() & 0xFFF;
     int chip = rand() % 3 - 1, ch = rand() & 3;
-    putSlot(w, dac8562Frame(0, a), dac8562Frame(1, b), chip, dac124Frame(ch, code));
+    int chip2 = s % 7 ? 1 : -1;  // the CV jack that plays samples: CV8, or none
+    uint16_t code2 = rand() & 0xFFF;
+    putSlot(w, dac8562Frame(0, a), dac8562Frame(1, b), chip, dac124Frame(ch, code), chip2, dac124Frame(3, code2));
     wantV.push_back(0x180000u | a);
     wantV.push_back(0x190000u | b);
     if (chip == 0) want1.push_back(ch << 14 | 0x1000 | code);
     if (chip == 1) want2.push_back(ch << 14 | 0x1000 | code);
+    if (chip2 == 1) want2.push_back(3 << 14 | 0x1000 | code2);
     const uint8_t *p = (const uint8_t *)w;  // little endian, like the ESP32
     for (int i = 0; i < SLOT_BYTES; i++) {
       v.byte(p[i]), c1.byte(p[i]), c2.byte(p[i]);

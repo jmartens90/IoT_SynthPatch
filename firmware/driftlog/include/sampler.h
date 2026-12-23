@@ -25,10 +25,11 @@ namespace sampler {
 void begin();                       // before modengine::begin()
 void addRoutes(WebServer &server);  // before server.begin()
 void loop();                    // from web::loop(): loads what the patch needs
-void configure(const patch::SampleCfg *pads, const patch::PadFxCfg *fx);  // the 8 pads of the current settings
+void configure(const patch::SampleCfg *pads, const patch::PadFxCfg *fx, const patch::DistCfg &dist);  // from the current settings
 void modulate(int pad, const float *in);       // v3.27: the 4 inputs of a pad (PadIn), source x amount
+void modulateDrive(float v);                    // v3.39: the input of the distortion block
 void trigger(int pad, float velocity);         // 0..1
-bool render(float *a, float *b, int n);        // for voct::audioBegin
+bool render(float *a, float *b, float *cv, int n);      // for voct::audioBegin
 uint8_t playing();                             // bit n = pad n sounds now
 int limit();        // v3.28: how many pads may sound together now (8, less when the processor is busy)
 std::vector<std::string> files();              // names on the card, without .wav, sorted

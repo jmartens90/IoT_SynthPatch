@@ -11,9 +11,10 @@
 //
 //   bit 0 = clock, bit 1 = data, bit 2 = select V/oct DAC, bit 3 = select CV DAC 1, bit 4 = CV DAC 2
 //
-// One slot = 160 bytes at 3.2 MHz = 50 us = one audio sample (20 kHz):
+// One slot = 200 bytes at 4 MHz = 50 us = one audio sample (20 kHz):
 //
-//   gap | 24 bits: V/oct DAC A | gap | 24 bits: V/oct DAC B | gap | 16 bits: one CV channel | rest
+//   gap | 24 bits: V/oct DAC A | gap | 24 bits: V/oct DAC B | gap | 16 bits: one CV channel
+//   | gap | 16 bits: the CV jack that plays samples (v3.39) | rest
 //
 // A bit takes 2 bytes: clock high with the new data, then clock low (these DACs read the data
 // when the clock falls: SPI mode 1). The clock looks the same in every slot, also when no CV has
@@ -25,8 +26,8 @@ namespace dacstream {
 
 constexpr uint8_t CLK = 1, DATA = 2, SEL_VOCT = 4, SEL_CV1 = 8, SEL_CV2 = 16;
 constexpr uint8_t IDLE = SEL_VOCT | SEL_CV1 | SEL_CV2;  // select lines are active LOW: nothing selected
-constexpr int SLOT_WORDS = 40, SLOT_BYTES = SLOT_WORDS * 4;
-constexpr uint32_t BYTE_RATE = 3200000, SLOT_RATE = BYTE_RATE / SLOT_BYTES;
+constexpr int SLOT_WORDS = 50, SLOT_BYTES = SLOT_WORDS * 4;
+constexpr uint32_t BYTE_RATE = 4000000, SLOT_RATE = BYTE_RATE / SLOT_BYTES;
 static_assert(SLOT_RATE == 20000, "one slot = one audio sample");
 
 constexpr uint32_t rep(uint8_t b) { return b * 0x01010101u; }  // the same byte 4 times
@@ -48,10 +49,13 @@ inline uint32_t *putBits(uint32_t *w, uint32_t v, int bits, uint8_t sel) {
 constexpr uint32_t gap(uint8_t nextSel) { return (rep(IDLE) & 0x00FFFFFFu) | (uint32_t)nextSel << 24; }
 
 // One slot. dacA / dacB = 24-bit frames for the DAC8562. cvChip = 0 or 1 (which DAC124S085) with
-// its 16-bit frame, or -1: no CV this time (the clock runs, but no chip listens).
-inline void putSlot(uint32_t *w, uint32_t dacA, uint32_t dacB, int cvChip, uint16_t cv) {
+// its 16-bit frame, or -1: no CV this time (the clock runs, but no chip listens). audioChip / audio =
+// the same for the CV jack that plays samples.
+inline uint8_t cvSelect(int chip) { return chip == 0 ? IDLE & ~SEL_CV1 : chip == 1 ? IDLE & ~SEL_CV2 : IDLE; }
+inline void putSlot(uint32_t *w, uint32_t dacA, uint32_t dacB, int cvChip, uint16_t cv, int audioChip = -1,
+                    uint16_t audio = 0) {
   constexpr uint8_t V = IDLE & ~SEL_VOCT;
-  const uint8_t c = cvChip == 0 ? IDLE & ~SEL_CV1 : cvChip == 1 ? IDLE & ~SEL_CV2 : IDLE;
+  const uint8_t c = cvSelect(cvChip), d = cvSelect(audioChip);
   uint32_t *end = w + SLOT_WORDS;
   *w++ = gap(V);
   w = putBits(w, dacA, 24, V);
@@ -59,6 +63,8 @@ inline void putSlot(uint32_t *w, uint32_t dacA, uint32_t dacB, int cvChip, uint1
   w = putBits(w, dacB, 24, V);
   *w++ = gap(c);
   w = putBits(w, cvChip < 0 ? 0 : cv, 16, c);
+  *w++ = gap(d);
+  w = putBits(w, audioChip < 0 ? 0 : audio, 16, d);
   while (w < end) *w++ = rep(IDLE);
 }
 

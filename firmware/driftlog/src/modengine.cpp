@@ -511,7 +511,7 @@ static void task(void *) {
     }
 
     if (padsNew) {
-      sampler::configure(cfg.pads, cfg.padFx);
+      sampler::configure(cfg.pads, cfg.padFx, cfg.dist);
       padsNew = false;
     }
 
@@ -1066,6 +1066,9 @@ static void task(void *) {
     }
     secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
+    int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
+    if (audioCv >= 0 && ((muted >> audioCv & 1) || calMute)) audioCv = -1;
+    voct::audioCv(audioCv);
     for (int n = 0; n < patch::NUM_OUT; n++) {
       const int m = cfg.port[n].jackMod;
       float v = 0;
@@ -1077,7 +1080,7 @@ static void task(void *) {
           v = high ? patch::outMax(n) : 0;
         } else if (x.jackKind == (uint8_t)patch::JackKind::VoctCopy) {
           v = voct::volts(x.jackSrc & 1);
-        } else if (x.jackSrc < (uint8_t)patch::ModSrc::COUNT) {
+        } else if (x.jackKind == (uint8_t)patch::JackKind::Value && x.jackSrc < (uint8_t)patch::ModSrc::COUNT) {
           const auto from = (patch::ModSrc)x.jackSrc;
           const float s = srcVal(from, 1);
           v = patch::isPitch(from)     ? s * 5.0f + (patch::PITCH_ZERO - (int)cfg.midi.zeroNote) / 12.0f  // 1 V/oct
@@ -1165,6 +1168,7 @@ static void task(void *) {
     }
 
     secMark(8);
+    sampler::modulateDrive(cfg.dist.on && cfg.dist.src ? cfg.dist.amt * srcVal((patch::ModSrc)cfg.dist.src, 0) : 0);  // v3.39
     // 6b. v3.23 sample pads: a pad starts when its trigger goes up (or fires again while high)
     for (int p = 0; p < patch::NUM_PADS; p++) {
       if (cfg.pads[p].file[0]) {  // v3.27 the inputs, before the trigger: a note comes with its pitch

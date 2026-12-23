@@ -218,6 +218,7 @@ static std::string jackSourceName(const ExtraCfg &x) {
   switch ((JackKind)x.jackKind) {
     case JackKind::Gate: return TRIG_NAMES[x.jackSrc % TRIG_COUNT];
     case JackKind::Value: return MOD_SRC_NAMES[x.jackSrc % (int)ModSrc::COUNT];
+    case JackKind::Samples: return "samples";
     case JackKind::VoctCopy: return x.jackSrc & 1 ? "copy of V/oct B" : "copy of V/oct A";
     default: return "";
   }
@@ -554,7 +555,8 @@ class HomePage : public Page {
       int row = 0;
       for (int p = 0; p < NUM_PADS; p++) {
         const SampleCfg &pc = s.pads[p];
-        if (!pc.file[0] || (pc.out != 2 && pc.out != o)) continue;
+        const bool dist = s.dist.on && s.dist.pads >> p & 1;  // v3.39: then the out of the distortion counts
+        if (!pc.file[0] || !(padOutMask(dist ? s.dist.out : pc.out) >> o & 1)) continue;
         bool on = l.padsOn >> p & 1;
         int y = 74 + row++ * 16;
         dot(c, 18, y + 7, on ? 1 : 0, col::ACCENT);
@@ -2669,9 +2671,41 @@ class PadPage : public MenuPage {
   }
 };
 
+// v3.39 the distortion block: the chosen pads go through it, and it has an out of its own
+class DistPage : public MenuPage {
+ public:
+  explicit DistPage(Ui &ui) : MenuPage("Distortion") {
+    DistCfg *d = &ui.settings().dist;
+    const std::vector<std::string> offOn = {"Off", "On"};
+    auto on = [d] { return d->on != 0; };
+    auto pct = [this, on](const char *name, float *v, float lo) {
+      add(std::make_unique<Number>(name, [v] { return *v * 100; }, [v](float x) { *v = x / 100; }, lo, 100, 2,
+                                   Number::Scale::Linear, "%", 0))->showIf(on);
+    };
+    add(std::make_unique<Choice>("Distortion", offOn, [d] { return (int)d->on; }, [d](int v) {
+      d->on = (uint8_t)v;
+      if (v && d->out == PAD_OUT_NONE) d->out = 0;  // or you would hear nothing
+    }));
+    add(std::make_unique<Choice>("Type", names(distort::TYPE_NAMES), [d] { return (int)d->type; },
+                                 [d](int v) { d->type = (uint8_t)v; }))->showIf(on);
+    pct("Drive", &d->drive, 0);
+    pct("Mix", &d->mix, 0);
+    pct("Level", &d->level, 0);
+    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [d] { return (int)d->out; },
+                                 [d](int v) { d->out = (uint8_t)v; }))->showIf(on);
+    for (int i = 0; i < NUM_PADS; i++)
+      add(std::make_unique<Choice>("Pad " + std::to_string(i + 1) + " into it", std::vector<std::string>{"No", "Yes"},
+                                   [d, i] { return d->pads >> i & 1; },
+                                   [d, i](int v) { d->pads = (uint8_t)((d->pads & ~(1 << i)) | v << i); }))->showIf(on);
+    add(std::make_unique<Choice>("Drive input", names(MOD_SRC_NAMES), [d] { return (int)d->src; },
+                                 [d](int v) { d->src = (uint8_t)v; }))->showIf(on);
+    pct("Input amount", &d->amt, -100);
+  }
+};
+
 class SamplesPage : public MenuPage {
  public:
-  SamplesPage(Ui &ui, const std::vector<Page *> &pads) : MenuPage("Samples") {
+  SamplesPage(Ui &ui, const std::vector<Page *> &pads, Page *dist) : MenuPage("Samples") {
     for (int o = 0; o < 2; o++) {
       VoctFunc *f = &ui.settings().voct[o];
       add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
@@ -2682,6 +2716,17 @@ class SamplesPage : public MenuPage {
       add(std::make_unique<Link>("Pad " + std::to_string(i + 1), pads[i],
                                  [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
     }
+    // v3.39: "CV jack" in the out of a pad is this one
+    ExtraCfg *x = ui.settings().extra;
+    std::vector<std::string> jacks = {"None"};
+    for (int i = 1; i <= NUM_OUT; i++) jacks.push_back("CV " + std::to_string(i));
+    add(std::make_unique<Choice>("CV jack for samples", jacks, [&ui] { return audioJack(ui.settings()) + 1; }, [x](int v) {
+      for (int i = 0; i < NUM_OUT; i++) {
+        if (i == v - 1) x[i].jackKind = (uint8_t)JackKind::Samples;
+        else if (x[i].jackKind == (uint8_t)JackKind::Samples) x[i].jackKind = 0;
+      }
+    }));
+    add(std::make_unique<Link>("Distortion", dist, [&ui] { return std::string(ui.settings().dist.on ? distort::TYPE_NAMES[ui.settings().dist.type & 3] : "off"); }));
   }
 };
 
@@ -2771,7 +2816,7 @@ void Ui::build() {
     auto *files = static_cast<SampleFilePage *>(make(std::make_unique<SampleFilePage>()));
     std::vector<Page *> pads;
     for (int i = 0; i < NUM_PADS; i++) pads.push_back(make(std::make_unique<PadPage>(*this, i, files)));
-    samples_ = make(std::make_unique<SamplesPage>(*this, pads));
+    samples_ = make(std::make_unique<SamplesPage>(*this, pads, make(std::make_unique<DistPage>(*this))));
   }
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
