@@ -396,3 +396,11 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
 - **Distortion** (`include/distort.h`, group Sound): Soft, Hard, Fold or Crush, with drive, mix and level and an
   input for the drive. The pads you patch into it go out through it. It works on the samples only, not on
   the audio inputs.
+
+## v3.40: Wobble
+
+- **Wobble** (group Utilities, `include/wobble.h`): the voltage patched into it comes out moving a little up and
+  down at random. Depth in cents (1 V = 1200 cents), speed in Hz, and three types: Random, Vinyl (one slow wave
+  per turn of the record) and Tape (random plus a fast shake). It has inputs for the signal and the depth.
+- Patch **Vinyl Pad**: two MIDI voices, each through its own Wobble to V/oct; the mod wheel makes it deeper.
+- A module that passes on a pitch (Quantizer, Wobble) can go below 0 V in every slot, not only in 3, 4, 7 and 8.

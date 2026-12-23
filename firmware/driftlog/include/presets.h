@@ -325,6 +325,20 @@ constexpr Preset LIST[] = {
      "out3.mode=1\nout3.shape=1\nout3.rate=0.5\nout3.depth=1.5\n"
      "mod1.src=34\nmod1.to=2\nmod1.param=0\nmod1.amount=4\n"
      "mod2.src=29\nmod2.to=2\nmod2.param=1\nmod2.amount=2\n"},
+    {"Vinyl Pad",
+     "A lofi pad from MIDI, two voices (lowest and highest key). The pitch of each voice goes through its own Wobble "
+     "module (3 and 4) before it reaches V/oct, so both move a few cents up and down like an old record, and "
+     "a bit against each other. The mod wheel makes the wobble deeper.",
+     "MIDI keyboard -> MIDI in. V/oct A -> VCO 1, V/oct B -> VCO 2, both (triangle or a soft saw) -> mixer -> low-pass filter, "
+     "quite closed -> VCA. CV1 -> VCA 1, CV2 -> VCA 2 (or CV1 only, with one VCA). CV7 (slow LFO) -> filter cutoff, a little.",
+     "voct.a=11\nvoct.b=12\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=350\nout1.decay_ms=1200\nout1.sustain=0.7\nout1.release_ms=1800\nout1.peak=5\n"
+     "out2.mode=3\nout2.gate=9\nout2.attack_ms=350\nout2.decay_ms=1200\nout2.sustain=0.7\nout2.release_ms=1800\nout2.peak=5\n"
+     "out3.mode=17\nout3.jack=8\nout3.wobble=1\nout3.depth=0.01\nout3.rate=0.56\nout3.offset=0\n"
+     "out4.mode=17\nout4.jack=8\nout4.wobble=2\nout4.depth=0.008\nout4.rate=0.7\nout4.offset=0\n"
+     "mod1.src=42\nmod1.to=2\nmod1.param=2\nmod1.amount=5\nmod2.src=43\nmod2.to=3\nmod2.param=2\nmod2.amount=5\n"
+     "mod3.src=10\nmod3.to=2\nmod3.param=1\nmod3.amount=0.03\nmod4.src=10\nmod4.to=3\nmod4.param=1\nmod4.amount=0.03\n"
+     "out7.mode=1\nout7.shape=0\nout7.rate=0.07\nout7.depth=1\nout7.offset=0\n"},
 };
 constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
@@ -362,6 +376,7 @@ constexpr const char *CATEGORY[] = {
     "Experimental",  // Gate Logic
     "Utilities",     // Clock Divider
     "Experimental",  // Speed Switch
+    "Pad",           // Vinyl Pad
 };
 static_assert(sizeof(CATEGORY) / sizeof(CATEGORY[0]) == COUNT, "one category per preset");
 

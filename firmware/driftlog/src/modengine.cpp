@@ -37,7 +37,10 @@ using patch::OutMode;
 class Output {
  public:
   explicit Output(int index)
-      : index_(index), lfo_("lfo" + std::to_string(index)), env_("env" + std::to_string(index)) {}
+      : index_(index), lfo_("lfo" + std::to_string(index)), env_("env" + std::to_string(index)) {
+    rng_ += index * 0x6D2B79F5u;  // v3.40: every module its own random values
+    wobble_.seed(rng_);
+  }
 
   // Copy the menu settings into the synth objects. Called only when something changed.
   void configure(const patch::OutCfg &c) {
@@ -47,6 +50,7 @@ class Output {
       lfo_.resetPhase();
     }
     cfg_ = c;
+    wobbleHz_ = c.rate;
     mod_ = c;  // what the synth objects hold now (see modulate)
     syncHz_ = 0;
     lfo_.setParam("shape", c.shape);  // setParam is the name-based setter of Modulator
@@ -74,7 +78,7 @@ class Output {
     bool restart = rtIn && !lastRt_;  // the retrigger input went high just now
     lastRt_ = rtIn;
     if (trig) ran_ = true;
-    const float lo = patch::outMin(index_), hi = patch::outMax(index_);
+    const float lo = patch::givesNotes(cfg_.mode) ? -5.0f : patch::outMin(index_), hi = patch::outMax(index_);
     const uint16_t div = patch::DIV_TICKS[cfg_.div < patch::DIV_COUNT ? cfg_.div : patch::DIV_DEFAULT];
     // Synced LFO: one cycle per `div`. The rate follows the tempo, and at the start of every
     // cycle the phase goes back to 0, so it stays locked to the beat however the tempo moves.
@@ -152,6 +156,9 @@ class Output {
           qNote_ = scale::nearestHyst(cfg_.offset * 12.0f + zeroNote, qNote_, qKey_, qScale_, 0.15f);
         v = (qNote_ - (int)zeroNote) / 12.0f;
         break;
+      case OutMode::Wobble:  // v3.40: the signal patched in (it arrives as the offset) plus the wobble
+        v = cfg_.offset + mod_.depth * wobble_.tick(dt, (wobble::Type)xcfg_.wobble, wobbleHz_);
+        break;
       case OutMode::Euclid:
       case OutMode::Drums: {
         // the step = the clock counted in the output's note length; the retrigger input
@@ -220,8 +227,7 @@ class Output {
       eoc_ = ranEnv_ && st == synth::Envelope::Stage::Idle;
     } else {
       inv_ = centred ? 2 * centre - v
-             : (cfg_.mode == OutMode::Fixed || cfg_.mode == OutMode::SeqPitch || cfg_.mode == OutMode::MidiPitch ||
-                cfg_.mode == OutMode::Quantizer) ? -v : hi * level_ - v;
+             : (cfg_.mode == OutMode::Fixed || patch::givesNotes(cfg_.mode)) ? -v : hi * level_ - v;
       eor_ = trig;
       eoc_ = ran_ && !trig;
       if (cfg_.mode == OutMode::Euclid || cfg_.mode == OutMode::Drums || cfg_.mode == OutMode::Logic) {
@@ -270,6 +276,7 @@ class Output {
     upd(mod_.release, m.release, env_, "release");
     upd(mod_.peak, m.peak, env_, "peak");
     cfg_.fixedV = m.fixedV;
+    wobbleHz_ = m.rate;
     cfg_.offset = m.offset;  // a gated LFO rests at its offset
   }
 
@@ -290,6 +297,8 @@ class Output {
   // v3.38
   patch::ExtraCfg xcfg_{};
   noise::Noise noise_;
+  wobble::Wobble wobble_;
+  float wobbleHz_ = 1;
   int qNote_ = 60, qKey_ = 0, qScale_ = 0;
   float level_ = 1.0f;
   // the other outputs, worked out in tick()
@@ -984,7 +993,10 @@ static void task(void *) {
           param = patch::ModParam::Offset;
         // v3.38 the same for a quantizer. Its 0 V is the 0 V note of the patch, a pitch source is
         // 0 at C3: move it, so that a note comes out as the same note
-        if (e.mode == patch::OutMode::Quantizer && param != patch::ModParam::Level) {
+        // v3.40 and for a wobble, which also has inputs for its depth and its speed
+        const bool knob = param == patch::ModParam::Level ||
+                          (e.mode == patch::OutMode::Wobble && (param == patch::ModParam::Depth || param == patch::ModParam::Rate));
+        if (patch::followsInput(e.mode) && !knob) {
           param = patch::ModParam::Offset;
           if (patch::isPitch(m.src)) a += m.amount / 5.0f * (patch::PITCH_ZERO - (int)cfg.midi.zeroNote) / 12.0f;
         }
@@ -1013,7 +1025,7 @@ static void task(void *) {
         auto lim = [](float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; };
         e.rate = lim(e.rate, 0.01f, 50.0f);
         e.depth = lim(e.depth, 0.0f, 10.0f);
-        e.offset = lim(e.offset, -5.0f, 5.0f);
+        e.offset = lim(e.offset, -5.0f, e.mode == patch::OutMode::Wobble ? 10.0f : 5.0f);
         e.attack = lim(e.attack, 0.001f, 10.0f);
         e.decay = lim(e.decay, 0.001f, 10.0f);
         e.sustain = lim(e.sustain, 0.0f, 1.0f);
@@ -1145,8 +1157,9 @@ static void task(void *) {
         volts = modV[m];  // v3.38 the module's own volts
         // A module that gives notes counts from midi.zeroNote, this jack may have another 0 V note
         const auto mode = cfg.out[m].mode;
-        if (mode == patch::OutMode::Quantizer || mode == patch::OutMode::SeqPitch || mode == patch::OutMode::MidiPitch)
+        if (patch::givesNotes(mode))
           volts += ((int)cfg.midi.zeroNote - zero) / 12.0f;
+        if (mode == patch::OutMode::Wobble) tuner::tuners[o].bending();  // or the tuner pulls it back to the note
       } else {
         const auto &vc = voices.voice(patch::voctVoice(f));
         int n = midiNote(vc.note);

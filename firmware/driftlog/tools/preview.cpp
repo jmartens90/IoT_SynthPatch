@@ -453,5 +453,15 @@ int main(int argc, char **argv) {
   ui.turn(40), ui.turn(-3);
   ui.draw(c, l);
   save(c, dir + "44_samples_jack.ppm");
+  // v3.40: a wobble on CV3, playing a pitch
+  ui.settings().out[2].mode = patch::OutMode::Wobble;
+  ui.settings().out[2].depth = patch::WOBBLE_DEPTH, ui.settings().out[2].rate = patch::WOBBLE_RATE;
+  ui.home();
+  ui.turn(-40), ui.turn(2);
+  ui.draw(c, l);
+  save(c, dir + "45_wobble.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "46_wobble_page.ppm");
   printf("ok\n");
 }

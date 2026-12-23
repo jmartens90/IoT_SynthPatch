@@ -13,6 +13,7 @@
 
 #include "distort.h"
 #include "noise.h"
+#include "wobble.h"
 
 namespace patch {
 
@@ -37,13 +38,15 @@ enum class OutMode : uint8_t {
   Noise,       // v3.26: noise in a colour (ExtraCfg::noise) (offset +- depth, a new value every ms), e.g. into an S&H
   MidiPitch,   // v3.35: the note of a MIDI voice at 1 V/oct (the voice = the trigger setting), 12-bit
   Quantizer,   // v3.38: the voltage patched into it, moved to the nearest note of a scale (1 V/oct)
+  Wobble,      // v3.40: the voltage patched into it, moving a little up and down at random (wobble.h)
   COUNT
 };
 constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
                                           "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
                                           "S&H random", "Euclid", "Drums",  "Logic", "Noise",
-                                          "MIDI pitch", "Quantizer"};
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE", "PITCH", "QUANT"};
+                                          "MIDI pitch", "Quantizer", "Wobble"};
+constexpr float WOBBLE_DEPTH = 0.0125f, WOBBLE_RATE = 0.56f;  // a new one starts with 15 cents, at 33 rpm
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE", "PITCH", "QUANT", "WOBBLE"};
 static_assert(sizeof(OUT_MODE_NAMES) / sizeof(OUT_MODE_NAMES[0]) == (int)OutMode::COUNT, "a name per mode");
 static_assert(sizeof(OUT_MODE_SHORT) / sizeof(OUT_MODE_SHORT[0]) == (int)OutMode::COUNT, "a short name per mode");
 
@@ -486,7 +489,8 @@ struct ExtraCfg {
   uint8_t qkey = 0;
   uint8_t jackKind = 0;  // JackKind
   uint8_t jackSrc = 0;
-  uint8_t pad[2] = {0, 0};
+  uint8_t wobble = 0;    // v3.40 wobble::Type
+  uint8_t pad = 0;
 };
 
 // v3.38 what the outputs with a menu on the MIDI and clock blocks give
@@ -753,6 +757,10 @@ inline uint8_t outputChoices(OutMode m) {
 inline bool swings(OutMode m) {  // goes up and down around the middle of the output's range
   return m == OutMode::Lfo || m == OutMode::LfoGated || m == OutMode::SampleHold || m == OutMode::Noise;
 }
+// v3.40 The mode passes on a voltage that is patched in, or a note: it may go below 0 V in any slot (a
+// 0..10 V jack still stops at 0 V by itself)
+inline bool followsInput(OutMode m) { return m == OutMode::Quantizer || m == OutMode::Wobble; }
+inline bool givesNotes(OutMode m) { return followsInput(m) || m == OutMode::SeqPitch || m == OutMode::MidiPitch; }
 inline bool usesTrigger(OutMode m) {
   return m == OutMode::LfoGated || m == OutMode::Envelope || m == OutMode::Gate || m == OutMode::Velocity ||
          m == OutMode::SampleHold || m == OutMode::Logic || m == OutMode::MidiPitch ||

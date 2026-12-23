@@ -95,6 +95,7 @@ void forEachField(patch::Settings &s, F f) {
     ExtraCfg &x = s.extra[i];  // v3.38
     f(k("output"), Field{Field::U8, &x.output, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
     f(k("noise"), Field{Field::U8, &x.noise, 0, (float)noise::Type::COUNT - 1, noise::TYPE_NAMES});
+    f(k("wobble"), Field{Field::U8, &x.wobble, 0, (float)wobble::Type::COUNT - 1, wobble::TYPE_NAMES});
     f(k("qscale"), Field{Field::U8, &x.qscale, 0, scale::COUNT});
     f(k("qkey"), Field{Field::U8, &x.qkey, 0, 11, scale::KEY_NAMES});
     f(k("jackkind"), Field{Field::U8, &x.jackKind, 0, (float)JackKind::COUNT - 1, JACK_KIND_NAMES});

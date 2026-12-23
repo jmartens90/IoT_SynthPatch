@@ -48,6 +48,7 @@ static uint16_t modeColour(OutMode m) {
     case OutMode::Lfo:
     case OutMode::LfoGated:
     case OutMode::Noise:
+    case OutMode::Wobble:
     case OutMode::SampleHold: return col::LFO;
     case OutMode::Envelope: return col::ENV;
     case OutMode::Gate:
@@ -524,6 +525,8 @@ class HomePage : public Page {
         const ExtraCfg &x = s.extra[m];
         sub = std::string("notes of ") + (x.qscale ? std::string(scale::KEY_NAMES[x.qkey % 12]) + " " + scale::SCALE_NAMES[(x.qscale - 1) % scale::COUNT]
                                                    : std::string("the patch's scale"));
+      } else if (o.mode == OutMode::Wobble) {
+        sub = std::string(wobble::TYPE_NAMES[s.extra[m].wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
       } else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
       if (!sub.empty()) {
@@ -636,11 +639,22 @@ class OutputPage : public MenuPage {
                                    if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
                                    // a quantizer follows its input, until you choose a trigger
                                    if ((OutMode)v == OutMode::Quantizer && o->mode != OutMode::Quantizer) o->trigger = TRIG_NONE;
+                                   if ((OutMode)v == OutMode::Wobble && o->mode != OutMode::Wobble) {
+                                     o->depth = WOBBLE_DEPTH, o->rate = WOBBLE_RATE, o->offset = 0;
+                                   }
                                    o->mode = (OutMode)v;
                                  }));
     ExtraCfg *x = &s.extra[i];  // v3.38
     add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
                                  [x](int v) { x->noise = (uint8_t)v; }))->showIf(is({OutMode::Noise}));
+    auto wob = is({OutMode::Wobble});  // v3.40
+    add(std::make_unique<Choice>("Type", names(wobble::TYPE_NAMES), [x] { return (int)x->wobble; },
+                                 [x](int v) { x->wobble = (uint8_t)v; }))->showIf(wob);
+    // In cents, because it is mostly for a pitch: 1200 cents = an octave = 1 V
+    add(std::make_unique<Number>("Depth", [o] { return o->depth * 1200; }, [o](float v) { o->depth = v / 1200; }, 1, 6000,
+                                 0.06f, S::Log, "ct", 0))->showIf(wob);
+    add(std::make_unique<Number>("Speed", [o] { return o->rate; }, [o](float v) { o->rate = v; }, 0.01f, 50.0f, 0.06f,
+                                 S::Log, "Hz", 2))->showIf(wob);
     std::vector<std::string> scales = {QSCALE_FIRST};
     for (const char *n : scale::SCALE_NAMES) scales.push_back(n);
     auto quant = is({OutMode::Quantizer});
