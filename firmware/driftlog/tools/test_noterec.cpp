@@ -89,6 +89,7 @@ int main() {
     CHECK(r.rec.state() == NoteRec::State::Count && r.rec.beat(r.clk) == 1);
     r.run({}, 200);
     CHECK(r.rec.state() == NoteRec::State::Record && r.rec.barNow(r.clk) == 1);
+    CHECK(r.rec.inBeat(r.clk) >= 8 && r.rec.inBeat(r.clk) < 8.2);  // 200 = 8 beats and 8 ticks
     r.run({}, 300);
     CHECK(r.rec.state() == NoteRec::State::Idle && r.doneAt < 0);  // nothing played: nothing changes
   }
@@ -119,6 +120,18 @@ int main() {
     CHECK(r.rec.state() == NoteRec::State::Idle && !r.rec.takeDone(r.take));
   }
   CHECK(patch::recBarsMax(4, patch::DIV_16TH) == 4 && patch::recBarsMax(4, 11) == 8 && patch::recBarsMax(3, 16) == 2);
+  {  // the click: CV 8 when it is free, another jack when chosen, and it stays when a patch is loaded
+    patch::Settings a, b;
+    a.out[7].mode = patch::OutMode::Off;
+    CHECK(patch::clickJack(a) == 7);
+    a.out[7].mode = patch::OutMode::Lfo;
+    CHECK(patch::clickJack(a) == -1);
+    a.seqMore[0].click = 6;
+    patch::copyPatchPart(a, b, true);
+    CHECK(patch::clickJack(a) == 5);
+    a.seqMore[0].click = patch::CLICK_OFF;
+    CHECK(patch::clickJack(a) == -1);
+  }
   {  // drawn steps of an old patch: every step its own note, as before
     patch::SeqCfg c{};
     c.steps = 2; c.div = patch::DIV_16TH; c.gateLen = 50;

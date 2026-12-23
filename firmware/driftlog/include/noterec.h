@@ -96,6 +96,10 @@ class NoteRec {
     const double from = state_ == State::Count ? count_ : start_;
     return state_ == State::Idle ? 0 : (int)((clk.pos() - from) / 24) % beats_ + 1;
   }
+  // How far into the beat: 0..24 ticks. For the click and the flash of the dots
+  double inBeat(const TempoClock &clk) const {
+    return state_ < State::Count ? 0 : std::fmod(clk.pos() - (state_ == State::Count ? count_ : start_), 24.0);
+  }
   int barNow(const TempoClock &clk) const { return state_ == State::Record ? (int)((clk.pos() - start_) / bar()) + 1 : 0; }
   int bars() const { return bars_; }
 

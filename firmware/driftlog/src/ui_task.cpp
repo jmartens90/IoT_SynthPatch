@@ -323,6 +323,7 @@ static UiLive collect() {
   l.noteBar = m.noteBar;
   l.noteBars = m.noteBars;
   l.noteSeq = m.noteSeq;
+  l.noteTick = m.noteTick;
   l.seqNote = m.seqNote;
   l.seqGate = m.seqGate;
 

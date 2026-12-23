@@ -448,3 +448,6 @@ the filter less when played hard.
 
 **v3.44.1:** web page: a sequence longer than 16 steps fits in its block in the patch cables, and steps 17-64 are drawn there,
 in the rack and in the patch details. Recording: the first note may be up to an eighth note early and still lands on step 1.
+
+**v3.45:** while you record the screen shows a big dot per beat, the panel LEDs show the beat, and a click comes out of a CV
+jack (CV 8 when the patch leaves it free, see Record > Click): patch it to your mixer. New patch "Cello and Bells".

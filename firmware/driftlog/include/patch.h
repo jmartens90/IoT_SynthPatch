@@ -482,13 +482,16 @@ struct SeqBankCfg {
 // it is held. Two steps per byte. Bank 1 is index 0 here. (NoteRec fills it.)
 constexpr int SEQ_LONG = 64;
 constexpr uint8_t SEQ_TIE = 15;
+// The click while you record comes out of a CV jack: CV 8 when the patch leaves it free, CV 1..8, or off
+constexpr uint8_t CLICK_AUTO = 0, CLICK_OFF = 9;
+constexpr const char *CLICK_NAMES[] = {"CV 8 if free", "CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8", "Off"};
 struct SeqMoreCfg {
   uint8_t note[SEQ_BANKS][SEQ_LONG - SEQ_MAX] = {};
   uint8_t vel[SEQ_BANKS][SEQ_LONG / 2] = {};
   uint8_t toMidi = 0;           // 1 = its notes are played like MIDI keys, by the MIDI voices of the patch
   uint8_t recBars = 2;          // recording: how many bars
   uint8_t recDiv = DIV_16TH;    // and the step length ("quantize")
-  uint8_t pad = 0;
+  uint8_t click = CLICK_AUTO;   // v3.45, only [0] is used. Not part of a patch: it is about your cables
 };
 struct SeqTake {  // one recording, before it is in a bank
   uint8_t steps = 16, div = DIV_16TH, toMidi = 0;
@@ -668,7 +671,9 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.bank = from.bank;
   to.seqBank[0] = from.seqBank[0];
   to.seqBank[1] = from.seqBank[1];
+  const uint8_t click = to.seqMore[0].click;
   to.seqMore[0] = from.seqMore[0];
+  to.seqMore[0].click = click;
   to.seqMore[1] = from.seqMore[1];
   to.bar = from.bar;
   to.scale = from.scale;
@@ -735,6 +740,14 @@ inline SeqMoreNow seqMoreOf(const Settings &s, int q, int b) {
 inline void clearBank(Settings &s, int q, int b) {
   for (int i = 0; i < SEQ_LONG; i++) stepNote(s, q, b, i) = 0;
   for (auto &v : s.seqMore[q].vel[b & 7]) v = 0;
+}
+// The jack the click comes out of, -1 = none
+inline int clickJack(const Settings &s) {
+  const uint8_t c = s.seqMore[0].click;
+  if (c >= 1 && c <= NUM_OUT) return c - 1;
+  const int j = NUM_OUT - 1, m = s.port[j].jackMod;
+  const bool used = s.extra[j].jackKind != 0 || (m < NUM_OUT && s.out[m].mode != OutMode::Off);
+  return c == CLICK_AUTO && !used ? j : -1;
 }
 // Does a jack or a module follow sequencer q (0 / 1) in this patch?
 inline bool seqUsed(const Settings &s, int q) {

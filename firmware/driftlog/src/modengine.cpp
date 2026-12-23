@@ -456,6 +456,7 @@ static void task(void *) {
   static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
   static patch::SeqMoreNow smore[2];  // v3.44: steps 17..64 and the velocities of the bank that plays
   static NoteRec noteRec;
+  uint32_t clickTick = 0;
   int recSeq = 0, recBank = 0;        // where it records into
   uint8_t liveKey = 60;               // the newest MIDI key
   bool liveOn = false, liveHit = false;
@@ -1180,8 +1181,12 @@ static void task(void *) {
     }
     secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
+    clickTick++;
+    const float beatMs = noteRec.inBeat(clk) * 60000.0f / 24 / (clk.bpm() < 20 ? 20 : clk.bpm());
+    const int clickCv = recNow && clk.running() && !calMute ? patch::clickJack(cfg) : -1;
     int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
     if (audioCv >= 0 && ((muted >> audioCv & 1) || calMute)) audioCv = -1;
+    if (clickCv >= 0 && clickCv == audioCv) audioCv = -1;
     voct::audioCv(audioCv);
     for (int n = 0; n < patch::NUM_OUT; n++) {
       const int m = cfg.port[n].jackMod;
@@ -1216,6 +1221,13 @@ static void task(void *) {
         v += patch::outCentre(n) - patch::outCentre(m);
       v = v < patch::outMin(n) ? patch::outMin(n) : v > patch::outMax(n) ? patch::outMax(n) : v;  // the jack's range
       if ((muted & (1 << n)) || calMute) v = 0;  // the module keeps running, the jack stays at 0 V
+      if (n == clickCv) {
+        // v3.45 the click: a short beep, high and loud on beat 1. A square wave that turns around every
+        // tick is 500 Hz, every second tick 250 Hz
+        const bool one = noteRec.beat(clk) == 1, up = one ? clickTick & 1 : clickTick >> 1 & 1;
+        const float size = beatMs > (one ? 40 : 25) ? 0 : one ? 4.0f : 2.0f;
+        v = patch::outMin(n) < 0 ? (up ? size : -size) : (up ? 2 * size : 0);
+      }
       voct::setCv(n, v);
       prevCv[n] = v;
       l.cv[n] = v;
@@ -1322,6 +1334,7 @@ static void task(void *) {
     }
     // a Mute button lights when its CV is muted, any other button when it is on
     uint8_t leds = ov >= 0 ? (uint8_t)ov : (uint8_t)((muted & muteMask) | (btnOn & ~muteMask));
+    if (recNow && ov < 0) leds = 1 << ((noteRec.beat(clk) - 1) & 7);  // v3.45 the beat: LED 1, 2, 3, 4
     if (!ledsValid || leds != ledsShown) {
       voct::setLeds(leds);
       ledsShown = leds;
@@ -1383,6 +1396,7 @@ static void task(void *) {
     l.recBeat = drums.beats(clk);
     l.noteRec = (uint8_t)noteRec.state();
     l.noteBeat = (uint8_t)noteRec.beat(clk);
+    l.noteTick = (uint8_t)noteRec.inBeat(clk);
     l.noteBar = (uint8_t)noteRec.barNow(clk);
     l.noteBars = (uint8_t)noteRec.bars();
     l.noteSeq = (uint8_t)recSeq;

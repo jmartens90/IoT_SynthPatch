@@ -59,7 +59,7 @@ struct Live {
   uint8_t rec;                // drum recording: 0 = no, 1 = waits for the downbeat, 2 = records
   int recBeat;                // beats until it starts, or beats recorded
   uint8_t noteRec;            // v3.44 note recording: 0 = no, 1 = waits for the bar, 2 = counts, 3 = records
-  uint8_t noteBeat, noteBar, noteBars, noteSeq;  // beat and bar now, how many bars, sequencer 0 / 1
+  uint8_t noteBeat, noteBar, noteBars, noteSeq, noteTick;  // beat and bar now, how many bars, sequencer 0 / 1
   uint8_t seqNote;
   bool seqGate;
 };

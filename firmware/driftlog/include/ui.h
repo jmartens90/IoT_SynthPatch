@@ -50,7 +50,7 @@ struct UiLive {
   int seqStep2 = -1;        // sequencer 2, -1 = off
   int drumStep = -1;        // v3.25 drum sequencer, -1 = not playing
   // v3.44 note recording: 0 = no, 1 = waits for the bar, 2 = counts, 3 = records
-  uint8_t noteRec = 0, noteBeat = 0, noteBar = 0, noteBars = 0, noteSeq = 0;
+  uint8_t noteRec = 0, noteBeat = 0, noteBar = 0, noteBars = 0, noteSeq = 0, noteTick = 0;
   int seqBank[2] = {0, 0};  // v3.28 the bank each sequencer plays, 0..7
   int drumPat = 0;          // v3.26 the pattern that plays, 0..7
   uint8_t rec = 0;          // drum recording: 1 = waits for the downbeat, 2 = records

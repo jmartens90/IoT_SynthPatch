@@ -517,6 +517,7 @@ int main(int argc, char **argv) {
     l.noteRec = 2;
     l.noteBeat = 3;
     l.noteBars = 4;
+    s.bar.beats = 4;
     ui.draw(c, l);
     save(c, dir + "91_record_count.ppm");
     l.noteRec = 3;

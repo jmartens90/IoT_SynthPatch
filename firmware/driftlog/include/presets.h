@@ -93,6 +93,23 @@ constexpr Preset LIST[] = {
      "mod1.src=11\nmod1.to=0\nmod1.param=7\nmod1.amount=2.6\nmod2.src=12\nmod2.to=1\nmod2.param=7\nmod2.amount=2.6\n"
      "mod3.src=42\nmod3.to=0\nmod3.param=4\nmod3.amount=-7000\nmod4.src=43\nmod4.to=1\nmod4.param=4\nmod4.amount=-6000\n"
      "mod5.src=11\nmod5.to=4\nmod5.param=7\nmod5.amount=0.9\nmod6.src=12\nmod6.to=4\nmod6.param=7\nmod6.amount=0.9\n"},
+    {"Cello and Bells", "Keys", "Two oscillators",
+     "Two instruments from MIDI: your lowest key is a cello (V/oct A), your highest key a glockenspiel (V/oct B). One key "
+     "plays both. The cello swells in under the bow (CV1) and gets its vibrato when you hold the note (CV3). The bell is struck "
+     "and rings out, high notes shorter than low ones (CV2), with a tiny tick on its pitch (CV4). CV5 opens the filter with the bow.",
+     "Oscillator 1: saw, low. Oscillator 2: sine, two octaves higher with its octave switch. Low-pass filter about half open so the "
+     "bell comes through, no resonance, CV attenuator about a third. If you can, let the bell skip the filter. FM attenuator 1 "
+     "almost closed, 2 just open enough to hear the strike.",
+     "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.attack_ms=130\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=280\nout1.peak=2.5\n"
+     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=1\nout2.decay_ms=2400\nout2.sustain=0\nout2.release_ms=900\nout2.peak=1.2\n"
+     "out3.mode=1\nout3.shape=0\nout3.rate=5.4\nout3.depth=0\nout3.offset=0\n"
+     "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=12\nout4.sustain=0\nout4.release_ms=12\nout4.peak=2\n"
+     "out5.mode=3\nout5.gate=8\nout5.attack_ms=180\nout5.decay_ms=700\nout5.sustain=0.7\nout5.release_ms=300\nout5.peak=1\n"
+     "out6.mode=3\nout6.gate=8\nout6.attack_ms=900\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=100\nout6.peak=5\nout6.jack=8\n"
+     "mod1.src=19\nmod1.to=2\nmod1.param=1\nmod1.amount=0.35\nmod2.src=10\nmod2.to=2\nmod2.param=1\nmod2.amount=0.6\n"
+     "mod3.src=11\nmod3.to=0\nmod3.param=7\nmod3.amount=1.5\nmod4.src=12\nmod4.to=1\nmod4.param=7\nmod4.amount=2.8\n"
+     "mod5.src=43\nmod5.to=1\nmod5.param=4\nmod5.amount=-2000\nmod6.src=11\nmod6.to=4\nmod6.param=7\nmod6.amount=1.2\n"},
     {"Key Runner", "Generative", "Two oscillators",
      "A rhythmic melody of one bar that plays by itself and moves with the key you press: C4 = as written, another key = the "
      "whole melody from there, and it stays there. Some notes are louder: they open the filter (CV5) further, and a slow LFO "

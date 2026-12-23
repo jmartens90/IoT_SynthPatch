@@ -1154,6 +1154,8 @@ class RecordPage : public MenuPage {
                                  [this](int v) { s_->seqMore[q_].recDiv = GRID[v]; }));
     add(std::make_unique<Number>("Tempo", [this] { return s_->clock.bpm; }, [this](float v) { s_->clock.bpm = v; }, 20, 300,
                                  1, Number::Scale::Linear, "BPM", 0));
+    add(std::make_unique<Choice>("Click", names(CLICK_NAMES), [this] { return (int)s_->seqMore[0].click; },
+                                 [this](int v) { s_->seqMore[0].click = (uint8_t)v; }));
     add(std::make_unique<Choice>("Plays", std::vector<std::string>{"its own jacks", "the MIDI voices"},
                                  [this] { return (int)s_->seqMore[q_].toMidi; },
                                  [this](int v) { s_->seqMore[q_].toMidi = (uint8_t)v; }));
@@ -1168,18 +1170,43 @@ class RecordPage : public MenuPage {
   }
 
  protected:
-  int header(Canvas &c, const UiLive &l, int y) override {
-    const bool mine = l.noteRec && l.noteSeq == q_;
-    if (!mine) return drawSteps(c, *s_, q_, l, q_ ? l.seqStep2 : l.seqStep, y);
-    // Big: the count 1 2 3 4, then the bar and the beat
-    const std::string big = l.noteRec == 3 ? std::to_string(l.noteBar) + "." + std::to_string(l.noteBeat) : std::to_string(l.noteBeat);
-    const char *what = l.noteRec == 1 ? "starts in" : l.noteRec == 2 ? "get ready" : "recording";
-    c.text(8, y + 4, what, l.noteRec == 3 ? col::BAD : col::DIM);
-    c.text(8, y + 22, std::to_string(l.noteBars) + (l.noteBars == 1 ? " bar" : " bars"), col::DIM);
-    c.text(Canvas::W / 2, y + 3, big, l.noteRec == 3 ? col::BAD : col::ACCENT, Font::Big, Align::Center);
-    c.hline(0, y + 43, Canvas::W, col::LINE);
-    return 46;
+  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, *s_, q_, l, q_ ? l.seqStep2 : l.seqStep, y); }
+
+ public:
+  // v3.45 while it records the whole screen is for the beats: a dot per beat of the bar, the one that
+  // plays now is bright and jumps up. The encoder then only stops the recording.
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    busy_ = l.noteRec && l.noteSeq == q_;
+    if (!busy_) return MenuPage::draw(c, l, ui);
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    const bool rec = l.noteRec == 3;
+    const uint16_t now = rec ? col::BAD : col::ACCENT;
+    const std::string what = l.noteRec == 1 ? "starts in " + std::to_string(l.noteBeat)
+                             : rec          ? "bar " + std::to_string(l.noteBar) + " of " + std::to_string(l.noteBars)
+                                            : "get ready";
+    c.text(Canvas::W / 2, 40, what, l.noteRec == 1 ? col::DIM : now, Font::Big, Align::Center);
+    const int n = std::max<int>(1, s_->bar.beats), row = n > 8 ? (n + 1) / 2 : n;  // more than 8 beats: two rows
+    const int w = Canvas::W / row, big = std::min(w / 2 - 2, n > 8 ? 18 : 30);
+    for (int i = 0; i < n; i++) {
+      const bool on = l.noteRec > 1 && i + 1 == l.noteBeat;
+      const int x = (i % row) * w + (Canvas::W - row * w) / 2 + w / 2, y = n > 8 ? (i < row ? 110 : 152) : 130;
+      c.fillCircle(x, y, on && l.noteTick < 8 ? big : on ? big * 4 / 5 : big / 2, on ? now : col::LINE);
+    }
+    for (int i = 0; i < l.noteBars; i++) {  // the bars, filled when they are done
+      const int bw = (Canvas::W - 20) / l.noteBars;
+      c.fillRect(10 + i * bw, 188, bw - 3, 8, rec && i < l.noteBar - 1 ? col::DIM : rec && i == l.noteBar - 1 ? now : col::LINE);
+    }
+    c.text(Canvas::W / 2, 212, rec ? "push = stop" : "push = cancel", col::DIM, Font::Small, Align::Center);
   }
+  void turn(int d, Ui &ui) override {
+    if (!busy_) MenuPage::turn(d, ui);
+  }
+  void press(Ui &ui) override {
+    if (busy_) ui.host().noteRecord(q_);
+    else MenuPage::press(ui);
+  }
+  bool keepAwake() const override { return busy_; }
 
  private:
   static constexpr uint8_t GRID[] = {8, 11, 13, 14, 15, 16};  // DIV_NAMES: 1/4 1/8 1/8T 1/16 1/16T 1/32
@@ -1187,6 +1214,7 @@ class RecordPage : public MenuPage {
   int bars() const { return std::min<int>(s_->seqMore[q_].recBars, most()); }
   Settings *s_;
   int q_ = 0;  // the sequencer it records into
+  bool busy_ = false;
 };
 constexpr uint8_t RecordPage::GRID[];
 
