@@ -76,6 +76,23 @@ constexpr Preset LIST[] = {
      "mod1.src=42\nmod1.to=2\nmod1.param=2\nmod1.amount=5\nmod2.src=43\nmod2.to=3\nmod2.param=2\nmod2.amount=5\n"
      "mod3.src=10\nmod3.to=2\nmod3.param=1\nmod3.amount=0.03\nmod4.src=10\nmod4.to=3\nmod4.param=1\nmod4.amount=0.03\n"
      "out5.mode=3\nout5.gate=10\nout5.fromzero=1\nout5.attack_ms=7000\nout5.decay_ms=7000\nout5.sustain=0.6\nout5.release_ms=2500\nout5.peak=2.5\n"},
+    {"Soft Piano", "Keys", "Two oscillators",
+     "A piano-like sound from MIDI, two voices (lowest and highest key). Every note is struck and then dies away like a "
+     "string: fast first, then slowly, and high notes die sooner than low ones. Play harder = louder and brighter. CV5 "
+     "closes the filter while the note rings. CV3 and CV4 give a very short push to the pitch: the knock of the hammer. "
+     "The sustain pedal works.",
+     "Both oscillators: triangle, or a narrow pulse for more bite, tuned a hair apart. Low-pass filter nearly closed, little "
+     "resonance, its CV attenuator about halfway. FM attenuators almost closed, open them until you just hear the hammer. "
+     "With one key both oscillators play it.",
+     "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.curve=1\nout1.attack_ms=2\nout1.decay_ms=7000\nout1.sustain=0\nout1.release_ms=350\nout1.peak=1.2\n"
+     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=2\nout2.decay_ms=6000\nout2.sustain=0\nout2.release_ms=350\nout2.peak=1.2\n"
+     "out3.mode=3\nout3.gate=8\nout3.curve=1\nout3.attack_ms=1\nout3.decay_ms=30\nout3.sustain=0\nout3.release_ms=30\nout3.peak=2\n"
+     "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=30\nout4.sustain=0\nout4.release_ms=30\nout4.peak=2\n"
+     "out5.mode=3\nout5.gate=10\nout5.curve=1\nout5.attack_ms=1\nout5.decay_ms=2200\nout5.sustain=0.08\nout5.release_ms=400\nout5.peak=0.8\n"
+     "mod1.src=11\nmod1.to=0\nmod1.param=7\nmod1.amount=3.8\nmod2.src=12\nmod2.to=1\nmod2.param=7\nmod2.amount=3.8\n"
+     "mod3.src=42\nmod3.to=0\nmod3.param=4\nmod3.amount=-7000\nmod4.src=43\nmod4.to=1\nmod4.param=4\nmod4.amount=-6000\n"
+     "mod5.src=11\nmod5.to=4\nmod5.param=7\nmod5.amount=1.6\nmod6.src=12\nmod6.to=4\nmod6.param=7\nmod6.amount=1.6\n"},
     {"Clock Hub", "Utilities", "",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
      "locked to 1 bar, CV8 = an LFO locked to 2 bars. Follows MIDI clock, else 120 BPM.",
@@ -99,7 +116,7 @@ constexpr int COUNT = sizeof(LIST) / sizeof(LIST[0]);
 
 // "Generative" = plays by itself (a sequencer or song); the other pitched ones are played from MIDI.
 // Saved patches carry theirs in the file: the lines "meta.category=Bass" and "meta.style=Two oscillators".
-constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Rhythmic", "Drone", "Experimental", "Drums", "Generative", "Utilities"};
+constexpr const char *CATEGORIES[] = {"Bass", "Lead", "Pad", "Keys", "Rhythmic", "Drone", "Experimental", "Drums", "Generative", "Utilities"};
 
 // ---------------------------------------------------------------- patching styles (v3.41)
 // A style is a set of cables that stay plugged in. Every patch of that style works with them.

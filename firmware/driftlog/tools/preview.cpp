@@ -92,6 +92,8 @@ class FakeHost : public UiHost {
   void setVoctOctave(int o, int v) override { oct[o] = v; }
   int oct[2] = {0, 0};
   void patchLoad(const PatchEntry &) override {}
+  void patchSave(const std::string &) override {}
+  SaveState patchSaveState() override { return SaveState::Done; }
   std::string patchActive() override { return "Round Bass *"; }
   void wifiForget(const std::string &) override {}
   void wifiAdd(const std::string &, const std::string &) override {}
@@ -225,7 +227,7 @@ int main(int argc, char **argv) {
   ui.draw(c, l);
   save(c, dir + "07_home_voct_a.ppm");
   // Opens a line of the menu, or a line in one of its folders (v3.36), counted from 0
-  enum { PATCHES = 1, SEQUENCERS, NOTES, CONTROLS, TUNING, SYSTEM };
+  enum { PATCHES = 1, SAVE, SEQUENCERS, NOTES, CONTROLS, TUNING, SYSTEM };
   auto open = [&](int line, int inFolder = -1) {
     ui.home();
     ui.menu();
@@ -383,6 +385,28 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "49_style_cables.ppm");
+  // v3.43: hold on the patch bank = save; back on a CV = its settings, back again = that CV
+  ui.home();
+  ui.turn(20);
+  ui.longPress();
+  ui.draw(c, l);
+  save(c, dir + "50_save.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "51_save_name.ppm");
+  ui.longPress();
+  ui.draw(c, l);
+  save(c, dir + "52_saved.ppm");
+  ui.showOutput(1, "Soft Piano");
+  s.envCurve[1] = 1;
+  ui.draw(c, l);
+  save(c, dir + "53_opened.ppm");
+  ui.back();
+  ui.draw(c, l);
+  save(c, dir + "54_cv_back.ppm");
+  ui.back();
+  ui.draw(c, l);
+  save(c, dir + "55_cv_back2.ppm");
   ui.openTool(Ui::Tool::Calibration);
   ui.draw(c, l);
   save(c, dir + "32_calibration.ppm");

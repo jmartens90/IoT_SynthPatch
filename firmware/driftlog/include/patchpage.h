@@ -319,7 +319,7 @@ function drawScope(i,pre=''){const c=$(pre+'sc'+i);if(!c)return;const r=c.getBou
  const Y=v=>H-3*dpr-(v-lo(i))/(hi(i)-lo(i))*(H-6*dpr);g.strokeStyle=cssv('--grid');g.lineWidth=dpr;g.beginPath();g.moveTo(0,Y(mid(i)));g.lineTo(W,Y(mid(i)));g.stroke();
  g.strokeStyle=col;g.lineWidth=2*dpr;g.beginPath();
  if(m==M.LFO||m==M.LFOG){for(let x=0;x<=W;x+=2){const v=Math.min(hi(i),Math.max(lo(i),mid(i)+val(i,'offset')+val(i,'depth')*SHAPE(val(i,'shape'),x/W)));x?g.lineTo(x,Y(v)):g.moveTo(x,Y(v));}}
- else if(m==M.ENV){const pk=val(i,'peak')||0.01,e=envPath(i,W,H);const yy=f=>Y(f*pk);g.moveTo(0,yy(0));g.lineTo(e.xa,yy(1));g.lineTo(e.xd,yy(val(i,'sustain')));g.lineTo(e.xs,yy(val(i,'sustain')));g.lineTo(W,yy(0));}
+ else if(m==M.ENV){const pk=val(i,'peak')||0.01,e=envPath(i,W,H);const yy=f=>Y(f*pk);const sus=val(i,'sustain'),n=val(i,'curve')?12:1,fall=(x0,v0,x1,v1)=>{for(let k=1;k<=n;k++)g.lineTo(x0+(x1-x0)*k/n,yy(k==n?v1:v1+(v0-v1)*Math.exp(-4.6*k/n)));};g.moveTo(0,yy(0));g.lineTo(e.xa,yy(1));fall(e.xa,1,e.xd,sus);g.lineTo(e.xs,yy(sus));fall(e.xs,sus,W,0);}
  else {const v=m==M.FIX?val(i,'fixed'):(S.cv?S.cv[i]:0);g.moveTo(0,Y(v));g.lineTo(W,Y(v));}
  g.stroke();
  if(S.cv){const v=S.cv[i];g.fillStyle=cssv('--txt');g.fillRect(W-5*dpr,Y(v)-2*dpr,5*dpr,4*dpr);}}  // the live level, on the right edge
@@ -370,7 +370,7 @@ function modPanel(i,free){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod
  if(MODE_HELP[m]!==undefined)h+=`<p class="hint small">${MODE_HELP[m]}</p>`;
  if(m==M.MPIT)h+=`<div class="trig">voice <select onchange="setv('${K(i,'gate')}',this.value).then(render)">${VTR.map((t,k)=>`<option value="${t}"${t==val(i,'gate')?' selected':''}>MIDI voice ${k+1}</option>`).join('')}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
  else if(usesTrig(m)&&m!=M.LOGIC)h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(trigNames(),0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
- if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${opts(retrigNames(),0,val(i,'retrig'))}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span><span class="chip tog${val(i,'fromzero')?' on':''}" title="On: every new trigger closes it first and starts at 0 V. Off: it goes up from where it is" onclick="setv('${K(i,'fromzero')}',${val(i,'fromzero')?0:1}).then(render)">from 0</span>`:''}</div>`;
+ if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${opts(retrigNames(),0,val(i,'retrig'))}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span><span class="chip tog${val(i,'fromzero')?' on':''}" title="On: every new trigger closes it first and starts at 0 V. Off: it goes up from where it is" onclick="setv('${K(i,'fromzero')}',${val(i,'fromzero')?0:1}).then(render)">from 0</span><span class="chip tog${val(i,'curve')?' on':''}" title="On: decay and release die away like a string, fast first and then slower. Off: straight lines" onclick="setv('${K(i,'curve')}',${val(i,'curve')?0:1}).then(render)">natural</span>`:''}</div>`;
  if(outMask(m)>1)h+=`<div class="trig">output gives <select onchange="setv('${K(i,'output')}',this.value).then(render)">${outOpts(i)}</select></div>`;
  if(m!=M.OFF)h+=`<div class="knobs">${knob({k:K(i,'level'),min:0,max:100,step:1,mul:100,f:fPc,label:'level',unit:'%',col:c})}</div>`;
  const cs=mods().filter(x=>x.to==i);if(cs.length)h+=`<div class="cables">${cs.map(x=>`<div class="cab" onclick="cablePop(event,${x.n})">${srcName(x)} &rarr; ${C['mod.param'][x.param]} ${amtText(x)}</div>`).join('')}</div>`;
@@ -1187,7 +1187,7 @@ function miniRack(o){let h='<div class="mini">';for(let i=1;i<=8;i++){const m=+(
   h+=`<div style="--c:${MHEX[m]}" title="CV ${i}: ${C['out.mode'][m]}">${ic}<span style="color:var(--dim)">${i}</span></div>`;}
  const vn=VO,nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
  return h+`</div><div class="vo">V/oct A <b>${vn[+(o['voct.a']||0)]}</b> B <b>${vn[+(o['voct.b']||0)]}</b>${nm?` &middot; <b>${nm}</b> cable${nm>1?'s':''}`:''}${o['seq.song']?` &middot; song <b>${o['seq.song']}</b>`:''}</div>`;}
-const CATS=['Bass','Lead','Pad','Rhythmic','Drone','Experimental','Drums','Generative','Utilities'];
+const CATS=['Bass','Lead','Pad','Keys','Rhythmic','Drone','Experimental','Drums','Generative','Utilities'];
 // v3.41 STY = the patching styles from the module: [{name, about, cables:[[jack, to]]}]
 let catFilter=localStorage.cf||'All',sortBy=localStorage.sb||'type',PL=null,PT=[],PR=[],STY=[];
 const NOSTY='No fixed cables',groupsOf=()=>sortBy=='style'?[...STY.map(s=>s.name),NOSTY]:[...CATS,'Other'];

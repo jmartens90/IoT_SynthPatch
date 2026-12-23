@@ -1,5 +1,6 @@
 #include "ui.h"
 
+#include "patchio.h"  // cleanName
 #include "presets.h"
 #include "rhythm.h"
 
@@ -270,7 +271,10 @@ class HomePage : public Page {
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
-    if (sel_ == BANK) return false;
+    if (sel_ == BANK) {  // v3.43
+      ui.push(ui.savePage());
+      return true;
+    }
     if (sel_ < NUM_OUT) {  // CV: long push = all its settings (mode, gate, ...)
       if (edit_) return false;
       const int m = module(ui);
@@ -287,7 +291,11 @@ class HomePage : public Page {
 
     c.clear(col::BG);
     // Position dots along the top: which of the 11 you are looking at.
-    for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
+    if (noteFrames_ > 0) {  // the patch that was just opened
+      noteFrames_--;
+      c.text(8, 4, note_, col::ACCENT, Font::Small);
+    } else
+      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
     if (l.rec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
@@ -298,6 +306,7 @@ class HomePage : public Page {
       c.text(10, 92, "playing now", col::DIM, Font::Small);
       c.text(10, 112, a.empty() ? std::string("no patch") : a.substr(0, 30), col::ACCENT);
       c.text(10, 205, "push = open the patch bank", col::DIM, Font::Small);
+      c.text(10, 185, "hold = save this patch", col::DIM, Font::Small);
     }
     else {
       int o = sel_ - NUM_OUT;
@@ -315,13 +324,20 @@ class HomePage : public Page {
   }
 
   // v3.23: a "Select its CV" button. An edit that was open is kept, like walking through it.
-  void show(int cv) {
+  void show(int cv, const std::string &note) {
+    note_ = note;
+    noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
     edit_ = 0;
     sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
   }
   // Back while editing = cancel: the output goes back to how it was before the first push.
+  // v3.43: else it opens the settings of this CV; back on that page returns here.
   bool back(Ui &ui) override {
-    if (!edit_) return false;
+    if (!edit_) {
+      if (sel_ < NUM_OUT) longPress(ui);
+      else if (sel_ != BANK) press(ui);
+      return true;
+    }
     ui.settings().out[mod_] = backup_;
     ui.changed();
     edit_ = 0;
@@ -339,6 +355,8 @@ class HomePage : public Page {
     const uint8_t m = ui.settings().port[sel_].jackMod;
     return m < NUM_OUT ? m : -1;
   }
+  std::string note_;
+  int noteFrames_ = 0;
   // ---- the picture editor
   // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
   // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
@@ -455,9 +473,19 @@ class HomePage : public Page {
         }
       };
       seg(1, x0, yOf(0), xa, yOf(peak));
-      seg(2, xa, yOf(peak), xd, ys);
+      // v3.43: the natural curve in 8 short lines, fast first and then slower
+      auto fall = [&](int part, int ax, int ay, int bx, int by) {
+        if (!s.envCurve[m < 0 ? i : m]) return seg(part, ax, ay, bx, by);
+        int px = ax, py = ay;
+        for (int k = 1; k <= 8; k++) {
+          const int nx = ax + (bx - ax) * k / 8, ny = k == 8 ? by : by + (int)((ay - by) * std::exp(-0.575f * k));
+          seg(part, px, py, nx, ny);
+          px = nx, py = ny;
+        }
+      };
+      fall(2, xa, yOf(peak), xd, ys);
       seg(3, xd, ys, xs, ys);
-      seg(4, xs, ys, xr, yOf(0));
+      fall(4, xs, ys, xr, yOf(0));
       if (edit_) {
         static const char *PART[5] = {"", "ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
         std::string val = edit_ == 1 ? fmt("%.0f ms", o.attack * 1000)
@@ -751,6 +779,9 @@ class OutputPage : public MenuPage {
     // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
     PortCfg *pc = &s.port[i];
     ExtraCfg *zx = &s.extra[i];  // v3.42.1
+    uint8_t *cu = &s.envCurve[i];  // v3.43
+    add(std::make_unique<Choice>("Decay curve", std::vector<std::string>{"straight", "natural"}, [cu] { return (int)*cu; },
+                                 [cu](int v) { *cu = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("New trigger", std::vector<std::string>{"goes on", "starts at 0"},
                                  [zx] { return (int)zx->fromZero; }, [zx](int v) { zx->fromZero = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("Cycle (loop)", std::vector<std::string>{"Off", "On"}, [pc] { return (int)pc->cycle; },
@@ -2425,7 +2456,7 @@ class PatchesPage : public ListPage {
     if (!valid()) return;
     const auto &e = list_[sel_ - first()];
     ui.host().patchLoad(e);
-    msg_ = "loading " + e.name.substr(0, 22);
+    ui.showOutput(0, e.name.substr(0, 26));  // v3.43: straight to CV 1
   }
   // v3.22: hold the encoder = put this patch in the patch list, or take it out. The Next /
   // Previous patch buttons follow that list (all patches while it is empty).
@@ -2484,6 +2515,88 @@ class PatchesPage : public ListPage {
   Filter filter_;
   const presets::Style *style_ = nullptr;
   StylePage *cables_;
+};
+
+// v3.43: save the patch that plays, on the module itself. The lines depend on where it came from:
+// one of your own patches can be saved over, a built-in patch only under a new name.
+class SavePage : public ListPage {
+ public:
+  std::string title() const override { return "Save patch"; }
+  void enter(Ui &ui) override {
+    load(ui);
+    ask_.clear();
+    asked_ = false;
+    sel_ = 0;
+  }
+  void turn(int d, Ui &ui) override {
+    asked_ = false;
+    ListPage::turn(d, ui);
+  }
+  void press(Ui &ui) override {
+    if (!ask_.empty()) {  // that name exists already
+      if (sel_ == 0) save(ui, ask_);
+      ask_.clear();
+      sel_ = 0;
+      return;
+    }
+    if (sel_ == 0 && !own_.empty()) return save(ui, own_);
+    gText->start("Name of the patch", newName(), [this](Ui &u, const std::string &typed) {
+      const std::string n = patchio::cleanName(typed);
+      if (n.empty()) return;
+      if (!mine(n)) return save(u, n);
+      ask_ = n;  // ask first
+      sel_ = 1;  // the cursor starts on "No"
+    }, false);
+    ui.push(gText);
+  }
+
+ protected:
+  void refresh(Ui &ui) override { state_ = ui.host().patchSaveState(); }
+  int count() const override { return !ask_.empty() || !own_.empty() ? 2 : 1; }
+  std::string label(int i) const override {
+    if (!ask_.empty()) return i ? "No, keep it" : "Replace " + ask_;
+    return i == 0 && !own_.empty() ? "Save " + own_ : "Save as new patch";
+  }
+  std::string footer() const override {
+    if (!ask_.empty()) return "this name exists already";
+    if (!asked_) return "";
+    return state_ == UiHost::SaveState::Failed ? "could NOT save it (card full?)"
+           : state_ == UiHost::SaveState::Done ? "saved: " + last_ : "saving...";
+  }
+  void save(Ui &ui, const std::string &name) {
+    ui.host().patchSave(name);
+    asked_ = true;
+    last_ = own_ = name;
+    if (!mine(name)) names_.push_back(name);
+    sel_ = 0;
+  }
+  void load(Ui &ui) {  // names_: your own patches first, then the built-in ones
+    std::string a = ui.host().patchActive();
+    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    names_.clear();
+    builtIn_.clear();
+    for (const auto &e : ui.host().patchList()) (e.preset ? builtIn_ : names_).push_back(e.name);
+    own_ = mine(a) ? a : "";
+    base_ = a.empty() ? "My patch" : a;
+  }
+  static bool in(const std::vector<std::string> &v, const std::string &n) { return std::find(v.begin(), v.end(), n) != v.end(); }
+  bool mine(const std::string &n) const { return in(names_, n); }
+  // "Round Bass" -> "Round Bass 2", "Round Bass 2" -> "Round Bass 3": the first free number
+  std::string newName() const {
+    std::string b = own_.empty() ? base_ : own_;
+    const size_t sp = b.find_last_of(' ');
+    if (sp != std::string::npos && sp + 1 < b.size() && b.find_first_not_of("0123456789", sp + 1) == std::string::npos) b.resize(sp);
+    b = b.substr(0, 20);  // a name has 24 characters at most
+    for (int n = 2; n < 1000; n++) {
+      const std::string t = b + " " + std::to_string(n);
+      if (!mine(t) && !in(builtIn_, t)) return t;
+    }
+    return b;
+  }
+  std::vector<std::string> names_, builtIn_;
+  std::string own_, base_, ask_, last_;
+  bool asked_ = false;
+  UiHost::SaveState state_ = UiHost::SaveState::None;
 };
 
 // v3.29: the patch bank, the last page of the home screen. Push a group = what is in there.
@@ -2798,6 +2911,8 @@ void Ui::build() {
     std::string a = host_.patchActive();
     return a.empty() ? std::string(">") : a.substr(0, 16);
   }));
+  save_ = make(std::make_unique<SavePage>());
+  main->add(std::make_unique<Link>("Save patch", save_));
 
   MenuPage &seqs = folder(*main, "Sequencers");
   seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
@@ -2900,9 +3015,9 @@ void Ui::back() {
 void Ui::home() {
   while (stack_.size() > 1) pop();
 }
-void Ui::showOutput(int cv) {
+void Ui::showOutput(int cv, const std::string &note) {
   home();
-  static_cast<HomePage *>(home_)->show(cv);
+  static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
   Page *p = t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;

@@ -547,7 +547,8 @@ struct Settings {
   ExtraCfg extra[NUM_OUT];    // v3.38, per module and jack
   IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks
   DistCfg dist;               // v3.39
-  GlideCfg glide;             // v3.42. New settings go below, at the END.
+  GlideCfg glide;             // v3.42
+  uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -619,6 +620,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
     to.port[i] = from.port[i];
     to.rhythm[i] = from.rhythm[i];
     to.extra[i] = from.extra[i];
+    to.envCurve[i] = from.envCurve[i];
     if (buttons) {
       to.button[i] = from.button[i];
       to.gateFn[i] = from.gateFn[i];

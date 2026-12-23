@@ -255,6 +255,7 @@ class Output {
     cycle_ = p.cycle;
     level_ = p.level;
   }
+  void setNatural(bool on) { env_.setNatural(on); }  // v3.43
   void setRhythm(const patch::RhythmCfg &r) { rcfg_ = r; }  // v3.19
   void setExtra(const patch::ExtraCfg &x, const patch::ScaleCfg &sc) {  // v3.38
     xcfg_ = x;
@@ -524,6 +525,7 @@ static void task(void *) {
         outputs[i].configure(cfg.out[i]);
         outputs[i].setPorts(cfg.port[i]);
         outputs[i].setExtra(cfg.extra[i], cfg.scale);
+        outputs[i].setNatural(cfg.envCurve[i]);
       }
       voices.setMode(cfg.midi.voices);
       if (cfg.clock.bpm != lastBpmSetting) {
@@ -674,6 +676,7 @@ static void task(void *) {
         ccVal[d1 & 127] = d2;
         lastCc = d1;
       }
+      if (type == 0xB0 && d1 == 64) voices.pedal(d2 >= 64, millis());  // v3.43 the sustain pedal
       if (type == 0xB0 && d1 == 1) modWheel = d2;
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) {  // all notes / sound off
         voices.allOff();

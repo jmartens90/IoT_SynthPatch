@@ -229,6 +229,8 @@ class FirmwareHost : public UiHost {
   float voctMargin() override { return voct::margin(); }
   void setVoctMargin(float v) override { voct::setMargin(v); }
   void patchLoad(const PatchEntry &e) override { webpatch::requestLoad(e.preset, e.index, e.name); }
+  void patchSave(const std::string &name) override { webpatch::requestSave(name); }
+  SaveState patchSaveState() override { return (SaveState)webpatch::saveState(); }  // the same four, same order
   std::string patchActive() override { return webpatch::activeName(); }
 
   uint8_t flip_ = 0;

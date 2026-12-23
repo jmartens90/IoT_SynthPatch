@@ -67,6 +67,12 @@ class VoiceAllocator {
   void noteOn(uint8_t note, uint8_t vel) {
     removeHeld(note);  // the same key twice (shouldn't happen): keep one entry
     if (nHeld_ < MAX_HELD) held_[nHeld_++] = {note, vel};
+    if (split_ && pedal_ && v_[0].gate) {
+      // The pedal holds what sounds. A key above the low voice goes to the high voice, else to
+      // the low one: a bass note rings on while you play a melody over it.
+      moveAt_ = 0;
+      return start(note > v_[0].note ? 1 : 0, note, vel);
+    }
     if (split_) {
       moveAt_ = 0;
       for (int i = 0; i < voices_; i++) {
@@ -83,7 +89,14 @@ class VoiceAllocator {
     int pick = -1;
     for (int i = 0; i < voices_; i++)
       if (!v_[i].gate && (pick < 0 || v_[i].startedAt < v_[pick].startedAt)) pick = i;
-    // None free: steal the oldest note.
+    // None free: first a note that only the pedal holds, the oldest one.
+    for (int i = 0; pick < 0 && i < voices_; i++) {
+      if (isHeld(v_[i].note)) continue;
+      pick = i;
+      for (int k = i + 1; k < voices_; k++)
+        if (!isHeld(v_[k].note) && v_[k].startedAt < v_[pick].startedAt) pick = k;
+    }
+    // Else steal the oldest note.
     if (pick < 0) {
       pick = 0;
       for (int i = 1; i < voices_; i++)
@@ -94,6 +107,7 @@ class VoiceAllocator {
 
   void noteOff(uint8_t note, uint32_t nowMs = 0) {
     removeHeld(note);
+    if (pedal_) return;  // it rings on until the pedal comes up
     if (split_) {
       if (!nHeld_) {
         allOff();  // the pitch stays, for the release of the envelope
@@ -115,6 +129,20 @@ class VoiceAllocator {
         v_[i].gate = false;
       }
     }
+  }
+
+  // v3.43 the sustain pedal (MIDI CC 64). Up = every note without a finger on its key stops.
+  void pedal(bool down, uint32_t nowMs = 0) {
+    if (down == pedal_) return;
+    pedal_ = down;
+    if (down) return;
+    if (!nHeld_) return allOff();
+    if (split_) {
+      moveAt_ = (nowMs + RELEASE_MS) | 1;  // both voices go to the keys that are still held
+      return;
+    }
+    for (int i = 0; i < voices_; i++)
+      if (v_[i].gate && !isHeld(v_[i].note)) v_[i].gate = false;
   }
 
   // Every millisecond: is it time to move to the keys that are still held?
@@ -160,6 +188,11 @@ class VoiceAllocator {
       if (v_[i].gate && v_[i].note == note) return true;
     return false;
   }
+  bool isHeld(uint8_t note) const {
+    for (int i = 0; i < nHeld_; i++)
+      if (held_[i].note == note) return true;
+    return false;
+  }
   void removeHeld(uint8_t note) {
     int j = 0;
     for (int i = 0; i < nHeld_; i++)
@@ -173,5 +206,6 @@ class VoiceAllocator {
   int voices_ = 2;
   uint32_t clock_ = 0;
   bool split_ = false;
+  bool pedal_ = false;
   uint32_t moveAt_ = 0;  // when to move after a key was let go
 };

@@ -435,3 +435,7 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
 
 **v3.42.1:** an envelope can start every new trigger at 0 V ("New trigger: starts at 0", on the web page "from 0"). Vinyl Pad
 uses it on CV5: every new key starts with the filter closed, then it opens in 7 seconds.
+
+**v3.43:** save a patch on the module (Menu > Save patch, or hold the encoder on the PATCHES page). Opening a patch goes
+straight to CV1. Back on a CV or V/oct page opens its settings, back again returns. New patch "Soft Piano", envelopes with a
+natural decay ("Decay curve") and the MIDI sustain pedal (CC 64) for every patch that plays MIDI notes.

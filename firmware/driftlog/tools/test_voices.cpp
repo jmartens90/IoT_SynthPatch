@@ -102,6 +102,37 @@ int main() {
   q.setMode(2);  // another mode: nothing keeps hanging
   CHECK(!q.anyGate() && q.voices() == 2);
   for (int v = 0; v < 4; v++) CHECK(patch::voiceOfTrig(patch::trigOfVoice(v)) == v);
+  {  // v3.43 the sustain pedal. Low / high: the bass rings on under a melody
+    VoiceAllocator p;
+    p.setMode(2);
+    p.pedal(true);
+    p.noteOn(48, 100);
+    p.noteOff(48);
+    CHECK(p.voice(0).gate && p.voice(0).note == 48);
+    p.noteOn(72, 100);
+    p.noteOff(72);
+    p.noteOn(67, 100);
+    CHECK(p.voice(0).note == 48 && p.voice(0).gate && p.voice(1).note == 67 && p.voice(1).gate);
+    p.noteOn(40, 90);
+    CHECK(p.voice(0).note == 40 && p.voice(1).note == 67);
+    p.noteOff(40);
+    p.pedal(false, 1000);  // the finger is still on 67
+    p.tick(1100);
+    CHECK(p.voice(0).note == 67 && p.voice(1).note == 67 && p.anyGate());
+    p.noteOff(67);
+    CHECK(!p.anyGate());
+    VoiceAllocator f;  // a fresh one: its voices are used in the order 0, 1, 2, 3
+    f.setMode(4);  // four in turn: a note without a finger is taken first
+    f.pedal(true);
+    for (int n = 50; n <= 56; n += 2) f.noteOn(n, 100);
+    f.noteOff(54);
+    CHECK(f.voice(2).gate);
+    f.noteOn(80, 100);
+    CHECK(f.voice(2).note == 80 && f.voice(0).note == 50);
+    f.noteOff(50);
+    f.pedal(false);
+    CHECK(!f.voice(0).gate && f.voice(1).gate && f.voice(2).gate);
+  }
   printf(fails ? "%d checks failed\n" : "all voice checks passed\n", fails);
   return fails != 0;
 }

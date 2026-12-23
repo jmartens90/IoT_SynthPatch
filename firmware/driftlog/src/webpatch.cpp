@@ -165,12 +165,9 @@ static bool knownStyle(const String &s) {
 // remembered until a file changes.
 static volatile bool stylesOld = true;
 
-static void handleSave() {
-  String name;
-  if (!nameArg(name)) return;
+// The live patch -> /patches/<name>.txt. An empty category or style = what that file already has.
+static bool store(const String &name, String cat, String style) {
   patch::Settings &s = editCopy();
-  // The category and patching style: from the request, else what the file already has (an "Overwrite")
-  String cat = patchio::cleanName(srv->arg("cat").c_str()).c_str(), style = srv->arg("style");
   if (!cat.length() || !style.length()) {
     String old;
     if (storage::read(pathOf(name), old)) {
@@ -184,11 +181,18 @@ static void handleSave() {
   if (style.length()) text += "meta.style=" + style + "\n";
   text += patchio::toText(s).c_str();
   if (songName.length()) text += "seq.song=" + songName + "\n";  // the song this patch plays
-  if (!storage::write(pathOf(name), text)) {
+  if (!storage::write(pathOf(name), text)) return false;
+  stylesOld = true;
+  return true;
+}
+
+static void handleSave() {
+  String name;
+  if (!nameArg(name)) return;
+  if (!store(name, patchio::cleanName(srv->arg("cat").c_str()).c_str(), srv->arg("style"))) {
     srv->send(500, "text/plain", "could not write the file (card or flash full?)");
     return;
   }
-  stylesOld = true;
   active = name;
   modified = false;
   remember();
@@ -433,6 +437,8 @@ static int qKind = 0;           // 0 = nothing asked, 1 = preset, 2 = saved patc
 static int qIndex = 0;
 static int qStep = 0;           // Next / Previous asked for from the web page
 static char qName[48] = "";
+static char qSave[48] = "";    // v3.43: save under this name, "" = nothing asked
+static volatile SaveState qSaveState = SaveState::None;
 
 struct QLock {
   QLock() { xSemaphoreTake(qMtx, portMAX_DELAY); }
@@ -559,6 +565,41 @@ void requestLoad(bool preset, int index, const std::string &name) {
   strlcpy(qName, name.c_str(), sizeof(qName));
 }
 
+void requestSave(const std::string &name) {
+  if (!qMtx) return;
+  QLock lk;
+  strlcpy(qSave, name.c_str(), sizeof(qSave));
+  qSaveState = SaveState::Busy;
+}
+SaveState saveState() { return qSaveState; }
+
+// Save asked for on the module. The category and style come from the patch that is playing.
+static void saveNow(const String &name) {
+  String from, cat, style, old;
+  {
+    QLock lk;
+    from = active;
+  }
+  if (storage::read(pathOf(from), old)) {
+    cat = metaOf(old, "meta.category=");
+    style = metaOf(old, "meta.style=");
+  } else {
+    for (const auto &p : presets::LIST)
+      if (from == p.name) cat = p.category, style = p.style;
+  }
+  if (!store(name, cat, style)) {
+    qSaveState = SaveState::Failed;
+    return;
+  }
+  {
+    QLock lk;
+    active = name;
+    modified = false;
+  }
+  remember();
+  qSaveState = SaveState::Done;
+}
+
 std::string activeName() {
   if (!qMtx) return "";
   QLock lk;
@@ -587,14 +628,17 @@ void loop() {
   if (!qMtx) return;
   if (rememberMs && millis() - rememberMs > (voct::flashQuiet() ? 5000u : 3600000u)) rememberNow();  // not during a sample
   int kind, index;
-  String name;
+  String name, saveAs;
   {
     QLock lk;
     kind = qKind;
     index = qIndex;
     name = qName;
     qKind = 0;
+    saveAs = qSave;
+    qSave[0] = 0;
   }
+  if (saveAs.length()) saveNow(saveAs);  // before a load: save the patch you hear, not the next one
   if (kind) loadEntry(kind == 1, index, name);
   int step = modengine::takePatchStep();
   {

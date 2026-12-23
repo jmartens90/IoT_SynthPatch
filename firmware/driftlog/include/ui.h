@@ -158,6 +158,10 @@ class UiHost {
   virtual float voctMargin() = 0;
   virtual void setVoctMargin(float volts) = 0;
   virtual void patchLoad(const PatchEntry &e) = 0;
+  // v3.43 save the live patch: asked now, done a moment later
+  enum class SaveState : uint8_t { None, Busy, Done, Failed };
+  virtual void patchSave(const std::string &name) = 0;
+  virtual SaveState patchSaveState() = 0;
   virtual std::string patchActive() = 0;  // name of the patch playing now ("" = none)
 };
 
@@ -314,7 +318,8 @@ class Ui {
   void menu();   // SW13 (top button): open the menu, or close it again
   enum class Tool : uint8_t { None, Calibration, Sweep, Monitor };
   void openTool(Tool t);  // from the web page
-  void showOutput(int cv);  // v3.23: straight to the home page of CV 1..8 (0..7)
+  // v3.23: straight to the home page of CV 1..8 (0..7). note = shown at the top for two seconds
+  void showOutput(int cv, const std::string &note = "");
 
   void draw(Canvas &c, const UiLive &l);
   void warn(int oscMask) { warn_ = oscMask; }  // v3.41: bit 0 / 1 = oscillator 1 / 2 is out of tune, 0 = fine again
@@ -330,6 +335,7 @@ class Ui {
   Page *mainMenu() const { return main_; }
   Page *tunerPage() const { return tuner_; }
   Page *bankPage() const { return bank_; }
+  Page *savePage() const { return save_; }
   Page *calPage() const { return cal_; }
   Page *sweepPage() const { return sweep_; }
   Page *monitorPage() const { return monitor_; }
@@ -351,7 +357,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
        *monitor_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
