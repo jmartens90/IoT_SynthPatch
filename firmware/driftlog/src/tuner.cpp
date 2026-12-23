@@ -60,6 +60,7 @@ void Tuner::save() {
   p.putFloat("qspeed", s_.qSpeed);
   p.putFloat("qamount", s_.qAmount);
   p.putFloat("offset", s_.offsetV);
+  p.putBytes("monitor", &mon_.saved(), sizeof(OscMon::Saved));
   p.end();
   lastSaveMs_ = millis();
 }
@@ -94,6 +95,8 @@ void Tuner::begin() {
   zero_ = (uint8_t)constrain((int)p.getUChar("zeronote", voctcode::ZERO_NOTE), 24, 72);
   if (p.getBytesLength("lin") != sizeof(table_) || p.getBytes("lin", &table_, sizeof(table_)) != sizeof(table_)) table_ = VcoTable{};
   linOn_ = p.getBool("linon", false);
+  OscMon::Saved ms;
+  if (p.getBytesLength("monitor") == sizeof(ms) && p.getBytes("monitor", &ms, sizeof(ms)) == sizeof(ms)) mon_.restore(ms);
   s_.targetHz = p.getFloat("target", 0);
   s_.baseV = p.getFloat("base", voct::bipolar() ? 0.0f : 2.0f);
   s_.gain = p.getFloat("gain", DEFAULT_GAIN);
@@ -129,7 +132,8 @@ void Tuner::update(const freq::Reading &r) {
   s_.errCents = 1200.0f * log2f(r.hz / s_.targetHz);
   // Just settled on another note? Move the target by whole semitones (an offset you tuned
   // in on purpose, e.g. +20 cents, stays). The correction is kept: it is the drift.
-  if (s_.settled && !wasSettled && fabsf(s_.errCents) > RETARGET_CENTS) {
+  // Not while the monitor runs: it has to keep the note you chose.
+  if (s_.settled && !wasSettled && fabsf(s_.errCents) > RETARGET_CENTS && !mon_.on()) {
     float semis = roundf(s_.errCents / 100.0f);
     s_.targetHz *= powf(2.0f, semis / 12.0f);
     s_.errCents -= semis * 100.0f;
@@ -149,6 +153,7 @@ void Tuner::update(const freq::Reading &r) {
   bool modulated = nHist_ >= 3 && std::max(hist_[0], std::max(hist_[1], hist_[2])) -
                                           std::min(hist_[0], std::min(hist_[1], hist_[2])) > 10.0f;
   bool active = s_.mode == Mode::Hold && s_.settled && !s_.outOfRange && !modulated && !external_ && !paused_;
+  if (active) mon_.add(s_.errCents, s_.corrV);  // before the step: this error belongs to this correction
   if (active && fabsf(e) > DEADBAND_CENTS) {
     if (chkN_ == 0) { chkCorr0_ = s_.corrV; chkErr0_ = e; }
     float step = constrain(s_.gain * e / 1200.0f, -MAX_STEP_V, MAX_STEP_V);
@@ -243,6 +248,7 @@ void Tuner::setQuant(float speed, float amount) {
 
 void Tuner::setMode(Mode m) {
   Guard lk;
+  endMonitor();
   s_.mode = m;
   s_.noResponse = false;
   restartCheck();
@@ -251,6 +257,7 @@ void Tuner::setMode(Mode m) {
 
 void Tuner::setTarget(float hz) {
   Guard lk;
+  endMonitor();
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   nHist_ = 0;
@@ -260,6 +267,7 @@ void Tuner::setTarget(float hz) {
 
 bool Tuner::lockNow() {
   Guard lk;
+  endMonitor();
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   nHist_ = 0;
@@ -272,6 +280,7 @@ bool Tuner::lockNow() {
 
 void Tuner::setBase(float v) {
   Guard lk;
+  endMonitor();
   s_.baseV = constrain(v, voct::minVolts(), voct::maxVolts());
   settingChanged();
 }
@@ -290,6 +299,7 @@ void Tuner::setMaxCorr(float v) {
 
 void Tuner::resetCorrection() {
   Guard lk;
+  endMonitor();
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   s_.corrV = 0;
@@ -299,6 +309,7 @@ void Tuner::resetCorrection() {
 
 bool Tuner::recenter(const freq::Reading &r) {
   Guard lk;
+  endMonitor();
   if (!r.valid || r.hz <= 0) return false;
   // How far the note that sounds now is from the nearest semitone (+ = sharp) ...
   float cents = 1200.0f * log2f(r.hz / 440.0f);
@@ -317,6 +328,7 @@ bool Tuner::recenter(const freq::Reading &r) {
 
 void Tuner::resetOffset() {
   Guard lk;
+  endMonitor();
   s_.offsetV = 0;
   settingChanged();
 }
@@ -385,6 +397,7 @@ float Tuner::offsetVolts() {
 
 void Tuner::reapply() {
   Guard lk;
+  endMonitor();
   s_.baseV = constrain(s_.baseV, voct::minVolts(), voct::maxVolts());
   settingChanged();
 }
@@ -392,6 +405,10 @@ void Tuner::reapply() {
 void Tuner::setExternal(bool on) {
   Guard lk;
   if (on == external_) return;
+  if (on && mon_.on()) {
+    endMonitor();
+    save();
+  }
   external_ = on;
   changed_ = true;  // shows up in the log flags: from here the pitch is not held
   apply();          // when MIDI lets go, the loop's voltage goes back on the jack
@@ -399,6 +416,7 @@ void Tuner::setExternal(bool on) {
 
 void Tuner::pause() {
   Guard lk;
+  endMonitor();
   paused_ = true;
   apply();
 }
@@ -425,8 +443,39 @@ void Tuner::resume(float targetHz) {
   settingChanged();                          // saves + applies
 }
 
+// The settings around it are saved by the caller.
+void Tuner::endMonitor() { mon_.stop(); }
+
+void Tuner::startMonitor(int note, float baseV) {
+  Guard lk;
+  override_ = NAN;
+  paused_ = false;
+  s_.noResponse = false;
+  s_.mode = Mode::Hold;
+  s_.baseV = constrain(baseV, voct::minVolts(), voct::maxVolts());
+  s_.offsetV = 0;  // it was tuned without the old recenter offset and correction
+  s_.corrV = 0;
+  s_.clamped = false;
+  s_.targetHz = 440.0f * powf(2.0f, (note - 69) / 12.0f);
+  notSettled();
+  mon_.start(note);
+  settingChanged();  // saves + applies
+}
+
+void Tuner::stopMonitor() {
+  Guard lk;
+  endMonitor();
+  save();
+}
+
+OscMon Tuner::monitor() {
+  Guard lk;
+  return mon_;
+}
+
 bool Tuner::snapToNote() {
   Guard lk;
+  endMonitor();
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   if (!s_.signal || s_.lastHz <= 0) return false;

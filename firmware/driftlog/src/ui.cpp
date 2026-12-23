@@ -1712,6 +1712,194 @@ class SweepPage : public MenuPage {
   std::string msg_;
 };
 
+// ---------------------------------------------------------------- oscillator monitor (v3.37)
+// Choose a note, tune the oscillator to it, and from then on the module keeps it there (the drift
+// hold of tuner.h) and shows how far the oscillator would have drifted without that (oscmon.h). It goes on after
+// you leave this page and after a power cut, until something else uses the V/oct jack. The data log
+// (every 10 s, web page > Drift log) records it as always.
+class MonitorPage : public MenuPage {
+ public:
+  explicit MonitorPage(Ui &ui) : MenuPage("Oscillator monitor"), ui_(ui) {
+    add(std::make_unique<Action>("Hold it now", [this](Ui &) {
+      if (std::fabs(off_) < 50) start();
+    }, [this] { return std::fabs(off_) < 50 ? "" : "tune first"; }))->showIf([this] { return tuning_; });
+    add(std::make_unique<Action>("Tune again", [this](Ui &) { take(); }))->showIf([this] { return !tuning_; });
+    add(std::make_unique<Action>("Stop the monitor", [this](Ui &u) {
+      u.host().monitorStop(input_);
+      restoreFunc();
+      u.pop();
+    }))->showIf([this] { return !tuning_ && mon_.on(); });
+    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
+                                 [this] { return input_; }, [this](int v) {
+                                   if (v == input_) return;
+                                   release();
+                                   input_ = v;
+                                   open();
+                                 }));
+    std::vector<std::string> notes;
+    for (int n = LO; n <= HI; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("Note", notes, [this] { return note_ - LO; }, [this](int v) {
+      note_ = LO + v;
+      good_ = 0;
+    }))->showIf([this] { return tuning_; });
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    open();
+  }
+  void leave(Ui &) override { release(); }
+  bool holdsJack() const override { return tuning_; }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    mon_ = ui_.host().monitor(input_);
+    if (tuning_) tuneView(c, l, y);
+    if (!tuning_) holdView(c, l, y);  // also right after the start
+    c.hline(0, y + 130, Canvas::W, col::LINE);
+    return 133;
+  }
+
+ private:
+  static constexpr int LO = 24, HI = 96;
+  static constexpr int STEADY = 12;  // readings of 0.25 s: 3 s
+
+  // The voltage this note has when you play it, so the oscillator stays in tune for playing too
+  float volts() const {
+    UiHost &h = ui_.host();
+    const float v = (note_ - h.voctZeroNote(input_)) / 12.0f;
+    return std::min(voctcode::maxVolts(h.bipolar()), std::max(voctcode::minVolts(h.bipolar()), v));
+  }
+
+  void tuneView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Input &in = l.in[input_];
+    c.text(8, y + 4, "Tune oscillator " + std::to_string(input_ + 1) + " to " + noteName(note_) + " with its knob", col::TEXT);
+    off_ = 1e6f;
+    if (l.drift[input_].external) {  // MIDI or a sequencer still has the jack
+      c.text(8, y + 32, "waiting for the V/oct jack ...", col::DIM);
+      return;
+    }
+    // The hold loop adds the correction table (vcotable.h) to its voltage, so tune with it as well
+    const float v = volts(), out = v + (ui_.host().voctLinState(input_) == 3 ? ui_.host().voctLin(input_, v) : 0);
+    if (out != out_) {
+      ui_.host().trimVolts(input_, out_ = out);
+      good_ = 0;
+    }
+    if (!in.valid || in.hz <= 0) {
+      good_ = 0;
+      c.text(8, y + 32, std::string("no signal on input ") + (input_ ? "R" : "L"), col::WARN);
+      return;
+    }
+    const float midi = 69 + 12 * std::log2(in.hz / 440.0f);
+    off_ = (midi - note_) * 100;
+    const uint16_t cc = std::fabs(off_) <= 5 ? col::GOOD : std::fabs(off_) < 50 ? col::WARN : col::BAD;
+    c.text(8, y + 28, noteName((int)std::lround(midi)), col::TEXT, Font::Big);
+    if (std::fabs(off_) < 1200) c.text(110, y + 28, fmt("%+.1f ct", off_), cc, Font::Big);
+    else c.text(110, y + 36, fmt("%+.1f octaves off", off_ / 1200), cc);
+    const int mid = Canvas::W / 2, half = 140;  // the ends are 50 cents away
+    const int x = mid + (int)std::lround(std::min(50.0f, std::max(-50.0f, off_)) / 50 * half);
+    c.hline(mid - half, y + 76, 2 * half + 1, col::LINE);
+    c.vline(mid, y + 70, 13, col::DIM);
+    c.fillRect(x - 1, y + 70, 3, 13, cc);
+    c.text(8, y + 98, "starts by itself: 3 s within 5 cents", col::DIM);
+    if (in.seq != seq_) {
+      seq_ = in.seq;
+      good_ = std::fabs(off_) <= 5 ? good_ + 1 : 0;
+      if (good_ >= STEADY) start();
+    }
+  }
+
+  void holdView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Drift &d = l.drift[input_];
+    if (!mon_.on()) {
+      c.text(8, y + 4, "The monitor of oscillator " + std::to_string(input_ + 1) + " has stopped:", col::WARN);
+      c.text(8, y + 22, "something else uses its V/oct jack.", col::DIM);
+      return;
+    }
+    const uint32_t s = mon_.seconds();
+    c.text(8, y + 2, "Osc " + std::to_string(input_ + 1) + " kept on " + noteName(mon_.note()), col::TEXT);
+    c.text(Canvas::W - 8, y + 2, s < 3600 ? fmt("%.0f min", s / 60) : s < 172800 ? fmt("%.1f hours", s / 3600.0f) : fmt("%.1f days", s / 86400.0f),
+           col::DIM, Font::Small, Align::Right);
+    std::string why;
+    if (d.noResponse) why = "V/oct has no effect: check the cable";
+    else if (!d.signal) why = "no signal: waiting";
+    else if (std::fabs(d.errCents) > 100) why = "more than 100 ct off: tune again";
+    else if (d.clamped) why = "correction at its limit: tune again";
+    if (!mon_.ready()) {
+      c.text(8, y + 30, why.empty() ? "measuring the start ..." : why, why.empty() ? col::DIM : col::WARN);
+      return;
+    }
+    c.text(8, y + 20, fmt("%+.1f ct", mon_.drift()), col::TEXT, Font::Big);
+    c.text(150, y + 20, "drift since tuning", col::DIM);
+    c.text(150, y + 36, fmt("%+.1f", mon_.low()) + " to " + fmt("%+.1f ct", mon_.high()), col::DIM);
+    graph(c, y + 58, 50);
+    c.text(8, y + 112, why.empty() ? fmt("after correction: %+.1f ct off", d.errCents) : why, why.empty() ? col::DIM : col::WARN);
+  }
+
+  // All of it since the start. The scale follows the largest drift (at least 5 cents).
+  void graph(Canvas &c, int y, int h) {
+    const float full = std::max(5.0f, std::ceil(std::max(-mon_.low(), mon_.high()) / 5) * 5);
+    const int x0 = 44, w = Canvas::W - x0 - 8, mid = y + h / 2;
+    c.hline(x0, mid, w, col::LINE);
+    c.text(4, y - 4, fmt("+%.0f", full), col::DIM, Font::Small);
+    c.text(4, y + h - 12, fmt("-%.0f", full), col::DIM, Font::Small);
+    int before = mid;
+    for (int i = 0; i < mon_.points(); i++) {
+      const int at = mid - (int)std::lround(std::min(full, std::max(-full, mon_.point(i))) / full * (h / 2));
+      const int x = x0 + i * w / OscMon::POINTS, next = x0 + (i + 1) * w / OscMon::POINTS;
+      if (i) c.vline(x, std::min(before, at), std::abs(at - before) + 1, col::ACCENT);
+      c.hline(x, at, next - x, col::ACCENT);
+      before = at;
+    }
+  }
+
+  void open() {
+    mon_ = ui_.host().monitor(input_);
+    if (!mon_.on()) take();
+  }
+  void take() {  // borrow the V/oct jack, as the calibration does
+    VoctFunc &f = ui_.settings().voct[input_];
+    if (f != VoctFunc::Drift) {
+      tookFrom_[input_] = f;
+      f = VoctFunc::Drift;
+      ui_.changed();
+    }
+    if (mon_.on()) note_ = mon_.note();
+    ui_.host().tunerOpen(input_);
+    tuning_ = true;
+    good_ = 0;
+    out_ = NAN;
+    off_ = 1e6f;
+  }
+  void start() {
+    ui_.host().monitorStart(input_, note_, volts());
+    tuning_ = false;
+    mon_ = ui_.host().monitor(input_);
+  }
+  void release() {  // left while still tuning: everything back as it was
+    if (!tuning_) return;
+    tuning_ = false;
+    ui_.host().trimVolts(input_, NAN);
+    ui_.host().tunerClose(input_, 0);
+    restoreFunc();
+  }
+  void restoreFunc() {
+    VoctFunc &f = ui_.settings().voct[input_], &old = tookFrom_[input_];
+    if (old != VoctFunc::Drift && f == VoctFunc::Drift) {
+      f = old;
+      ui_.changed();
+    }
+    old = VoctFunc::Drift;
+  }
+
+  Ui &ui_;
+  OscMon mon_;  // a copy, refreshed for every picture
+  VoctFunc tookFrom_[2] = {VoctFunc::Drift, VoctFunc::Drift};
+  int input_ = 0, note_ = 60, good_ = 0;
+  uint32_t seq_ = 0;
+  bool tuning_ = false;
+  float off_ = 1e6f, out_ = NAN;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
@@ -1822,6 +2010,7 @@ class TunerPage : public Page {
     good_ = 0;
     ui.host().tunerOpen(input_);
   }
+  bool holdsJack() const override { return true; }
   void leave(Ui &ui) override {
     ui.host().tunerLeds(-1);
     // Tuned to the note? Then the drift loop holds exactly that note from now on.
@@ -2211,6 +2400,7 @@ class PatchesPage : public ListPage {
     if (sel_ < 0 || sel_ >= (int)list_.size()) return;
     if (list_[sel_].index == TOOL_CAL) return ui.push(ui.calPage());
     if (list_[sel_].index == TOOL_SWEEP) return ui.push(ui.sweepPage());
+    if (list_[sel_].index == TOOL_MONITOR) return ui.push(ui.monitorPage());
     ui.host().patchLoad(list_[sel_]);
     msg_ = "loading " + list_[sel_].name.substr(0, 22);
   }
@@ -2260,13 +2450,14 @@ class PatchesPage : public ListPage {
     if (cat_ == "Utilities") {
       some.push_back({"VCO calibration", cat_, true, TOOL_CAL});
       some.push_back({"Piano sweep", cat_, true, TOOL_SWEEP});
+      some.push_back({"Oscillator monitor", cat_, true, TOOL_MONITOR});
     }
     for (const auto &e : list_)
       if (e.cat == cat_) some.push_back(e);
     list_.swap(some);
   }
   // The "index" of the lines that open a page instead of loading a patch (saved patches are -1)
-  static constexpr int TOOL_CAL = -2, TOOL_SWEEP = -3;
+  static constexpr int TOOL_CAL = -2, TOOL_SWEEP = -3, TOOL_MONITOR = -4;
   std::vector<UiHost::PatchEntry> list_;
   std::string active_, msg_, cat_;
 };
@@ -2283,7 +2474,7 @@ class BankPage : public ListPage {
   void enter(Ui &ui) override {
     const auto all = ui.host().patchList();
     for (auto &r : rows_) {
-      r.second = r.first == "Utilities" ? 2 : 0;  // the calibration and the piano sweep
+      r.second = r.first == "Utilities" ? 3 : 0;  // calibration, piano sweep, oscillator monitor
       for (const auto &e : all) r.second += e.cat == r.first;
     }
   }
@@ -2542,10 +2733,12 @@ void Ui::build() {
 
   cal_ = make(std::make_unique<CalPage>(*this));
   sweep_ = make(std::make_unique<SweepPage>(*this));
+  monitor_ = make(std::make_unique<MonitorPage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
   tuning.add(std::make_unique<Link>("Tuner", tuner_));
   tuning.add(std::make_unique<Link>("VCO calibration", cal_));
   tuning.add(std::make_unique<Link>("Piano sweep", sweep_));
+  tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
   // The switch can't be read by the ESP, so tell the module where it stands
@@ -2611,8 +2804,8 @@ void Ui::showOutput(int cv) {
   home();
   static_cast<HomePage *>(home_)->show(cv);
 }
-void Ui::openTool(bool sweep) {
-  Page *p = sweep ? sweep_ : cal_;
+void Ui::openTool(Tool t) {
+  Page *p = t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);

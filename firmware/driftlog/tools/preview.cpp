@@ -17,6 +17,10 @@ class FakeHost : public UiHost {
   void driftSetMode(int, int) override {}
   void trimVolts(int, float v) override { trimV = v; }
   float trimV = 0;
+  OscMon mon[2];
+  void monitorStart(int i, int note, float) override { mon[i].start(note); }
+  void monitorStop(int i) override { mon[i].stop(); }
+  OscMon monitor(int i) override { return mon[i]; }
   void calMute(bool) override {}
   void driftSetQuant(int, float, float) override {}
   void driftLock(int) override {}
@@ -240,7 +244,7 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
     save(c, dir + "09_menu_" + std::to_string(k) + ".ppm");
   }
-  open(TUNING, 4);
+  open(TUNING, 5);
   ui.draw(c, l);
   save(c, dir + "09_menu_voct.ppm");
   open(PATCHES);
@@ -287,7 +291,7 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "14_vco_cal.ppm");
-  open(TUNING, 3);  // pitch hold / quantize
+  open(TUNING, 4);  // pitch hold / quantize
   l.drift[0].mode = 2;
   ui.draw(c, l);
   ui.draw(c, l);
@@ -378,7 +382,7 @@ int main(int argc, char **argv) {
   ui.home();
   l.drift[0].external = false;
   l.bipolar = true;
-  ui.openTool(true);
+  ui.openTool(Ui::Tool::Sweep);
   host.trimV = 0;
   l.in[0] = {true, 263.0f, 2.0f, 999};
   ui.draw(c, l);
@@ -404,6 +408,22 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "38_sweep_check.ppm");
+  // v3.37: the oscillator monitor, while tuning and after nine hours
+  ui.openTool(Ui::Tool::Monitor);
+  l.in[0] = {true, 262.6f, 2.0f, 4000};
+  ui.draw(c, l);
+  save(c, dir + "39_monitor_tune.ppm");
+  l.in[0].hz = 261.7f;
+  for (int k = 0; k < 14; k++) {
+    l.in[0].seq++;
+    ui.draw(c, l);
+  }
+  if (!host.mon[0].on()) printf("the monitor did NOT start by itself\n");
+  for (int k = 0; k < 9 * 3600; k++) host.mon[0].add(0.1f, -(7 * (1 - std::exp(-k / 6000.0f)) + 1.5f * std::sin(k / 2500.0f)) / 1200);
+  l.drift[0].signal = true;
+  l.drift[0].errCents = 0.1f;
+  ui.draw(c, l);
+  save(c, dir + "40_monitor.ppm");
   ui.home();
   ui.menu();
   ui.turn(-40);

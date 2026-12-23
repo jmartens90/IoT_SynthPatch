@@ -584,7 +584,7 @@ void begin(WebServer &server) {
   // v3.25 drum recording. POST = the Record button. GET = "state beat takes": state 0 = no, 1 = waits
   // for the downbeat, 2 = records; takes counts up when a new pattern is ready. Tiny on purpose.
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
-    ui_task::requestTool(srv->arg("sweep") == "1");
+    ui_task::requestTool(srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

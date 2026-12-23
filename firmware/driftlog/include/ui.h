@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "canvas.h"
+#include "oscmon.h"
 #include "patch.h"
 #include "vcotable.h"
 #include "voctcode.h"
@@ -112,6 +113,10 @@ class UiHost {
   virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual bool saveSweep(int input, const std::string &csv, bool check) = 0;  // v3.30: the logfile of oscillator 0 / 1
+  // v3.37 oscillator monitor (oscmon.h): hold `note` from now on, with `volts` on the V/oct jack
+  virtual void monitorStart(int input, int note, float volts) = 0;
+  virtual void monitorStop(int input) = 0;
+  virtual OscMon monitor(int input) = 0;
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
   virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
@@ -260,6 +265,7 @@ class Page {
   virtual void enter(Ui & /*ui*/) {}                // the page was opened
   virtual void leave(Ui & /*ui*/) {}                // the page was closed
   virtual bool keepAwake() const { return false; }  // true = the screen may not go off by itself
+  virtual bool holdsJack() const { return false; }  // true = pauses a drift loop: close it when the screen goes off
 };
 
 // A list of items with a cursor. Child classes can draw a live header above the list.
@@ -304,7 +310,8 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  void openTool(bool sweep);  // from the web page: the VCO calibration (v3.29) or the piano sweep (v3.30)
+  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor };
+  void openTool(Tool t);  // from the web page
   void showOutput(int cv);  // v3.23: straight to the home page of CV 1..8 (0..7)
 
   void draw(Canvas &c, const UiLive &l);
@@ -322,6 +329,7 @@ class Ui {
   Page *bankPage() const { return bank_; }
   Page *calPage() const { return cal_; }
   Page *sweepPage() const { return sweep_; }
+  Page *monitorPage() const { return monitor_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
   Page *samplesPage() const { return samples_; }
@@ -338,7 +346,8 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr;
+       *samples_ = nullptr, *bank_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *monitor_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

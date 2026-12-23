@@ -148,6 +148,9 @@ class FirmwareHost : public UiHost {
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
   voctcode::Code voctCode(int input, float v) override { return voct::codeFor(input, v); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
+  void monitorStart(int input, int note, float v) override { tuner::tuners[input].startMonitor(note, v); }
+  void monitorStop(int input) override { tuner::tuners[input].stopMonitor(); }
+  OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
   void calMute(bool on) override { modengine::setCalMute(on); }
   void tunerLeds(int mask) override {
     if (mask == leds_) return;
@@ -236,8 +239,8 @@ std::vector<uint8_t> *FirmwareHost::qrOut = nullptr;
 int FirmwareHost::qrSize = 0;
 static FirmwareHost host;
 
-static volatile uint8_t toolWanted = 0;  // 1 = calibration, 2 = piano sweep
-void requestTool(bool sweep) { toolWanted = sweep ? 2 : 1; }
+static volatile uint8_t toolWanted = 0;  // a Ui::Tool
+void requestTool(int tool) { toolWanted = (uint8_t)tool; }
 
 // ---------------------------------------------------------------- screen on / off
 void setScreen(bool on) {
@@ -477,7 +480,7 @@ static void task(void *) {
       toolWanted = 0;
       setScreen(true);
       lastInputMs = now;
-      ui.openTool(tool == 2);
+      ui.openTool((Ui::Tool)tool);
     }
     if (homeDown) {
       homeDownMs = now;
@@ -491,7 +494,7 @@ static void task(void *) {
 
     if (!screenOn) {
       // Don't leave the tuner open in the dark: it pauses a drift loop.
-      if (ui.current() == ui.tunerPage()) ui.home();
+      if (ui.current()->holdsJack()) ui.home();
       // Any touch wakes the screen. That touch is used up, so you never change a value blind.
       if (anything && !homeDown) setScreen(true);
       if (encPress) encIgnore = true;  // this push only woke the screen

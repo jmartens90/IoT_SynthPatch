@@ -128,6 +128,10 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 - **Home**: one output at a time, big: CV1..CV8 (left to right on the panel: J10 J14 J12 J16 J11 J15 J13 J17), then V/oct A and B. CV outputs show their mode,
   a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
   Turn = next output, push = its settings.
+- **Oscillator monitor** (v3.37, Patch bank > Utilities, Menu > Tuning, or the web page): asks you to tune an
+  oscillator to a note, then holds it there and shows the drift since tuning (lowest, highest, graph). Keeps
+  running after you leave the page and after a power cut, until something else uses that V/oct jack. The data
+  log records as always. Maths in `include/oscmon.h`.
 - **Menu** (v3.36, 7 lines): Start / Stop, Patches, and five folders:
   *Sequencers* (sequencer 1 and 2, drum sequencer, samples), *MIDI and clock* (MIDI, clock, key / scale),
   *Controls* (buttons, gate inputs), *Tuning* (tuner, VCO calibration, piano sweep, pitch hold, and

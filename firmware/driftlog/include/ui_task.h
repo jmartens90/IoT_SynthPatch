@@ -16,7 +16,7 @@ patch::Settings settings();      // a copy of the current settings
 // From the web page (another task): replace the patch part of the settings (outputs, V/oct,
 // MIDI, clock, sequencer). The ui task applies it at its next frame; screen/WiFi stay as they are.
 void requestPatch(const patch::Settings &s);
-void requestTool(bool sweep);  // open the VCO calibration (v3.29) or the piano sweep (v3.30) on the screen
+void requestTool(int tool);  // open a tool on the screen: 1 VCO calibration, 2 piano sweep, 3 oscillator monitor
 // The settings to edit from the web: a patch sent but not applied yet, else the current ones.
 patch::Settings settingsForEdit();
 void settingsForEdit(patch::Settings &out);  // the same, into a place of your own (it is 2 KB)
