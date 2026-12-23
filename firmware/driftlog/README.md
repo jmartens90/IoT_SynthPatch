@@ -128,10 +128,7 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 - **Home**: one output at a time, big: CV1..CV8 (left to right on the panel: J10 J14 J12 J16 J11 J15 J13 J17), then V/oct A and B. CV outputs show their mode,
   a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
   Turn = next output, push = its settings.
-- **Oscillator monitor** (v3.37, Patch bank > Utilities, Menu > Tuning, or the web page): asks you to tune an
-  oscillator to a note, then holds it there and shows the drift since tuning (lowest, highest, graph). Keeps
-  running after you leave the page and after a power cut, until something else uses that V/oct jack. The data
-  log records as always. Maths in `include/oscmon.h`.
+- **Oscillator monitor**: see v3.41 below.
 - **Menu** (v3.36, 7 lines): Start / Stop, Patches, and five folders:
   *Sequencers* (sequencer 1 and 2, drum sequencer, samples), *MIDI and clock* (MIDI, clock, key / scale),
   *Controls* (buttons, gate inputs), *Tuning* (tuner, VCO calibration, piano sweep, pitch hold, and
@@ -404,3 +401,27 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
   per turn of the record) and Tape (random plus a fast shake). It has inputs for the signal and the depth.
 - Patch **Vinyl Pad**: two MIDI voices, each through its own Wobble to V/oct; the mod wheel makes it deeper.
 - A module that passes on a pitch (Quantizer, Wobble) can go below 0 V in every slot, not only in 3, 4, 7 and 8.
+
+## v3.41: a clean patch bank, patching styles, a new oscillator monitor
+
+- The built-in patches are gone, except **Clock Hub** and **Clock Divider** (the old ones are in git: 3.40,
+  `include/presets.h`). New ones are added one at a time. The first is **Round Bass**. Your own saved patches stay.
+- **Patching styles** (`STYLES` in `include/presets.h`): a fixed way to plug the cables in, so you can change
+  patches without touching a cable. Patches can be sorted by type or by style, on the web page and on the module
+  (Patch bank > Sorted by); "Which cables" shows the list. A saved patch has its style in the file: `meta.style=`.
+
+  | | Two oscillators | Mono + drums | Tuning |
+  |---|---|---|---|
+  | V/oct A | oscillator 1 | oscillator | oscillator 1 |
+  | V/oct B | oscillator 2 | mixer (samples) | oscillator 2 |
+  | CV 1, 2 | VCA 1, 2 | CV 1: VCA | |
+  | CV 3, 4 | FM of oscillator 1, 2 | | |
+  | CV 5 | filter cutoff | | |
+  | Gates | open | drums 1-8 | |
+  | IN L, R | | | sound of oscillator 1, 2 |
+
+- VCO calibration, piano sweep and oscillator monitor are functions, not patches: Menu > Tuning, or the **Tools** tab.
+- **Oscillator monitor** (`include/oscmon.h`): on or off, for both oscillators. It only listens. When a pitch has been
+  stable for 5 s it shows the closest note, how far off it is, and the drift from then on. "Warn above" gives a
+  message on the module's screen and the web page when a note is further off than that many cents.
+  REST: `GET /api/monitor`, `POST /api/monitor?on=1&limit=10`.

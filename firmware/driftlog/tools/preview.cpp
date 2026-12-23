@@ -18,8 +18,8 @@ class FakeHost : public UiHost {
   void trimVolts(int, float v) override { trimV = v; }
   float trimV = 0;
   OscMon mon[2];
-  void monitorStart(int i, int note, float) override { mon[i].start(note); }
-  void monitorStop(int i) override { mon[i].stop(); }
+  void monitorSet(int i, bool on, float limit) override { mon[i].setLimit(limit), mon[i].setOn(on); }
+  void monitorRestart(int i) override { mon[i].restart(); }
   OscMon monitor(int i) override { return mon[i]; }
   void calMute(bool) override {}
   void driftSetQuant(int, float, float) override {}
@@ -82,8 +82,9 @@ class FakeHost : public UiHost {
   }
   std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
   std::vector<PatchEntry> patchList() override {
-    return {{"My bass", "Saved", false, -1}, {"Live set", "Saved", false, -1, 1}, {"Drum Machine", "Drums", true, 14, 0},
-            {"Euclid Polyrhythm", "Rhythmic", true, 15}, {"Sample Pads", "Drums", true, 12}};
+    return {{"My bass", "Saved", "Two oscillators", false, -1}, {"Live set", "Saved", "", false, -1, 1},
+            {"Round Bass", "Bass", "Two oscillators", true, 0, 0}, {"Clock Hub", "Utilities", "", true, 1},
+            {"Clock Divider", "Utilities", "", true, 2}};
   }
   void patchToggleInList(const PatchEntry &) override {}
   bool bipolar() override { return true; }
@@ -91,7 +92,7 @@ class FakeHost : public UiHost {
   void setVoctOctave(int o, int v) override { oct[o] = v; }
   int oct[2] = {0, 0};
   void patchLoad(const PatchEntry &) override {}
-  std::string patchActive() override { return "Drum Machine *"; }
+  std::string patchActive() override { return "Round Bass *"; }
   void wifiForget(const std::string &) override {}
   void wifiAdd(const std::string &, const std::string &) override {}
   void wifiScan() override {}
@@ -371,11 +372,18 @@ int main(int argc, char **argv) {
   ui.press();
   ui.draw(c, l);
   save(c, dir + "30_bank.ppm");
-  ui.turn(20);
+  ui.press();  // sort by patching style instead
+  ui.draw(c, l);
+  save(c, dir + "31_bank_style.ppm");
+  ui.turn(1);
   ui.press();
   ui.draw(c, l);
-  save(c, dir + "31_utilities.ppm");
+  save(c, dir + "48_style_patches.ppm");
+  ui.turn(-9);
   ui.press();
+  ui.draw(c, l);
+  save(c, dir + "49_style_cables.ppm");
+  ui.openTool(Ui::Tool::Calibration);
   ui.draw(c, l);
   save(c, dir + "32_calibration.ppm");
   // v3.30: the piano sweep, halfway and at the end, on an oscillator that is a little too wide
@@ -408,23 +416,28 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "38_sweep_check.ppm");
-  // v3.37: the oscillator monitor, while tuning and after nine hours
+  // v3.41: the oscillator monitor: off, one oscillator after nine hours and one that waits, and a warning
   ui.openTool(Ui::Tool::Monitor);
-  l.in[0] = {true, 262.6f, 2.0f, 4000};
   ui.draw(c, l);
-  save(c, dir + "39_monitor_tune.ppm");
-  if (host.trimV != 0) printf("the monitor does NOT tune at 0 V\n");
-  l.in[0].hz = 261.7f;
-  for (int k = 0; k < 14; k++) {
-    l.in[0].seq++;
-    ui.draw(c, l);
+  save(c, dir + "39_monitor_off.ppm");
+  ui.press(), ui.turn(1), ui.press();
+  ui.turn(1), ui.press();
+  for (int k = 0; k < 12; k++) ui.turn(1);  // one by one: a fast turn takes bigger steps
+  ui.press();
+  if (!host.mon[1].on() || host.mon[1].limit() != 12) printf("the monitor is NOT on with a limit of 12 ct\n");
+  for (int k = 0; k < 9 * 3600; k++) {
+    const float d = 14 * (1 - std::exp(-k / 6000.0f)) + 1.5f * std::sin(k / 2500.0f);
+    host.mon[0].add(261.626f * std::pow(2.0f, d / 1200), 0);
   }
-  if (!host.mon[0].on()) printf("the monitor did NOT start by itself\n");
-  for (int k = 0; k < 9 * 3600; k++) host.mon[0].add(0.1f, -(7 * (1 - std::exp(-k / 6000.0f)) + 1.5f * std::sin(k / 2500.0f)) / 1200);
-  l.drift[0].signal = true;
-  l.drift[0].errCents = 0.1f;
+  for (int k = 0; k < 8; k++) host.mon[1].add(k < 6 ? 131.2f : 160.0f, 0);
   ui.draw(c, l);
   save(c, dir + "40_monitor.ppm");
+  ui.home();
+  for (int i = 0; i < 2; i++) l.drift[i].monNote = host.mon[i].note(), l.drift[i].monDev = host.mon[i].deviation();
+  ui.warn(1);
+  ui.draw(c, l);
+  save(c, dir + "47_monitor_warning.ppm");
+  ui.press();  // only closes the warning
   ui.home();
   ui.menu();
   ui.turn(-40);

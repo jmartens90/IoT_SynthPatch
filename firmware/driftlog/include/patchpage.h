@@ -135,6 +135,7 @@ h3.lnk,.lnk{cursor:pointer}
 .card{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px;position:relative}
 .card.act{box-shadow:inset 0 0 0 2px var(--hi)}.card h3{margin:0 0 4px;font:700 17px var(--serif)}
 .card .cat{font-size:10px;letter-spacing:2px;color:var(--hi);text-transform:uppercase}
+.cables>div{display:flex;flex-wrap:wrap;gap:4px 18px;margin-bottom:12px;font-size:13px}.cables p{margin:0 0 6px}.cables .open{color:var(--dim)}
 .card .mini,#detail .mini{display:flex;gap:3px;margin:8px 0}.card .mini div,#detail .mini div{flex:1;height:38px;background:var(--panel2);display:flex;flex-direction:column;align-items:center;justify-content:center;font-size:9px;border-bottom:3px solid var(--c);border-radius:3px}
 .card .mini div svg,#detail .mini div svg{width:22px;height:16px}
 .card .vo{display:flex;gap:6px;font-size:11px;color:var(--dim);margin:6px 0}.card .vo b{color:var(--txt);font-weight:600}
@@ -145,7 +146,7 @@ canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
-<nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="/">Drift log</a></nav>
+<nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="#tools" id="ttools">Tools</a><a href="/">Drift log</a></nav>
 <button id="runBtn" style="align-self:center" onclick="runSeq()" title="Stops or starts the clock: both sequencers, the drums and everything that follows the clock">Stop</button><div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click in the sound of the samples"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <section id="rack">
@@ -179,22 +180,22 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  The first Drum pattern module has four more outputs along its bottom: patch them into the pads of Drum samples.</p>
 </section>
 <section id="patches">
- <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px"> <select id="newCat"></select>
-  <button class="pri" onclick="save($('newName').value,$('newCat').value)">Save current as</button>
+ <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px"> <select id="newCat" title="type"></select> <select id="newSty" title="patching style"></select>
+  <button class="pri" onclick="save($('newName').value,$('newCat').value,$('newSty').value)">Save current as</button>
   <button onclick="newPatch()">New (default voice)</button>
   <button onclick="dlAll()">Download all</button>
   <label class="hint">Upload patch files <input type="file" id="up" multiple accept=".txt" style="width:auto"></label></div>
  <div class="setl"><b>Patch list</b> <span class="hint">The Next patch and Previous patch buttons walk through this list in this order. Empty = through all patches.</span>
   <ol id="setl"></ol>
   <div class="row"><button onclick="stepPatch(-1)">&#8592; Previous</button><button class="pri" onclick="stepPatch(1)">Next &#8594;</button>
-   <button onclick="demoList()">Fill with a demo set</button><button onclick="saveList([])">Empty the list</button>
+   <button onclick="saveList([])">Empty the list</button>
    <span class="hint">panel button for "Next patch"</span><select id="nextBtn" onchange="setNextBtn(+this.value)"></select></div></div>
+ <div class="row"><span class="hint">Sort by</span><div class="seg" id="sortBy"></div></div>
  <div class="seg cats" id="cats"></div>
  <div id="plist"></div>
- <h2>Presets</h2>
- <div id="presets"></div>
  <p class="hint">A patch = the 8 modules, their gates and cables, the V/oct jacks, MIDI, clock and sequencer. Screen, WiFi and VCO calibration stay with the module. Patch files are plain text ("name=value" per line).</p>
 </section>
+<section id="tools"><h2>For the oscillators. Patching style "Tuning": V/oct A and B to the oscillators, their sound to IN L and IN R.</h2><div class="cards" id="toolcards"></div></section>
 </main>
 <div id="seqdlg"><div class="wide"><div class="dlgtop"><div class="seg" id="seqTabs"></div><span style="flex:1"></span><button onclick="closeSeq()">Close</button></div>
 <div id="seq">
@@ -532,7 +533,7 @@ async function starterKit(){if(!SMP||!SMP.sd)return toast('There is no SD card i
  try{for(const [name,[dur,fn]] of Object.entries(kit())){if(have.includes(name.toLowerCase()))continue;  // never write over a file of yours
   $('smpInfo').textContent='making '+name;const len=Math.round(dur*RATE),x=Float32Array.from({length:len},(_,i)=>fn(i/RATE)*Math.min(1,(len-1-i)/100));await upOne(name,x);n++;}
  }catch(e){toast(e.message);}
- await loadSmp();if(n)toast(`${n} drum sounds added. The presets "Sample Pads" and "Sample Groove" use them.`);}
+ await loadSmp();if(n)toast(`${n} drum sounds added. Put them on the pads below.`);}
 function adcPanel(ch){return `<div class="mod" style="--c:var(--fix)"><div class="bar"></div><div class="mh"><b>AUDIO IN ${ch?'R':'L'}</b><i class="led" id="al${ch}"></i><span class="rng">${ch?'J28':'J26'}</span></div>
  <div style="font-size:22px;margin:12px 0 2px" id="af${ch}">&ndash;</div><div class="hint" id="an${ch}"></div>
  <div class="jack"><span>level</span><div class="meter"><i id="am${ch}" style="--c:var(--fix);left:0"></i></div></div>
@@ -1121,7 +1122,7 @@ async function tick(){try{const ac=new AbortController(),t=setTimeout(()=>ac.abo
   for(const m of [$('mt'+i),$('cmt'+i)])if(m){const z=BIP[i]?50:0,p=(v-lo(i))/(hi(i)-lo(i))*100;m.style.left=Math.min(z,p)+'%';m.style.width=Math.abs(p-z)+'%';}
   const j=$('jl'+i);if(j)j.style.fill=f>0.05?(v<0?cssv('--bad'):MHEX[val(i,'mode')]):cssv('--raise2');
   if($('rack').style.display!='none'){drawScope(i);drawScope(i,'c');}}
- drawSw3();drawOct(S.voct_octave);drawZero();if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
+ monWarn(S.mon);drawSw3();drawOct(S.voct_octave);drawZero();if(S.drum_takes!==undefined){await recTake(S.drum_takes);if(S.rec&&!REC[0])recPoll();}
  for(let g=0;g<8;g++){const e=$('pl_g'+g);if(e)e.setAttribute('fill',gt>>g&1?CT:'none');const l=$('gi'+g);if(l)l.classList.toggle('on',!!(gt>>g&1));
   const pd=$('pd'+g);if(pd)pd.classList.toggle('on',!!((S.smp||0)>>g&1));
   const mb=$('mb'+g);if(mb)mb.classList.toggle('on',!!((S.mutes||0)>>g&1));}
@@ -1186,28 +1187,50 @@ function miniRack(o){let h='<div class="mini">';for(let i=1;i<=8;i++){const m=+(
  const vn=VO,nm=Object.keys(o).filter(k=>/^mod\d\.src$/.test(k)&&+o[k]).length;
  return h+`</div><div class="vo">V/oct A <b>${vn[+(o['voct.a']||0)]}</b> B <b>${vn[+(o['voct.b']||0)]}</b>${nm?` &middot; <b>${nm}</b> cable${nm>1?'s':''}`:''}${o['seq.song']?` &middot; song <b>${o['seq.song']}</b>`:''}</div>`;}
 const CATS=['Bass','Lead','Pad','Rhythmic','Drone','Experimental','Drums','Generative','Utilities'];
-let catFilter=localStorage.cf||'All',PL=null,PT=[],PR=[];
-function catBar(){$('cats').innerHTML=['All',...CATS].map(c=>`<span class="${c==catFilter?'on':''}" onclick="setCat('${c}')">${c}</span>`).join('');
- $('newCat').innerHTML=CATS.map(c=>`<option>${c}</option>`).join('');}
+// v3.41 STY = the patching styles from the module: [{name, about, cables:[[jack, to]]}]
+let catFilter=localStorage.cf||'All',sortBy=localStorage.sb||'type',PL=null,PT=[],PR=[],STY=[];
+const NOSTY='No fixed cables',groupsOf=()=>sortBy=='style'?[...STY.map(s=>s.name),NOSTY]:[...CATS,'Other'];
+const groupOf=it=>sortBy=='style'?(STY.some(s=>s.name==it.style)?it.style:NOSTY):CATS.includes(it.cat)?it.cat:'Other';
+function catBar(){if(catFilter!='All'&&!groupsOf().includes(catFilter))catFilter='All';
+ $('sortBy').innerHTML=[['type','Type'],['style','Patching style']].map(([k,t])=>`<span class="${k==sortBy?'on':''}" onclick="setSort('${k}')">${t}</span>`).join('');
+ $('cats').innerHTML=['All',...groupsOf().filter(c=>c!='Other')].map(c=>`<span class="${c==catFilter?'on':''}" onclick="setCat('${c}')">${c}</span>`).join('');
+ const keep=[$('newCat').value,$('newSty').value];$('newCat').innerHTML=CATS.map(c=>`<option>${c}</option>`).join('');
+ $('newSty').innerHTML=`<option value="">no fixed cables</option>`+STY.map(s=>`<option>${s.name}</option>`).join('');if(keep[0])$('newCat').value=keep[0];$('newSty').value=keep[1];}
+function setSort(k){sortBy=localStorage.sb=k;catFilter=localStorage.cf='All';catBar();drawCards();}
 function setCat(c){catFilter=localStorage.cf=c;catBar();drawCards();}
-// Cards, grouped by category (a patch without one goes under "Other")
-function grouped(items,card){const by={};items.forEach((it,k)=>{const c=CATS.includes(it.cat)?it.cat:'Other';if(catFilter!='All'&&c!=catFilter)return;(by[c]=by[c]||[]).push(card(it,k));});
- return [...CATS,'Other'].filter(c=>by[c]).map(c=>`<div class="grp-h">${c}</div><div class="cards">${by[c].join('')}</div>`).join('')||'<p class="hint">nothing in this category yet</p>';}
-function drawCards(){if(PL){const items=PL.list.map((p,k)=>({name:p.name,cat:parsePatch(PT[k])['meta.category'],o:parsePatch(PT[k])}));
-  $('plist').innerHTML=PL.list.length?grouped(items,it=>`<div class="card${it.name===PL.active?' act':''}"><div class="cat">${it.cat||'no category'}</div><h3 class="lnk" onclick="patchDetail(PL.list[${PL.list.findIndex(p=>p.name==it.name)}].name,PT[${PL.list.findIndex(p=>p.name==it.name)}])">${it.name}</h3><div class="lnk" onclick="patchDetail(PL.list[${PL.list.findIndex(p=>p.name==it.name)}].name,PT[${PL.list.findIndex(p=>p.name==it.name)}])">${miniRack(it.o)}</div>
-   <div class="btns"><button onclick="patchDetail(PL.list[${PL.list.findIndex(p=>p.name==it.name)}].name,PT[${PL.list.findIndex(p=>p.name==it.name)}])">Details</button><button class="pri" onclick="load('${it.name}')">Load</button><button onclick="save('${it.name}')">Overwrite</button>
-   <select onchange="recat('${it.name}',this.value)" title="category"><option value="">category&hellip;</option>${CATS.map(c=>`<option${c==it.cat?' selected':''}>${c}</option>`).join('')}</select>
-   <a href="/api/patches/file?name=${encodeURIComponent(it.name)}" download="${it.name}.txt"><button>&#8595;</button></a>${listBtn(false,it.name)}<button class="bad" onclick="del('${it.name}')">Delete</button></div></div>`)
-  :'<p class="hint">No patches yet: set things up, then "Save current as".</p>';}
- $('presets').innerHTML=grouped([{tool:1,cat:'Utilities'},{tool:2,cat:'Utilities'},{tool:3,cat:'Utilities'},...PR],(p,i)=>p.tool==3?monCard():p.tool==2?sweepCard():p.tool?calCard():`<div class="card"><div class="cat">${p.cat}</div><h3 class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${p.name}</h3><div class="lnk" onclick="presetDetail(${PR.indexOf(p)})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>Patch it:</b> ${p.wiring}</p>
-  <div class="btns"><button class="pri" onclick="preset(${PR.indexOf(p)})">Load</button><button onclick="presetDetail(${PR.indexOf(p)})">Details</button>${listBtn(true,p.name)}</div></div>`);}
-function calCard(){return `<div class="card"><div class="cat">Utilities</div><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
+const cableList=s=>`<div class="cables"><p class="hint">${s.about}</p><div>${s.cables.map(([j,t])=>`<span class="${t=='open'?'open':''}"><b>${j}</b> &rarr; ${t}</span>`).join('')}</div></div>`;
+// All cards in groups: your own patches first, then the built-in ones
+function drawCards(){if(!PL)return;const by={},put=(it,h)=>{const g=groupOf(it);if(catFilter=='All'||g==catFilter)(by[g]=by[g]||[]).push(h);};
+ PL.list.forEach((p,k)=>{const o=parsePatch(PT[k]),it={name:p.name,cat:o['meta.category'],style:o['meta.style']},open=`patchDetail(PL.list[${k}].name,PT[${k}])`;
+  put(it,`<div class="card${p.name===PL.active?' act':''}"><div class="cat">Yours${it.cat?' &middot; '+it.cat:''}${it.style?' &middot; '+it.style:''}</div><h3 class="lnk" onclick="${open}">${p.name}</h3><div class="lnk" onclick="${open}">${miniRack(o)}</div>
+   <div class="btns"><button onclick="${open}">Details</button><button class="pri" onclick="load('${p.name}')">Load</button><button onclick="save('${p.name}')">Overwrite</button>
+   <select onchange="remeta('${p.name}','category',this.value)" title="type"><option value="">type&hellip;</option>${CATS.map(c=>`<option${c==it.cat?' selected':''}>${c}</option>`).join('')}</select>
+   <select onchange="remeta('${p.name}','style',this.value)" title="patching style"><option value="">no fixed cables</option>${STY.map(s=>`<option${s.name==it.style?' selected':''}>${s.name}</option>`).join('')}</select>
+   <a href="/api/patches/file?name=${encodeURIComponent(p.name)}" download="${p.name}.txt"><button>&#8595;</button></a>${listBtn(false,p.name)}<button class="bad" onclick="del('${p.name}')">Delete</button></div></div>`);});
+ PR.forEach((p,k)=>put(p,`<div class="card${p.name===PL.active?' act':''}"><div class="cat">${p.cat}${p.style?' &middot; '+p.style:''}</div><h3 class="lnk" onclick="presetDetail(${k})">${p.name}</h3><div class="lnk" onclick="presetDetail(${k})">${miniRack(parsePatch(p.text))}</div><p>${p.about}</p><p class="hint"><b>${p.style?'Set up':'Patch it'}:</b> ${p.wiring}</p>
+  <div class="btns"><button class="pri" onclick="preset(${k})">Load</button><button onclick="presetDetail(${k})">Details</button>${listBtn(true,p.name)}</div></div>`));
+ $('plist').innerHTML=groupsOf().filter(g=>catFilter=='All'?by[g]||(sortBy=='style'&&g!=NOSTY):g==catFilter).map(g=>{const s=sortBy=='style'&&STY.find(x=>x.name==g);
+  return `<div class="grp-h">${g}</div>${s?cableList(s):''}${by[g]?`<div class="cards">${by[g].join('')}</div>`:`<p class="hint">${g=='Tuning'?'No patches: these cables are for the <a href="#tools">Tools</a> tab.':'no patches here yet'}</p>`}`;}).join('');}
+// ---------------------------------------------------------------- v3.41 the Tools tab
+function drawTools(){$('toolcards').innerHTML=monCard()+calCard()+sweepCard();drawMon();}
+function calCard(){return `<div class="card"><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
   <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
 async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
-function sweepCard(){return `<div class="card"><div class="cat">Utilities</div><h3>Piano sweep</h3><p>Plays all the piano keys the oscillator can reach, measures how far each one is off, and keeps the result in a logfile for that oscillator. Takes about 3 minutes.</p><p class="hint"><b>Patch it:</b> as for the calibration, and do that one first. Start it on the module: it first shows the note at 0 V, so you can tune it. With SW3 at &minus;5..+5 V and 0 V tuned to C4 it plays all 88 keys. Then choose <b>Use as correction</b> on the module, and sweep once more to check it. Keys at the very end of the voltage range are measured and marked, but not used: there the module runs out of volts, not the oscillator.</p>
+function sweepCard(){return `<div class="card"><h3>Piano sweep</h3><p>Plays all the piano keys the oscillator can reach, measures how far each one is off, and keeps the result in a logfile for that oscillator. Takes about 3 minutes.</p><p class="hint"><b>Patch it:</b> as for the calibration, and do that one first. Start it on the module: it first shows the note at 0 V, so you can tune it. With SW3 at &minus;5..+5 V and 0 V tuned to C4 it plays all 88 keys. Then choose <b>Use as correction</b> on the module, and sweep once more to check it. Keys at the very end of the voltage range are measured and marked, but not used: there the module runs out of volts, not the oscillator.</p>
   <div class="btns"><button class="pri" onclick="openSweep()">Open on the module</button><button onclick="getSweep(1)">Logfile VCO 1</button><button onclick="getSweep(2)">Logfile VCO 2</button><button onclick="getSweep(1,1)">Check VCO 1</button><button onclick="getSweep(2,1)">Check VCO 2</button></div></div>`;}
-function monCard(){return `<div class="card"><div class="cat">Utilities</div><h3>Oscillator monitor</h3><p>Asks you to tune an oscillator to a note, then keeps it on that note and shows how far it would have drifted without that. It goes on in the background, also after a power cut, until a patch or a tool uses that V/oct jack.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it, and nothing on its FM input. You can run it for both oscillators at once. The Drift log keeps recording as always, and has the graphs and the CSV file.</p>
-  <div class="btns"><button class="pri" onclick="openMon()">Open on the module</button><a href="/"><button>Drift log</button></a></div></div>`;}
+let MO=null,monT=0;
+function monCard(){return `<div class="card" style="grid-column:1/-1"><h3>Oscillator monitor</h3><p>Listens to both oscillators while you play or leave them on. When a pitch has been stable for 5 seconds it shows how far it is from the closest note, and how much it drifts from then on. It never changes the pitch.</p>
+  <div class="row"><span class="seg" id="monOn"></span> Warn above <input id="monLim" type="number" min="0" max="50" style="width:64px" onchange="setMon('limit='+(+this.value||0))"> ct <span class="hint">0 = never. The warning also comes up on the module's screen.</span></div>
+  <div id="monOut"></div><div class="btns"><button onclick="setMon('restart=1')">Start again from 0</button><button onclick="openMon()">Open on the module</button><a href="/"><button>Drift log</button></a></div></div>`;}
+const ctS=v=>(v>0?'+':'')+v.toFixed(1),durS=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min':s<172800?(s/3600).toFixed(1)+' hours':(s/86400).toFixed(1)+' days';
+function drawMon(){if(!MO||!$('monOn'))return;$('monOn').innerHTML=['Off','On'].map((t,k)=>`<span class="${k==+MO.on?'on':''}" onclick="setMon('on=${k}')">${t}</span>`).join('');
+ if(document.activeElement!=$('monLim'))$('monLim').value=MO.limit;
+ $('monOut').innerHTML=MO.on?`<table><tr class="hint"><td></td><td>note</td><td>off</td><td>drift</td><td>lowest / highest</td><td>stable for</td></tr>${MO.osc.map((m,i)=>`<tr${m.state==3?'':' class="hint"'}><td>Oscillator ${i+1}</td>`+(m.started?`<td><b>${note(m.note)}</b></td><td class="${m.warn?'bad':''}">${ctS(m.dev)} ct</td><td>${ctS(m.drift)} ct</td><td>${ctS(m.low)} / ${ctS(m.high)}</td><td>${m.state==3?durS(m.seconds):m.state==2?'waits for 5 s on one note':'no signal'}</td></tr>`:`<td colspan="5">${m.state==1?'no signal':'waits for 5 s on one note'}</td></tr>`)).join('')}</table>`:'';}
+async function setMon(q){const r=await fetch('/api/monitor?'+q,{method:'POST'});if(!r.ok)return toast(await r.text());MO=await r.json();drawMon();}
+// Only while this tab is open, and slowly: every request costs WiFi traffic
+async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();}catch(e){}}monT=setTimeout(monPoll,5000);}
+let monWas=[0,0];
+function monWarn(l){if(!l)return;l.forEach(([w,n,d],i)=>{if(w&&!monWas[i])toast(`Oscillator ${i+1} is out of tune: ${note(n)} ${ctS(d)} ct`);monWas[i]=w;});}
 async function openMon(){if(await post('/api/calibrate?monitor=1'))toast('Look at the module: the oscillator monitor is open on its screen');}
 async function openSweep(){if(await post('/api/calibrate?sweep=1'))toast('Look at the module: the piano sweep is open on its screen');}
 async function getSweep(n,c){const r=await fetch('/api/vco?osc='+n+(c?'&check=1':''));if(!r.ok)return toast(await r.text());
@@ -1225,20 +1248,18 @@ function moveList(i,d){const l=[...SL],j=i+d;if(j<0||j>=l.length)return;[l[i],l[
 const inList=(p,n)=>SL.findIndex(x=>x.p==p&&x.name==n);
 function toggleList(p,n){const i=inList(p,n);saveList(i<0?[...SL,{p,name:n}]:SL.filter((_,k)=>k!=i));}
 const listBtn=(p,n)=>`<button onclick="toggleList(${p},'${n}')">${inList(p,n)<0?'Add to list':'In list: '+(inList(p,n)+1)}</button>`;
-const DEMO=['Drum Machine','Euclid Polyrhythm','Speed Switch','Macro Swell','Acid Run'];
-function demoList(){if(SL.length&&!confirm('Replace the list with the demo set?'))return;saveList(DEMO.filter(n=>PR.some(p=>p.name==n)).map(name=>({p:true,name})));}
 async function setNextBtn(b){const o={};for(let k=1;k<=8;k++)if(+V['btn'+k+'.func']==7)o['btn'+k+'.func']=10;if(b)o['btn'+b+'.func']=7;if(Object.keys(o).length)await setMany(o);drawList();}
 async function stepPatch(d){if(await post('/api/setlist/step?d='+d)){await new Promise(r=>setTimeout(r,500));await reload();}}
 async function list(){const l=await (await fetch('/api/patches')).json();
  PT=await Promise.all(l.list.map(p=>fetch('/api/patches/file?name='+encodeURIComponent(p.name)).then(r=>r.text()).catch(()=>'')));PL=l;drawCards();return l;}
-async function presets(){PR=await (await fetch('/api/presets')).json();drawCards();}
-// A new category for a saved patch: change the line in its file and upload it again
-async function recat(n,c){const k=PL.list.findIndex(p=>p.name==n);if(k<0||!c)return;let t=PT[k].replace(/^meta\.category=.*\n?/m,'');
- t=t.replace(/^(#[^\n]*\n)?/,m=>m+'meta.category='+c+'\n');
+async function presets(){PR=await (await fetch('/api/presets')).json();STY=await (await fetch('/api/styles')).json();catBar();drawCards();}
+// Another type or patching style for a saved patch: change that line in its file and upload it again
+async function remeta(n,key,v){const k=PL.list.findIndex(p=>p.name==n);if(k<0)return;let t=PT[k].replace(new RegExp('^meta\\.'+key+'=.*\\n?','m'),'');
+ if(v)t=t.replace(/^(#[^\n]*\n)?/,m=>m+'meta.'+key+'='+v+'\n');
  await fetch('/api/patches/upload?name='+encodeURIComponent(n),{method:'POST',headers:{'Content-Type':'text/plain'},body:t});list();}
 async function preset(i){smpLater();await post('/api/presets/load?i='+i);await reload();}
 async function load(n){smpLater();await post('/api/patches/load?name='+encodeURIComponent(n));await reload();}
-async function save(n,cat){if(!n.trim())return toast('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n)+(cat?'&cat='+encodeURIComponent(cat):''));toast('saved as '+n);await reload();}
+async function save(n,cat,sty){if(!n.trim())return toast('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n)+(cat?'&cat='+encodeURIComponent(cat):'')+(sty?'&style='+encodeURIComponent(sty):''));toast('saved as '+n);await reload();}
 async function del(n){if(confirm('Delete patch '+n+'?')){await post('/api/patches/delete?name='+encodeURIComponent(n));await reload();}}
 async function newPatch(){if(confirm('Start a new patch from the default voice (CV1/CV2 = envelopes of V/oct A/B, CV3/CV4 = LFOs)? Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
 async function dlAll(){const l=await (await fetch('/api/patches')).json();for(const p of l.list){const a=document.createElement('a');a.href='/api/patches/file?name='+encodeURIComponent(p.name);a.download=p.name+'.txt';a.click();await new Promise(r=>setTimeout(r,400));}}
@@ -1311,11 +1332,11 @@ function bind(id,key){const e=$(id);e.value=V[key];e.onchange=()=>setv(key,e.val
 function drawSongCtl(){$('sSrc').innerHTML=opts(C['seq.source']);bind('sSrc','seq.source');bind('sGate2','seq.gate');
  $('vA2').innerHTML=$('vB2').innerHTML=opts(C['voct.a']);bind('vA2','voct.a');bind('vB2','voct.b');}
 // ---------------------------------------------------------------- tabs
-const TABS=['rack','cables','patches'];
+const TABS=['rack','cables','patches','tools'];
 function tab(){let t=(location.hash||'#rack').slice(1);if(t=='seq'||t=='song'){location.hash='#rack';openSeq(t=='seq'?1:3);return;}if(!TABS.includes(t))t='rack';TABS.forEach(s=>{$(s).style.display=s==t?'':'none';$('t'+s).classList.toggle('on',s==t);});closePopQuiet();render();}
 function closePopQuiet(){$('pop').style.display='none';}
 function render(){const t=(location.hash||'#rack').slice(1);if(t=='rack'||t=='')drawRack();else $('ed').innerHTML='';  // its ids are reused by the pop-up in the cables tab
- if(t=='cables')drawPatch();if(t=='patches')drawList();drawSeqWin();}
+ if(t=='cables')drawPatch();if(t=='patches')drawList();if(t=='tools'){if(!$('monOn'))drawTools();monPoll();}drawSeqWin();}
 async function reload(){EP=0;EB=[0,0];if(S.seq)delete S.seq.bank,delete S.seq.bank2;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();drawList();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab,.ctl'))closePop();});

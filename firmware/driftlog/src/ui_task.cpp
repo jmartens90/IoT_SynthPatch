@@ -148,8 +148,8 @@ class FirmwareHost : public UiHost {
   void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
   voctcode::Code voctCode(int input, float v) override { return voct::codeFor(input, v); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
-  void monitorStart(int input, int note, float v) override { tuner::tuners[input].startMonitor(note, v); }
-  void monitorStop(int input) override { tuner::tuners[input].stopMonitor(); }
+  void monitorSet(int input, bool on, float limit) override { tuner::tuners[input].setMonitor(on, limit); }
+  void monitorRestart(int input) override { tuner::tuners[input].restartMonitor(); }
   OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
   void calMute(bool on) override { modengine::setCalMute(on); }
   void tunerLeds(int mask) override {
@@ -212,7 +212,7 @@ class FirmwareHost : public UiHost {
   bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
   std::vector<PatchEntry> patchList() override {
     std::vector<PatchEntry> out;
-    for (const auto &e : webpatch::entries()) out.push_back({e.name, e.cat, e.preset, e.index, e.slot});
+    for (const auto &e : webpatch::entries()) out.push_back({e.name, e.cat, e.style, e.preset, e.index, e.slot});
     return out;
   }
   void patchToggleInList(const PatchEntry &e) override { webpatch::toggleInList(e.preset, e.name); }
@@ -311,6 +311,9 @@ static UiLive collect() {
     d.paused = s.paused;
     d.noResponse = s.noResponse;
     d.settled = s.settled;
+    const OscMon mon = tuner::tuners[ch].monitor();
+    d.monNote = mon.note();
+    d.monDev = mon.deviation();
     d.clamped = s.clamped;
     d.hz = s.lastHz;
     d.targetHz = s.targetHz;
@@ -481,6 +484,23 @@ static void task(void *) {
       setScreen(true);
       lastInputMs = now;
       ui.openTool((Ui::Tool)tool);
+    }
+    {  // v3.41: the oscillator monitor. A new warning wakes the screen, once; it goes away by itself in tune
+      static int warned = 0;
+      static uint32_t lookMs = 0;
+      if (now - lookMs > 500) {
+        lookMs = now;
+        int warn = 0;
+        for (int i = 0; i < tuner::CHANNELS; i++) warn |= tuner::tuners[i].monitor().warning() << i;
+        if (warn & ~warned) {
+          setScreen(true);
+          lastInputMs = now;
+          ui.warn(warn);
+        } else if (warn != warned && !warn) {
+          ui.warn(0);
+        }
+        warned = warn;
+      }
     }
     if (homeDown) {
       homeDownMs = now;

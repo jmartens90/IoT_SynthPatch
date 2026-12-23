@@ -141,7 +141,7 @@ canvas{width:100%;height:120px;display:block}
 .days a{margin-right:10px}
 </style></head><body>
 <header><h1>SYNTH<span>PATCH</span></h1>
-<nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/" class="on">Drift log</a></nav>
+<nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/patch#tools">Tools</a><a href="/" class="on">Drift log</a></nav>
 <button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
 <div class="transport">
@@ -352,6 +352,11 @@ static void handleStatus() {
   j += ",\"bipolar\":" + String(voct::bipolar() ? "true" : "false");
   j += ",\"voct_octave\":[" + String(tuner::tuners[0].octave()) + "," + String(tuner::tuners[1].octave()) + "]";
   j += ",\"voct_zero\":[" + String(tuner::tuners[0].zeroNote()) + "," + String(tuner::tuners[1].zeroNote()) + "]";
+  for (int c = 0; c < 2; c++) {  // v3.41 the oscillator monitor: [warns, note, cents off]
+    const OscMon m = tuner::tuners[c].monitor();
+    j += String(c ? ",[" : ",\"mon\":[[") + String((int)m.warning()) + "," + String(m.note()) + "," + String(m.deviation(), 1) + "]";
+  }
+  j += "]";
   // v3.33 the correction table: 0 = none, 1 = does not fit this 0 V note / SW3 / jack, 2 = off, 3 = on
   j += ",\"voct_lin\":[" + String((int)tuner::tuners[0].linState()) + "," + String((int)tuner::tuners[1].linState()) + "]";
   // v3.32 per V/oct channel: the code sent, the code that was needed, and the volts it can reach

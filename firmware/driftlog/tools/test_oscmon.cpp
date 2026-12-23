@@ -4,50 +4,78 @@
 #include <cassert>
 #include <cstdio>
 
-static bool near(float a, float b, float t = 0.02f) { return std::fabs(a - b) < t; }
+using St = OscMon::State;
+static bool near(float a, float b, float t = 0.1f) { return std::fabs(a - b) < t; }
+static float hz(float note, float cents = 0) { return 440 * std::pow(2.0f, (note - 69 + cents / 100) / 12); }
 
 int main() {
   OscMon m;
-  m.add(5, 0);
-  assert(!m.on() && m.seconds() == 0);  // not started: nothing counts
+  m.add(440, 0);
+  assert(!m.on() && !m.started());  // off: nothing counts
 
-  // Tuned 2 cents too high. The loop takes that away: that is not drift.
-  m.start(60);
-  for (int i = 0; i < 5; i++) m.add(2, 0);
-  assert(m.ready());
-  m.add(0, -2 / 1200.0f);
-  assert(near(m.drift(), 0));
+  // 5 stable readings, then it runs. C4, 3 cents sharp: that is deviation, not drift
+  m.setOn(true);
+  for (int i = 0; i < 4; i++) m.add(hz(60, 3), 0);
+  assert(m.state() == St::Waiting);
+  m.add(hz(60, 3), 0);
+  assert(m.state() == St::Stable && m.note() == 60 && near(m.deviation(), 3) && near(m.drift(), 0));
 
-  // The oscillator goes 6 cents up and the loop follows completely
-  for (int i = 1; i <= 600; i++) m.add(0, -(2 + i / 100.0f) / 1200.0f);
-  assert(near(m.drift(), 6) && near(m.high(), 6) && near(m.low(), 0));
-  // ... or it can't follow: the same drift, now seen as an error
-  m.add(8, 0);
-  assert(near(m.drift(), 6));
-  // ... and down below where it started
-  m.add(-1, 0);
-  assert(near(m.drift(), -3) && near(m.low(), -3) && near(m.high(), 6));
+  // The oscillator goes 6 cents up by itself: both move
+  for (int i = 1; i <= 600; i++) m.add(hz(60, 3 + i / 100.0f), 0);
+  assert(near(m.deviation(), 9) && near(m.drift(), 6) && near(m.high(), 6) && near(m.low(), 0));
+  // Now the hold corrects it back: in tune, but the drift is still seen
+  for (int i = 0; i < 9; i++) m.add(hz(60, 8.0f - i), -(i + 1) / 1200.0f);
+  assert(near(m.deviation(), 0) && near(m.drift(), 6));
+
+  // Another note, and back: the measurement goes on. A melody never counts as stable
+  const uint32_t secs = m.seconds();
+  for (int i = 0; i < 20; i++) m.add(hz(62 + i % 3 * 2), 0);
+  assert(m.state() == St::Waiting && m.seconds() == secs);
+  for (int i = 0; i < 5; i++) m.add(hz(60, 0), -9 / 1200.0f);
+  assert(m.state() == St::Stable && m.seconds() == secs + 1 && near(m.high(), 6));
+  // 5 s on another note = a new measurement
+  for (int i = 0; i < 5; i++) m.add(hz(67, -4), 0);
+  assert(m.note() == 67 && m.seconds() == 1 && near(m.drift(), 0) && near(m.deviation(), -4));
+  // No signal
+  m.add(0, 0);
+  assert(m.state() == St::NoSignal && m.started());
+  // A slow slide, 3 cents a second, is not stable
+  for (int i = 0; i < 40; i++) {
+    m.add(hz(50, 3 * i), 0);
+    assert(m.state() == St::Waiting);
+  }
+
+  // The warning
+  m.setLimit(10);
+  for (int i = 0; i < 7; i++) m.add(hz(60, 9), 0);
+  assert(!m.warning());
+  m.add(hz(60, 12), 0);
+  m.add(hz(60, 12), 0);
+  assert(!m.warning());
+  m.add(hz(60, 12), 0);
+  assert(m.warning());
+  for (int i = 0; i < 3; i++) m.add(hz(64 + i), 0);
+  assert(m.warning());  // still true: nothing stable was measured since
+  for (int i = 0; i < 6; i++) m.add(hz(60, -2), 0);
+  assert(!m.warning());
+  // Past halfway: keeps its note until 60 cents
+  m.setLimit(0);
+  m.restart();
+  for (int i = 0; i < 5; i++) m.add(hz(60, 0), 0);
+  for (int i = 0; i < 58; i++) m.add(hz(60, i), 0);
+  assert(m.note() == 60 && near(m.deviation(), 57) && near(m.drift(), 57));
+  for (int i = 58; i < 65; i++) m.add(hz(60, i), 0);
+  assert(m.note() == 61 && near(m.deviation(), -36) && near(m.drift(), 64));
 
   // A long run: the graph keeps all of it, in order
   OscMon g;
-  g.start(48);
-  const int secs = 14 * 86400;
-  for (int i = 0; i < secs; i++) g.add(i * 100.0f / secs, 0);
+  g.setOn(true);
+  const int n = 14 * 86400;
+  for (int i = 0; i < n; i++) g.add(hz(48, i * 50.0f / n), 0);
   assert(g.points() >= OscMon::POINTS / 2 && g.points() <= OscMon::POINTS);
   for (int i = 1; i < g.points(); i++) assert(g.point(i) > g.point(i - 1));
-  assert(near(g.point(0), 0, 1.5f) && near(g.point(g.points() - 1), 100, 1.5f));
-  assert(g.points() * g.secondsPerPoint() <= secs && g.points() * g.secondsPerPoint() > secs - 2 * g.secondsPerPoint());
-
-  // After a power cut
-  OscMon r;
-  r.restore(m.saved());
-  assert(r.on() && r.note() == 60 && near(r.low(), -3) && r.points() == 0);
-  r.add(4, 0);
-  assert(near(r.drift(), 2));
-  OscMon::Saved bad;
-  bad.on = 1;
-  bad.version = 9;
-  r.restore(bad);
-  assert(!r.on());
+  assert(near(g.point(0), 0, 1) && near(g.point(g.points() - 1), 50, 1));
+  g.setOn(false);
+  assert(!g.on() && !g.started());
   printf("oscmon ok\n");
 }

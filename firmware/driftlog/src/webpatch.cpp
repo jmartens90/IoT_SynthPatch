@@ -8,7 +8,8 @@
 //   POST /api/patches/save?name=       store the live patch as /patches/<name>.txt
 //   POST /api/patches/load?name=       load a stored patch (missing settings = defaults)
 //   GET  /api/presets  POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
-//   GET  /api/presets, POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
+//   GET  /api/styles                   the patching styles and their cables (presets.h)
+//   GET  /api/monitor  POST /api/monitor?on=1&limit=10&restart=1   the oscillator monitor (oscmon.h)
 //   POST /api/patches/new              the default voice, not stored until you save
 //   POST /api/patches/delete?name=
 //   GET  /api/patches/file?name=       the patch file (text, "name=value" per line) - download
@@ -35,6 +36,7 @@
 #include "patchpage.h"
 #include "presets.h"
 #include "storage.h"
+#include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
 
@@ -144,31 +146,49 @@ static void handleList() {
   srv->send(200, "application/json", j + "]}");
 }
 
+// The rest of the line that starts with `key` in a patch file, "" if there is none
+static String metaOf(const String &text, const char *key) {
+  int at = text.indexOf(key);
+  if (at < 0) return "";
+  at += strlen(key);
+  const int nl = text.indexOf('\n', at);
+  String v = text.substring(at, nl < 0 ? text.length() : nl);
+  v.trim();
+  return v;
+}
+static bool knownStyle(const String &s) {
+  for (const auto &st : presets::STYLES)
+    if (s == st.name) return true;
+  return false;
+}
+// The style of a saved patch is in its file. The module's screen asks for it often, so it is
+// remembered until a file changes.
+static volatile bool stylesOld = true;
+
 static void handleSave() {
   String name;
   if (!nameArg(name)) return;
   patch::Settings &s = editCopy();
-  // The category: from the request, else the one the file already has (an "Overwrite")
-  String cat = patchio::cleanName(srv->arg("cat").c_str()).c_str();
-  if (!cat.length()) {
+  // The category and patching style: from the request, else what the file already has (an "Overwrite")
+  String cat = patchio::cleanName(srv->arg("cat").c_str()).c_str(), style = srv->arg("style");
+  if (!cat.length() || !style.length()) {
     String old;
     if (storage::read(pathOf(name), old)) {
-      int at = old.indexOf("meta.category=");
-      if (at >= 0) {
-        int nl = old.indexOf('\n', at);
-        cat = old.substring(at + 14, nl < 0 ? old.length() : nl);
-        cat.trim();
-      }
+      if (!cat.length()) cat = metaOf(old, "meta.category=");
+      if (!style.length()) style = metaOf(old, "meta.style=");
     }
   }
+  if (!knownStyle(style)) style = "";
   String text = "# SynthPatch patch - one setting per line, name=value. Missing lines = default.\n";
-  if (cat.length()) text += "meta.category=" + cat + "\n";  // only for the Patches tab, not a setting
+  if (cat.length()) text += "meta.category=" + cat + "\n";  // these two are only for sorting, not settings
+  if (style.length()) text += "meta.style=" + style + "\n";
   text += patchio::toText(s).c_str();
   if (songName.length()) text += "seq.song=" + songName + "\n";  // the song this patch plays
   if (!storage::write(pathOf(name), text)) {
     srv->send(500, "text/plain", "could not write the file (card or flash full?)");
     return;
   }
+  stylesOld = true;
   active = name;
   modified = false;
   remember();
@@ -223,9 +243,44 @@ static void presetList() {
     const auto &p = presets::LIST[i];
     j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"about\":\"" + esc(p.about) +
          "\",\"wiring\":\"" + esc(p.wiring) +
-         "\",\"text\":\"" + esc(p.text) + "\",\"cat\":\"" + esc(presets::CATEGORY[i]) + "\"}";
+         "\",\"text\":\"" + esc(p.text) + "\",\"cat\":\"" + esc(p.category) + "\",\"style\":\"" + esc(p.style) + "\"}";
   }
   srv->send(200, "application/json", j + "]");
+}
+
+// v3.41 the patching styles: [{"name":..,"about":..,"cables":[["CV 1","VCA 1"],...]}]
+static void styleList() {
+  String j = "[";
+  for (const auto &s : presets::STYLES) {
+    j += String(j.length() > 1 ? "," : "") + "{\"name\":\"" + s.name + "\",\"about\":\"" + s.about + "\",\"cables\":[";
+    for (int i = 0; i < 9 && s.cables[i].jack; i++)
+      j += String(i ? "," : "") + "[\"" + s.cables[i].jack + "\",\"" + s.cables[i].to + "\"]";
+    j += "]}";
+  }
+  srv->send(200, "application/json", j + "]");
+}
+
+// v3.41 the oscillator monitor (oscmon.h), for the Tools tab
+static void sendMonitor() {
+  String j = "{\"osc\":[";
+  const OscMon first = tuner::tuners[0].monitor();
+  for (int i = 0; i < tuner::CHANNELS; i++) {
+    const OscMon m = tuner::tuners[i].monitor();
+    j += String(i ? "," : "") + "{\"state\":" + String((int)m.state()) + ",\"started\":" + (m.started() ? "true" : "false") +
+         ",\"note\":" + String(m.note()) + ",\"dev\":" + String(m.deviation(), 1) + ",\"drift\":" + String(m.drift(), 1) +
+         ",\"low\":" + String(m.low(), 1) + ",\"high\":" + String(m.high(), 1) + ",\"seconds\":" + String(m.seconds()) +
+         ",\"warn\":" + (m.warning() ? "true" : "false") + "}";
+  }
+  srv->send(200, "application/json", j + "],\"on\":" + (first.on() ? "true" : "false") + ",\"limit\":" + String(first.limit(), 0) + "}");
+}
+static void setMonitor() {  // on=0/1, limit=cents, restart=1: only what changes
+  for (auto &t : tuner::tuners) {
+    const OscMon m = t.monitor();
+    if (srv->hasArg("on") || srv->hasArg("limit"))
+      t.setMonitor(srv->hasArg("on") ? srv->arg("on") == "1" : m.on(), srv->hasArg("limit") ? srv->arg("limit").toFloat() : m.limit());
+    if (srv->arg("restart") == "1") t.restartMonitor();
+  }
+  sendMonitor();
 }
 
 static void presetLoad() {
@@ -271,6 +326,7 @@ static void handleDelete() {
   String name;
   if (!nameArg(name)) return;
   storage::remove(pathOf(name));
+  stylesOld = true;
   if (name == active) {
     active = "";
     remember();
@@ -307,6 +363,7 @@ static void handleUpload() {
     srv->send(500, "text/plain", "could not write the file");
     return;
   }
+  stylesOld = true;
   handleList();
 }
 
@@ -463,10 +520,30 @@ static void handleSetlist() {  // body = the whole list, in the new order
 
 std::vector<Entry> entries() {
   std::vector<Entry> out;
-  for (const auto &e : storage::list("/patches")) out.push_back({e.name.c_str(), "Saved", false, -1});
-  for (int i = 0; i < presets::COUNT; i++) out.push_back({presets::LIST[i].name, presets::CATEGORY[i], true, i});
+  static std::vector<std::pair<std::string, std::string>> styles;  // name -> style, only the ones that have one
+  const auto files = storage::list("/patches");
+  if (stylesOld) {
+    stylesOld = false;  // first: a save while we read makes it old again
+    std::vector<std::pair<std::string, std::string>> now;
+    for (const auto &e : files) {
+      String text;
+      if (!storage::read(pathOf(e.name), text)) continue;
+      const String st = metaOf(text, "meta.style=");
+      if (knownStyle(st)) now.push_back({e.name.c_str(), st.c_str()});
+    }
+    if (qMtx) {
+      QLock lk;
+      styles.swap(now);
+    }
+  }
+  for (const auto &e : files) out.push_back({e.name.c_str(), "Saved", "", false, -1});
+  for (int i = 0; i < presets::COUNT; i++)
+    out.push_back({presets::LIST[i].name, presets::LIST[i].category, presets::LIST[i].style, true, i});
   if (qMtx) {
     QLock lk;
+    for (auto &e : out)
+      for (const auto &s : styles)
+        if (!e.preset && s.first == e.name) e.style = s.second;
     for (auto &e : out)
       for (size_t k = 0; k < setlist.size(); k++)
         if (setlist[k].preset == e.preset && setlist[k].name == e.name.c_str()) e.slot = (int)k;
@@ -576,6 +653,9 @@ void begin(WebServer &server) {
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);
   server.on("/api/presets", presetList);
+  server.on("/api/styles", styleList);
+  server.on("/api/monitor", HTTP_GET, sendMonitor);
+  server.on("/api/monitor", HTTP_POST, setMonitor);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
   server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button

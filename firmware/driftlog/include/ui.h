@@ -61,6 +61,8 @@ struct UiLive {
     uint8_t mode = 1;  // 0 = free, 1 = hold, 2 = quantize
     float hz = 0, targetHz = 0, errCents = 0, corrV = 0, outV = 0, gain = 0.05f, qSpeed = 0.5f, qAmount = 1.0f;
     float offsetV = 0;    // recenter offset
+    int monNote = 60;     // oscillator monitor: the note and how far off it is, for the warning
+    float monDev = 0;
     bool settled = true;  // pitch still for 5 s (hold corrects); false = being played, hold waits
   } drift[2];
   bool bipolar = false;  // SW3
@@ -113,9 +115,9 @@ class UiHost {
   virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips
   virtual void calMute(bool on) = 0;          // VCO calibration: all CV outputs held at 0 V
   virtual bool saveSweep(int input, const std::string &csv, bool check) = 0;  // v3.30: the logfile of oscillator 0 / 1
-  // v3.37 oscillator monitor (oscmon.h): hold `note` from now on, with `volts` on the V/oct jack
-  virtual void monitorStart(int input, int note, float volts) = 0;
-  virtual void monitorStop(int input) = 0;
+  // Oscillator monitor (oscmon.h). limit in cents: warn above it, 0 = never
+  virtual void monitorSet(int input, bool on, float limit) = 0;
+  virtual void monitorRestart(int input) = 0;
   virtual OscMon monitor(int input) = 0;
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
@@ -135,7 +137,7 @@ class UiHost {
   virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
   // v3.20 patches: saved ones first, then the presets; load = asked now, done a moment later
   struct PatchEntry {
-    std::string name, cat;
+    std::string name, cat, style;  // style: see STYLES in presets.h, "" = none
     bool preset;
     int index;
     int slot = -1;  // place in the patch list (v3.22), -1 = not in it
@@ -315,6 +317,7 @@ class Ui {
   void showOutput(int cv);  // v3.23: straight to the home page of CV 1..8 (0..7)
 
   void draw(Canvas &c, const UiLive &l);
+  void warn(int oscMask) { warn_ = oscMask; }  // v3.41: bit 0 / 1 = oscillator 1 / 2 is out of tune, 0 = fine again
 
   // Used by pages and items
   void push(Page *p);
@@ -340,6 +343,8 @@ class Ui {
   static constexpr int TITLE_H = 26;
 
  private:
+  bool dismiss();
+  int warn_ = 0;
   void build();
   UiHost &host_;
   patch::Settings &s_;

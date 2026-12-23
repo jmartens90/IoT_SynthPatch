@@ -124,17 +124,15 @@ class Tuner {
   void resume(float targetHz);
   // Octave trim guide: while paused, put exactly this voltage on the jack (NAN = base again).
   void setOverride(float volts);
-  // v3.37 oscillator monitor (oscmon.h): hold this note, starting now, and keep track of the drift.
-  // The oscillator was just tuned to it with baseV on the jack. While it runs the target never moves
-  // to another note. It ends when anything else takes the jack or changes the hold.
-  void startMonitor(int note, float baseV);
-  void stopMonitor();
+  // Oscillator monitor (oscmon.h): only listens. On/off and the limit are saved. limit = cents, 0 = no warning
+  void setMonitor(bool on, float limit);
+  void restartMonitor();
   OscMon monitor();
 
  private:
   void save();
-  void endMonitor();  // needs the Guard
   OscMon mon_;
+  uint32_t monSaveMs_ = 0;  // when its settings changed, 0 = saved
   void apply();
   void settingChanged();
   float lin(float pitchV, bool evenIfOff) const;  // needs the Guard

@@ -1,13 +1,16 @@
-// v3.37 Oscillator monitor: how far has an oscillator drifted since it was tuned?
+// Oscillator monitor (v3.37, new in v3.41): listens to an oscillator and never touches its voltage.
 //
-// The hold loop (tuner.h) keeps the pitch right by changing the V/oct voltage a little. So you can't
-// hear the drift any more, but you can still calculate it:
+// Once a second it gets the pitch. When that has stayed within 6 cents for 5 readings (5 s) the note is
+// "stable" and the measurement starts:
 //
-//   drift = what is still wrong now - what the loop already corrected     (all in cents)
+//   deviation = how far the pitch is from the closest note, as you hear it now       (cents)
+//   drift     = how far the oscillator itself moved since the measurement started    (cents)
 //
-// Example: the loop had to add -5 cents and the pitch is now +0.2 off: on its own the oscillator would
-// be 5.2 cents too high. The average of the first few readings counts as 0, so a tuning that was not
-// quite perfect is not seen as drift.
+// Those differ when the module corrects the pitch (hold or quantize): then you hear 0 deviation, but the
+// correction shows what the oscillator does:  drift = deviation - correction - (the same at the start).
+//
+// Play another note and it waits for 5 stable seconds again. Back on the same note within 10 cents of
+// where it was, the measurement goes on; otherwise a new one starts.
 //
 // No Arduino code in here, so a PC can test it (tools/test_oscmon.cpp).
 #pragma once
@@ -16,59 +19,113 @@
 
 class OscMon {
  public:
-  static constexpr int POINTS = 120;     // of the graph on the screen
-  static constexpr int ZERO_READINGS = 5;
+  static constexpr int POINTS = 120;  // of the graph on the screen
+  static constexpr int SETTLE = 5;    // readings
+  static constexpr float MOVE = 6, SAME = 10;  // cents
+  enum class State : uint8_t { Off, NoSignal, Waiting, Stable };
 
-  // The part that is saved, so a power cut doesn't end the experiment (the graph does start again).
-  struct Saved {
-    uint8_t version = 1, on = 0, note = 60, zeroN = 0;
-    float zero = 0, low = 0, high = 0, now = 0;
-    uint32_t seconds = 0;
-  };
-
-  void start(int note) {
-    *this = OscMon();
-    s_.on = 1;
-    s_.note = (uint8_t)note;
+  void setOn(bool on) {
+    if (on != (state_ != State::Off)) {
+      *this = OscMon(limit_);
+      state_ = on ? State::NoSignal : State::Off;
+    }
   }
-  void stop() { s_.on = 0; }
-  void restore(const Saved &s) {
-    *this = OscMon();
-    if (s.version == 1 && s.note < 128 && s.zeroN <= ZERO_READINGS && std::isfinite(s.zero + s.low + s.high + s.now)) s_ = s;
+  void restart() {
+    if (!on()) return;
+    *this = OscMon(limit_);
+    state_ = State::NoSignal;
   }
-  const Saved &saved() const { return s_; }
+  // Warn when the deviation is larger than this many cents. 0 = never.
+  void setLimit(float cents) {
+    limit_ = cents;
+    over_ = 0;
+    warn_ = false;
+  }
 
-  // Once a second, only with a good, steady reading.
-  void add(float errCents, float corrVolts) {
-    if (!s_.on) return;
-    const float raw = errCents - corrVolts * 1200.0f;  // 1 V = 1 octave = 1200 cents
-    s_.seconds++;
-    if (s_.zeroN < ZERO_READINGS) {  // running average of the first readings
-      s_.zeroN++;
-      s_.zero += (raw - s_.zero) / s_.zeroN;
+  // Once a second. corrVolts = what the module adds to the V/oct voltage to correct the pitch.
+  // hz <= 0: no signal, or the tuner or a calibration uses the oscillator now.
+  void add(float hz, float corrVolts) {
+    if (!on()) return;
+    if (!(hz > 0)) {
+      state_ = State::NoSignal;
+      still_ = 0;
       return;
     }
-    s_.now = raw - s_.zero;
-    if (s_.now < s_.low) s_.low = s_.now;
-    if (s_.now > s_.high) s_.high = s_.now;
-    sum_ += s_.now;
-    if (++inSum_ < every_) return;
-    if (n_ == POINTS) squeeze();
-    else push();
+    const float pitch = 6900 + 1200 * std::log2(hz / 440.0f);  // cents, 100 per MIDI note
+    const float raw = pitch - corrVolts * 1200;                // without the correction
+    if (state_ == State::Stable && std::fabs(pitch - last_) <= MOVE) {
+      last_ = pitch;
+      measure(pitch, raw);
+      return;
+    }
+    // The first reading of the 5 is the reference, so a slow slide does not count as stable
+    if (state_ != State::Waiting || still_ == 0 || std::fabs(pitch - first_) > MOVE) {
+      state_ = State::Waiting;
+      still_ = 0;
+      first_ = pitch;
+      sum0_ = 0;
+    }
+    last_ = pitch;
+    sum0_ += raw;
+    if (++still_ < SETTLE) return;
+    still_ = 0;
+    over_ = 0;
+    state_ = State::Stable;
+    const int note = (int)std::lround(pitch / 100);
+    const float start = sum0_ / SETTLE;
+    if (!started_ || note != note_ || std::fabs(start - zero_ - drift_) > SAME) {
+      note_ = note;
+      zero_ = start;
+      drift_ = low_ = high_ = 0;
+      seconds_ = 0;
+      n_ = inSum_ = 0;
+      sum_ = 0;
+      every_ = 5;
+      started_ = true;
+    }
+    measure(pitch, raw);
   }
 
-  bool on() const { return s_.on; }
-  bool ready() const { return s_.zeroN == ZERO_READINGS; }  // the 0 is known
-  int note() const { return s_.note; }
-  float drift() const { return s_.now; }
-  float low() const { return s_.low; }
-  float high() const { return s_.high; }
-  uint32_t seconds() const { return s_.seconds; }  // time measured, without the gaps
+  bool on() const { return state_ != State::Off; }
+  State state() const { return state_; }
+  bool started() const { return started_; }        // there is a measurement (maybe waiting to go on)
+  int note() const { return note_; }               // the closest note, a MIDI number
+  float deviation() const { return dev_; }
+  float drift() const { return drift_; }
+  float low() const { return low_; }
+  float high() const { return high_; }
+  uint32_t seconds() const { return seconds_; }    // time measured, without the gaps
+  float limit() const { return limit_; }
+  // Stays on while you play other notes, until a stable note is well within the limit again
+  bool warning() const { return warn_; }
   int points() const { return n_; }
   float point(int i) const { return pt_[i] / 100.0f; }
   int secondsPerPoint() const { return every_; }
 
+  explicit OscMon(float limit = 0) : limit_(limit) {}
+
  private:
+  void measure(float pitch, float raw) {
+    // Drifting past halfway makes another note the closest one, but this is still the note it had:
+    // only from 60 cents on it counts as the next one.
+    if (std::fabs(pitch - note_ * 100.0f) > 60) {
+      note_ = (int)std::lround(pitch / 100);
+    }
+    dev_ = pitch - note_ * 100.0f;
+    seconds_++;
+    drift_ = raw - zero_;
+    low_ = std::fmin(low_, drift_);
+    high_ = std::fmax(high_, drift_);
+    if (limit_ > 0) {  // 3 readings in a row: one odd reading is no alarm
+      over_ = std::fabs(dev_) > limit_ ? (over_ < 3 ? over_ + 1 : 3) : 0;
+      if (over_ == 3) warn_ = true;
+      else if (std::fabs(dev_) < 0.8f * limit_) warn_ = false;
+    }
+    sum_ += drift_;
+    if (++inSum_ < every_) return;
+    if (n_ == POINTS) squeeze();
+    else push();
+  }
   void push() {
     float v = sum_ / inSum_ * 100;
     v = v > 32000 ? 32000 : v < -32000 ? -32000 : v;
@@ -84,7 +141,13 @@ class OscMon {
     every_ *= 2;  // the readings in sum_ are the first half of the next point
   }
 
-  Saved s_;
+  State state_ = State::Off;
+  bool started_ = false, warn_ = false;
+  int note_ = 60, still_ = 0, over_ = 0;
+  float limit_ = 0;
+  float first_ = 0, last_ = 0, sum0_ = 0, zero_ = 0;
+  float dev_ = 0, drift_ = 0, low_ = 0, high_ = 0;
+  uint32_t seconds_ = 0;
   float sum_ = 0;
   int inSum_ = 0, every_ = 5, n_ = 0;
   int16_t pt_[POINTS] = {};

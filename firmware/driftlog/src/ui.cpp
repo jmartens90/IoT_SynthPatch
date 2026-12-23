@@ -1814,140 +1814,69 @@ class SweepPage : public MenuPage {
   std::string msg_;
 };
 
-// ---------------------------------------------------------------- oscillator monitor (v3.37)
-// Choose a note, tune the oscillator to it, and from then on the module keeps it there (the drift
-// hold of tuner.h) and shows how far the oscillator would have drifted without that (oscmon.h). It goes on after
-// you leave this page and after a power cut, until something else uses the V/oct jack. The data log
-// (every 10 s, web page > Drift log) records it as always.
+// ---------------------------------------------------------------- oscillator monitor (v3.41)
+// Switch it on and it listens to both oscillators, whatever plays them (oscmon.h has the maths). It never
+// changes their voltage. Each half of the picture is one oscillator.
 class MonitorPage : public MenuPage {
  public:
   explicit MonitorPage(Ui &ui) : MenuPage("Oscillator monitor"), ui_(ui) {
-    add(std::make_unique<Action>("Hold it now", [this](Ui &) {
-      if (std::fabs(off_) < 50) start();
-    }, [this] { return std::fabs(off_) < 50 ? "" : "tune first"; }))->showIf([this] { return tuning_; });
-    add(std::make_unique<Action>("Tune again", [this](Ui &) { take(); }))->showIf([this] { return !tuning_; });
-    add(std::make_unique<Action>("Stop the monitor", [this](Ui &u) {
-      u.host().monitorStop(input_);
-      restoreFunc();
-      u.pop();
-    }))->showIf([this] { return !tuning_ && mon_.on(); });
-    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
-                                 [this] { return input_; }, [this](int v) {
-                                   if (v == input_) return;
-                                   release();
-                                   input_ = v;
-                                   chosen_ = false;
-                                   open();
-                                 }));
-    std::vector<std::string> notes;
-    for (int n = LO; n <= HI; n++) notes.push_back(noteName(n));
-    add(std::make_unique<Choice>("Note", notes, [this] { return note_ - LO; }, [this](int v) {
-      note_ = LO + v;
-      chosen_ = true;
-      good_ = 0;
-    }))->showIf([this] { return tuning_; });
+    add(std::make_unique<Choice>("Monitor", std::vector<std::string>{"off", "on"}, [this] { return on() ? 1 : 0; },
+                                 [this](int v) { set(v == 1, limit()); }));
+    add(std::make_unique<Number>("Warn above", [this] { return limit(); }, [this](float v) { set(on(), v); }, 0, 50, 1,
+                                 Number::Scale::Linear, "ct (0 = never)", 0));
+    add(std::make_unique<Action>("Start again from 0", [this](Ui &u) {
+      for (int i = 0; i < 2; i++) u.host().monitorRestart(i);
+    }))->showIf([this] { return on(); });
   }
-  void enter(Ui &ui) override {
-    MenuPage::enter(ui);
-    open();
-  }
-  void leave(Ui &) override { release(); }
-  bool holdsJack() const override { return tuning_; }
 
  protected:
-  int header(Canvas &c, const UiLive &l, int y) override {
-    mon_ = ui_.host().monitor(input_);
-    if (tuning_) tuneView(c, l, y);
-    if (!tuning_) holdView(c, l, y);  // also right after the start
+  int header(Canvas &c, const UiLive &, int y) override {
+    for (int i = 0; i < 2; i++) half(c, i, ui_.host().monitor(i), y + i * 64);
     c.hline(0, y + 130, Canvas::W, col::LINE);
     return 133;
   }
 
  private:
-  static constexpr int LO = 24, HI = 96;
-  static constexpr int STEADY = 12;  // readings of 0.25 s: 3 s
-
-  // v3.37.1: always 0 V (1 V with SW3 at 0..10, where 0 V is the very end), whatever the note is.
-  // 3.37 gave the voltage the note has when you play it: up to volts away from 0, so an oscillator
-  // that was in tune at 0 V sounded octaves off here.
-  float volts() const { return voctcode::tuneVolts(ui_.host().bipolar()); }
-  // The note that belongs to that voltage: an oscillator that is tuned for playing is right already
-  int ownNote() const { return ui_.host().voctZeroNote(input_) + 12 * (int)volts(); }
-
-  void tuneView(Canvas &c, const UiLive &l, int y) {
-    const UiLive::Input &in = l.in[input_];
-    c.text(8, y + 4, "Tune oscillator " + std::to_string(input_ + 1) + " to " + noteName(note_) + " with its knob", col::TEXT);
-    off_ = 1e6f;
-    if (l.drift[input_].external) {  // MIDI or a sequencer still has the jack
-      c.text(8, y + 32, "waiting for the V/oct jack ...", col::DIM);
-      return;
-    }
-    const float out = volts();
-    if (out != out_) {
-      ui_.host().trimVolts(input_, out_ = out);
-      good_ = 0;
-    }
-    if (!in.valid || in.hz <= 0) {
-      good_ = 0;
-      c.text(8, y + 32, std::string("no signal on input ") + (input_ ? "R" : "L"), col::WARN);
-      return;
-    }
-    const float midi = 69 + 12 * std::log2(in.hz / 440.0f);
-    off_ = (midi - note_) * 100;
-    const uint16_t cc = std::fabs(off_) <= 5 ? col::GOOD : std::fabs(off_) < 50 ? col::WARN : col::BAD;
-    c.text(8, y + 28, noteName((int)std::lround(midi)), col::TEXT, Font::Big);
-    if (std::fabs(off_) < 1200) c.text(110, y + 28, fmt("%+.1f ct", off_), cc, Font::Big);
-    else c.text(110, y + 36, fmt("%+.1f octaves off", off_ / 1200), cc);
-    const int mid = Canvas::W / 2, half = 140;  // the ends are 50 cents away
-    const int x = mid + (int)std::lround(std::min(50.0f, std::max(-50.0f, off_)) / 50 * half);
-    c.hline(mid - half, y + 76, 2 * half + 1, col::LINE);
-    c.vline(mid, y + 70, 13, col::DIM);
-    c.fillRect(x - 1, y + 70, 3, 13, cc);
-    c.text(8, y + 98, fmt("Jack at %.0f V. ", volts()) + "Starts after 3 s in tune", col::DIM);
-    if (in.seq != seq_) {
-      seq_ = in.seq;
-      good_ = std::fabs(off_) <= 5 ? good_ + 1 : 0;
-      if (good_ >= STEADY) start();
-    }
+  // Both oscillators have the same settings: one switch is enough
+  bool on() const { return ui_.host().monitor(0).on(); }
+  float limit() const { return ui_.host().monitor(0).limit(); }
+  void set(bool on, float limit) {
+    for (int i = 0; i < 2; i++) ui_.host().monitorSet(i, on, limit);
   }
 
-  void holdView(Canvas &c, const UiLive &l, int y) {
-    const UiLive::Drift &d = l.drift[input_];
-    if (!mon_.on()) {
-      c.text(8, y + 4, "The monitor of oscillator " + std::to_string(input_ + 1) + " has stopped:", col::WARN);
-      c.text(8, y + 22, "something else uses its V/oct jack.", col::DIM);
+  void half(Canvas &c, int i, const OscMon &m, int y) {
+    if (i) c.hline(0, y, Canvas::W, col::LINE);
+    c.text(8, y + 4, "Osc " + std::to_string(i + 1), col::DIM);
+    if (!m.on()) {
+      c.text(70, y + 4, "off", col::DIM);
       return;
     }
-    const uint32_t s = mon_.seconds();
-    c.text(8, y + 2, "Osc " + std::to_string(input_ + 1) + " kept on " + noteName(mon_.note()), col::TEXT);
-    c.text(Canvas::W - 8, y + 2, s < 3600 ? fmt("%.0f min", s / 60) : s < 172800 ? fmt("%.1f hours", s / 3600.0f) : fmt("%.1f days", s / 86400.0f),
-           col::DIM, Font::Small, Align::Right);
-    std::string why;
-    if (d.noResponse) why = "V/oct has no effect: check the cable";
-    else if (!d.signal) why = "no signal: waiting";
-    else if (std::fabs(d.errCents) > 100) why = "more than 100 ct off: tune again";
-    else if (d.clamped) why = "correction at its limit: tune again";
-    if (!mon_.ready()) {
-      c.text(8, y + 30, why.empty() ? "measuring the start ..." : why, why.empty() ? col::DIM : col::WARN);
-      return;
+    const bool stable = m.state() == OscMon::State::Stable;
+    if (!stable)
+      c.text(70, y + 4, m.state() == OscMon::State::Waiting ? "waits for 5 s on one note"
+                                                              : std::string("no signal on input ") + (i ? "R" : "L"), col::DIM);
+    if (!m.started()) return;
+    if (stable) {
+      const uint32_t s = m.seconds();
+      c.text(70, y + 4, s < 60 ? fmt("%.0f s", s) : s < 3600 ? fmt("%.0f min", s / 60) : s < 172800 ? fmt("%.1f hours", s / 3600.0f)
+                                                                                        : fmt("%.1f days", s / 86400.0f), col::DIM);
     }
-    c.text(8, y + 20, fmt("%+.1f ct", mon_.drift()), col::TEXT, Font::Big);
-    c.text(150, y + 20, "drift since tuning", col::DIM);
-    c.text(150, y + 36, fmt("%+.1f", mon_.low()) + " to " + fmt("%+.1f ct", mon_.high()), col::DIM);
-    graph(c, y + 58, 50);
-    c.text(8, y + 112, why.empty() ? fmt("after correction: %+.1f ct off", d.errCents) : why, why.empty() ? col::DIM : col::WARN);
+    // Dim = the last measurement, not what sounds now
+    c.text(8, y + 24, noteName(m.note()), stable ? col::TEXT : col::DIM, Font::Big);
+    c.text(70, y + 22, fmt("%+.1f ct off", m.deviation()), !stable ? col::DIM : m.warning() ? col::WARN : col::TEXT);
+    c.text(70, y + 42, fmt("drift %+.1f ct", m.drift()), stable ? col::TEXT : col::DIM);
+    if (stable) graph(c, m, 196, y + 24, 116, 34);
   }
 
-  // All of it since the start. The scale follows the largest drift (at least 5 cents).
-  void graph(Canvas &c, int y, int h) {
-    const float full = std::max(5.0f, std::ceil(std::max(-mon_.low(), mon_.high()) / 5) * 5);
-    const int x0 = 44, w = Canvas::W - x0 - 8, mid = y + h / 2;
+  // The drift since the start. The scale follows the largest one (at least 5 cents).
+  static void graph(Canvas &c, const OscMon &m, int x0, int y, int w, int h) {
+    const float full = std::max(5.0f, std::ceil(std::max(-m.low(), m.high()) / 5) * 5);
+    const int mid = y + h / 2;
+    c.text(Canvas::W - 8, y - 20, fmt("+-%.0f ct", full), col::DIM, Font::Small, Align::Right);
     c.hline(x0, mid, w, col::LINE);
-    c.text(4, y - 4, fmt("+%.0f", full), col::DIM, Font::Small);
-    c.text(4, y + h - 12, fmt("-%.0f", full), col::DIM, Font::Small);
     int before = mid;
-    for (int i = 0; i < mon_.points(); i++) {
-      const int at = mid - (int)std::lround(std::min(full, std::max(-full, mon_.point(i))) / full * (h / 2));
+    for (int i = 0; i < m.points(); i++) {
+      const int at = mid - (int)std::lround(std::min(full, std::max(-full, m.point(i))) / full * (h / 2));
       const int x = x0 + i * w / OscMon::POINTS, next = x0 + (i + 1) * w / OscMon::POINTS;
       if (i) c.vline(x, std::min(before, at), std::abs(at - before) + 1, col::ACCENT);
       c.hline(x, at, next - x, col::ACCENT);
@@ -1955,54 +1884,7 @@ class MonitorPage : public MenuPage {
     }
   }
 
-  void open() {
-    mon_ = ui_.host().monitor(input_);
-    if (!mon_.on()) take();
-  }
-  void take() {  // borrow the V/oct jack, as the calibration does
-    VoctFunc &f = ui_.settings().voct[input_];
-    if (f != VoctFunc::Drift) {
-      tookFrom_[input_] = f;
-      f = VoctFunc::Drift;
-      ui_.changed();
-    }
-    if (mon_.on()) note_ = mon_.note();
-    else if (!chosen_) note_ = std::min(HI, std::max(LO, ownNote()));
-    ui_.host().tunerOpen(input_);
-    tuning_ = true;
-    good_ = 0;
-    out_ = NAN;
-    off_ = 1e6f;
-  }
-  void start() {
-    ui_.host().monitorStart(input_, note_, volts());
-    tuning_ = false;
-    mon_ = ui_.host().monitor(input_);
-  }
-  void release() {  // left while still tuning: everything back as it was
-    if (!tuning_) return;
-    tuning_ = false;
-    ui_.host().trimVolts(input_, NAN);
-    ui_.host().tunerClose(input_, 0);
-    restoreFunc();
-  }
-  void restoreFunc() {
-    VoctFunc &f = ui_.settings().voct[input_], &old = tookFrom_[input_];
-    if (old != VoctFunc::Drift && f == VoctFunc::Drift) {
-      f = old;
-      ui_.changed();
-    }
-    old = VoctFunc::Drift;
-  }
-
   Ui &ui_;
-  OscMon mon_;  // a copy, refreshed for every picture
-  VoctFunc tookFrom_[2] = {VoctFunc::Drift, VoctFunc::Drift};
-  int input_ = 0, note_ = 60, good_ = 0;
-  uint32_t seq_ = 0;
-  bool tuning_ = false;
-  bool chosen_ = false;  // you picked the note yourself
-  float off_ = 1e6f, out_ = NAN;
 };
 
 // ---------------------------------------------------------------- drift hold
@@ -2483,42 +2365,68 @@ class SavedPage : public ListPage {
 };
 
 // ---------------------------------------------------------------- v3.20 patches
+// v3.41: the cables of one patching style (presets.h), to plug them in with the module in front of you.
+class StylePage : public ListPage {
+ public:
+  void setStyle(const presets::Style *s) {
+    s_ = s;
+    sel_ = 0;
+  }
+  std::string title() const override { return s_ ? s_->name : ""; }
+  void press(Ui &ui) override { ui.pop(); }
+
+ protected:
+  int count() const override {
+    int n = 0;
+    if (s_)
+      for (const auto &c : s_->cables) n += c.jack != nullptr;
+    return n;
+  }
+  std::string label(int i) const override { return s_->cables[i].jack; }
+  std::string value(int i) const override { return s_->cables[i].to; }
+  const presets::Style *s_ = nullptr;
+};
+
 // Every saved patch, then the presets with their category. Push = load it (the web task reads
 // the file and applies it a moment later). The one playing now has a dot in front.
 class PatchesPage : public ListPage {
  public:
-  std::string title() const override { return cat_.empty() ? "Patches" : cat_; }
-  // v3.29: only the patches of one category (the patch bank uses this). "" = all of them.
-  void setCategory(const std::string &c) {
-    cat_ = c;
+  explicit PatchesPage(StylePage *cables) : cables_(cables) {}
+  std::string title() const override { return title_.empty() ? "Patches" : title_; }
+  // Show only one group (the patch bank uses this). all() = no filter.
+  using Filter = std::function<bool(const UiHost::PatchEntry &)>;
+  void setGroup(const std::string &title, Filter f, const presets::Style *style = nullptr) {
+    title_ = title;
+    filter_ = std::move(f);
+    style_ = style;
     sel_ = 0;
   }
   void enter(Ui &ui) override {
     load(ui);
-    std::string a = ui.host().patchActive();
-    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    const std::string a = plain(ui.host().patchActive());
     for (int i = 0; i < (int)list_.size(); i++)
-      if (list_[i].name == a) sel_ = i;  // start on the patch that plays now
+      if (list_[i].name == a) sel_ = i + first();  // start on the patch that plays now
     msg_.clear();
   }
   void press(Ui &ui) override {
-    if (sel_ < 0 || sel_ >= (int)list_.size()) return;
-    if (list_[sel_].index == TOOL_CAL) return ui.push(ui.calPage());
-    if (list_[sel_].index == TOOL_SWEEP) return ui.push(ui.sweepPage());
-    if (list_[sel_].index == TOOL_MONITOR) return ui.push(ui.monitorPage());
-    ui.host().patchLoad(list_[sel_]);
-    msg_ = "loading " + list_[sel_].name.substr(0, 22);
+    if (onCables()) {
+      cables_->setStyle(style_);
+      return ui.push(cables_);
+    }
+    if (!valid()) return;
+    const auto &e = list_[sel_ - first()];
+    ui.host().patchLoad(e);
+    msg_ = "loading " + e.name.substr(0, 22);
   }
   // v3.22: hold the encoder = put this patch in the patch list, or take it out. The Next /
   // Previous patch buttons follow that list (all patches while it is empty).
   bool longPress(Ui &ui) override {
-    if (sel_ < 0 || sel_ >= (int)list_.size()) return true;
-    UiHost::PatchEntry e = list_[sel_];
-    if (e.index <= TOOL_CAL) return true;  // a tool, not a patch: it can't go in the patch list
+    if (!valid()) return true;
+    UiHost::PatchEntry e = list_[sel_ - first()];
     ui.host().patchToggleInList(e);
     load(ui);
     for (int i = 0; i < (int)list_.size(); i++)  // it moved: keep the cursor on it
-      if (list_[i].name == e.name && list_[i].preset == e.preset) sel_ = i;
+      if (list_[i].name == e.name && list_[i].preset == e.preset) sel_ = i + first();
     msg_ = e.slot >= 0 ? "taken out of the list" : "added to the list";
     return true;
   }
@@ -2528,72 +2436,93 @@ class PatchesPage : public ListPage {
   }
 
  protected:
-  void refresh(Ui &ui) override { active_ = ui.host().patchActive(); }
-  int count() const override { return (int)list_.size(); }
-  std::string label(int i) const override {
-    std::string a = active_;
+  // " *" at the end of the active name = changed since it was loaded
+  static std::string plain(std::string a) {
     if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
-    std::string nr = list_[i].slot >= 0 ? std::to_string(list_[i].slot + 1) + " " : "";
-    return (list_[i].name == a ? "* " : "  ") + nr + list_[i].name.substr(0, 20);
+    return a;
+  }
+  int first() const { return style_ ? 1 : 0; }  // a style starts with the line "Which cables"
+  bool onCables() const { return style_ && sel_ == 0; }
+  bool valid() const { return sel_ >= first() && sel_ < count(); }
+  void refresh(Ui &ui) override { active_ = plain(ui.host().patchActive()); }
+  int count() const override { return (int)list_.size() + first(); }
+  std::string label(int i) const override {
+    if (i < first()) return "  Which cables";
+    const auto &e = list_[i - first()];
+    std::string nr = e.slot >= 0 ? std::to_string(e.slot + 1) + " " : "";
+    return (e.name == active_ ? "* " : "  ") + nr + e.name.substr(0, 20);
   }
   std::string value(int i) const override {
-    return list_[i].index <= TOOL_CAL ? "tool" : cat_.empty() ? list_[i].cat : std::string();
+    if (i < first()) return ">";
+    return filter_ && !style_ ? std::string() : list_[i - first()].cat;
   }
   std::string footer() const override {
     if (!msg_.empty()) return msg_;
-    if (sel_ < (int)list_.size() && list_[sel_].index <= TOOL_CAL) return "push = open";
-    return list_.empty() ? "no patches yet" : "push = load, hold = in / out list";
+    if (list_.empty()) return "no patches here yet";
+    return onCables() ? "push = open" : "push = load, hold = in / out list";
   }
   void load(Ui &ui) {  // the patch list first (1, 2, 3 ...), then the rest
-    list_ = ui.host().patchList();
+    list_.clear();
+    for (auto &e : ui.host().patchList())
+      if (!filter_ || filter_(e)) list_.push_back(e);
     std::stable_sort(list_.begin(), list_.end(), [](const UiHost::PatchEntry &x, const UiHost::PatchEntry &y) {
       int a = x.slot < 0 ? 1000 : x.slot, b = y.slot < 0 ? 1000 : y.slot;
       return a < b;
     });
-    if (cat_.empty()) return;
-    std::vector<UiHost::PatchEntry> some;
-    if (cat_ == "Utilities") {
-      some.push_back({"VCO calibration", cat_, true, TOOL_CAL});
-      some.push_back({"Piano sweep", cat_, true, TOOL_SWEEP});
-      some.push_back({"Oscillator monitor", cat_, true, TOOL_MONITOR});
-    }
-    for (const auto &e : list_)
-      if (e.cat == cat_) some.push_back(e);
-    list_.swap(some);
   }
-  // The "index" of the lines that open a page instead of loading a patch (saved patches are -1)
-  static constexpr int TOOL_CAL = -2, TOOL_SWEEP = -3, TOOL_MONITOR = -4;
   std::vector<UiHost::PatchEntry> list_;
-  std::string active_, msg_, cat_;
+  std::string active_, msg_, title_;
+  Filter filter_;
+  const presets::Style *style_ = nullptr;
+  StylePage *cables_;
 };
 
-// v3.29: the patch bank, the last page of the home screen. First the categories (your own saved
-// patches on top), push = what is in there.
+// v3.29: the patch bank, the last page of the home screen. Push a group = what is in there.
+// v3.41: the first line chooses the groups: by type (your saved ones on top) or by patching style.
 class BankPage : public ListPage {
  public:
-  explicit BankPage(PatchesPage *patches) : patches_(patches) {
-    rows_.push_back({"Saved", 0});
-    for (const char *c : presets::CATEGORIES) rows_.push_back({c, 0});
-  }
+  explicit BankPage(PatchesPage *patches) : patches_(patches) {}
   std::string title() const override { return "Patch bank"; }
-  void enter(Ui &ui) override {
-    const auto all = ui.host().patchList();
-    for (auto &r : rows_) {
-      r.second = r.first == "Utilities" ? 3 : 0;  // calibration, piano sweep, oscillator monitor
-      for (const auto &e : all) r.second += e.cat == r.first;
-    }
-  }
+  void enter(Ui &ui) override { fill(ui); }
   void press(Ui &ui) override {
-    patches_->setCategory(rows_[sel_].first);
+    if (sel_ == 0) {
+      byStyle_ = !byStyle_;
+      return fill(ui);
+    }
+    const Row &r = rows_[sel_ - 1];
+    const std::string name = r.key;
+    if (byStyle_) patches_->setGroup(r.label, [name](const UiHost::PatchEntry &e) { return e.style == name; }, r.style);
+    else patches_->setGroup(r.label, [name](const UiHost::PatchEntry &e) { return e.cat == name; });
     ui.push(patches_);
   }
 
  protected:
-  int count() const override { return (int)rows_.size(); }
-  std::string label(int i) const override { return rows_[i].first; }
-  std::string value(int i) const override { return std::to_string(rows_[i].second); }
-  // no footer: the 9 lines leave no doubt about what a push does
-  std::vector<std::pair<std::string, int>> rows_;  // name, how many are in it
+  struct Row {
+    std::string label, key;
+    const presets::Style *style;
+    int n;  // how many patches are in it
+  };
+  void fill(Ui &ui) {
+    rows_.clear();
+    if (byStyle_) {
+      for (const auto &s : presets::STYLES) rows_.push_back({s.name, s.name, &s, 0});
+      rows_.push_back({"No fixed cables", "", nullptr, 0});
+    } else {
+      rows_.push_back({"Saved", "Saved", nullptr, 0});
+      for (const char *c : presets::CATEGORIES) rows_.push_back({c, c, nullptr, 0});
+    }
+    for (const auto &e : ui.host().patchList())
+      for (auto &r : rows_) r.n += (byStyle_ ? e.style : e.cat) == r.key;
+    // Types without a patch are left out; an empty style still shows its cables
+    if (!byStyle_)
+      rows_.erase(std::remove_if(rows_.begin() + 1, rows_.end(), [](const Row &r) { return !r.n; }), rows_.end());
+  }
+  int count() const override { return (int)rows_.size() + 1; }
+  std::string label(int i) const override { return i ? rows_[i - 1].label : "Sorted by"; }
+  std::string value(int i) const override { return i ? std::to_string(rows_[i - 1].n) : byStyle_ ? "patching style" : "type"; }
+  std::string footer() const override { return sel_ ? "" : "push = sort the other way"; }
+  std::vector<Row> rows_;
+  bool byStyle_ = false;
   PatchesPage *patches_;
 };
 
@@ -2853,7 +2782,10 @@ void Ui::build() {
     return ref;
   };
   main->add(std::make_unique<RunItem>(*this));
-  main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>()), [this] {
+  auto cablesPage = std::make_unique<StylePage>();
+  StylePage *cables = cablesPage.get();
+  make(std::move(cablesPage));
+  main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>(cables)), [this] {
     std::string a = host_.patchActive();
     return a.empty() ? std::string(">") : a.substr(0, 16);
   }));
@@ -2917,7 +2849,7 @@ void Ui::build() {
   system.add(std::make_unique<Link>("Info", info));
 
   {  // the patch bank on the home screen
-    auto some = std::make_unique<PatchesPage>();
+    auto some = std::make_unique<PatchesPage>(cables);
     PatchesPage *p = some.get();
     make(std::move(some));
     bank_ = make(std::make_unique<BankPage>(p));
@@ -2939,10 +2871,21 @@ void Ui::pop() {
   p->leave(*this);
 }
 
-void Ui::turn(int d) { current()->turn(d, *this); }
-void Ui::press() { current()->press(*this); }
-bool Ui::longPress() { return current()->longPress(*this); }
+// While the monitor's warning is on the screen, the first touch only takes it away.
+bool Ui::dismiss() {
+  const bool was = warn_ != 0;
+  warn_ = 0;
+  return was;
+}
+void Ui::turn(int d) {
+  if (!dismiss()) current()->turn(d, *this);
+}
+void Ui::press() {
+  if (!dismiss()) current()->press(*this);
+}
+bool Ui::longPress() { return dismiss() || current()->longPress(*this); }
 void Ui::back() {
+  if (dismiss()) return;
   if (!current()->back(*this)) pop();
 }
 void Ui::home() {
@@ -2964,4 +2907,20 @@ void Ui::menu() {
   if (!inMenu) push(main_);  // pressed in the menu = close it again
 }
 
-void Ui::draw(Canvas &c, const UiLive &l) { current()->draw(c, l, *this); }
+void Ui::draw(Canvas &c, const UiLive &l) {
+  current()->draw(c, l, *this);
+  if (!warn_) return;
+  // v3.41: an oscillator is further off than the limit of the monitor. On top of whatever page is open.
+  int lines = 0;
+  for (int i = 0; i < 2; i++) lines += warn_ >> i & 1;
+  const int h = 46 + lines * 22, x = 16, w = Canvas::W - 2 * x;
+  int y = (Canvas::H - h) / 2;
+  c.fillRect(x, y, w, h, col::WARN);
+  c.fillRect(x + 2, y + 2, w - 4, h - 4, col::PANEL);
+  c.text(x + 12, y + 8, "Out of tune", col::WARN);
+  for (int i = 0; i < 2; i++)
+    if (warn_ >> i & 1)
+      c.text(x + 12, y += 22, "Oscillator " + std::to_string(i + 1) + ": " + noteName(l.drift[i].monNote) + fmt(" %+.0f ct", l.drift[i].monDev),
+             col::TEXT);
+  c.text(x + 12, y + 28, "push = close", col::DIM, Font::Small);
+}

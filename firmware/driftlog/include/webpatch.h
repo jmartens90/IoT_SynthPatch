@@ -11,7 +11,7 @@ void loop();                    // v3.20: does loads asked for from the panel; c
 
 // v3.20: the patch list for the module's own Patches page: saved patches first, then presets
 struct Entry {
-  std::string name, cat;
+  std::string name, cat, style;  // style: see STYLES in presets.h
   bool preset;
   int index;  // preset number (-1 for a saved patch)
   int slot = -1;  // place in the patch list (0 = first), -1 = not in it
