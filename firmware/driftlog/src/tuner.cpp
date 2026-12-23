@@ -71,7 +71,8 @@ void Tuner::apply() {
   if (external_) return;  // MIDI owns the DAC now
   // v3.33: the table belongs to the base voltage. So the loop only learns what the table leaves
   // over, and nothing is corrected twice when MIDI adds both.
-  float v = s_.baseV + lin(s_.baseV, false) + s_.offsetV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
+  // v3.37.1: not while the monitor runs. It holds exactly the voltage the oscillator was tuned at.
+  float v = s_.baseV + (mon_.on() ? 0.0f : lin(s_.baseV, false)) + s_.offsetV + (s_.mode == Mode::Hold && !paused_ ? s_.corrV : 0.0f) +
             (s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f);
   if (paused_ && !isnan(override_)) v = override_;  // calibration and sweep: exactly this, nothing added
   voct::setVolts(ch_, v);

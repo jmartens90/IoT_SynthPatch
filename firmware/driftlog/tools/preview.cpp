@@ -413,6 +413,7 @@ int main(int argc, char **argv) {
   l.in[0] = {true, 262.6f, 2.0f, 4000};
   ui.draw(c, l);
   save(c, dir + "39_monitor_tune.ppm");
+  if (host.trimV != 0) printf("the monitor does NOT tune at 0 V\n");
   l.in[0].hz = 261.7f;
   for (int k = 0; k < 14; k++) {
     l.in[0].seq++;

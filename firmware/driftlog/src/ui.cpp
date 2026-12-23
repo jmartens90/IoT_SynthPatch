@@ -1734,12 +1734,14 @@ class MonitorPage : public MenuPage {
                                    if (v == input_) return;
                                    release();
                                    input_ = v;
+                                   chosen_ = false;
                                    open();
                                  }));
     std::vector<std::string> notes;
     for (int n = LO; n <= HI; n++) notes.push_back(noteName(n));
     add(std::make_unique<Choice>("Note", notes, [this] { return note_ - LO; }, [this](int v) {
       note_ = LO + v;
+      chosen_ = true;
       good_ = 0;
     }))->showIf([this] { return tuning_; });
   }
@@ -1763,12 +1765,12 @@ class MonitorPage : public MenuPage {
   static constexpr int LO = 24, HI = 96;
   static constexpr int STEADY = 12;  // readings of 0.25 s: 3 s
 
-  // The voltage this note has when you play it, so the oscillator stays in tune for playing too
-  float volts() const {
-    UiHost &h = ui_.host();
-    const float v = (note_ - h.voctZeroNote(input_)) / 12.0f;
-    return std::min(voctcode::maxVolts(h.bipolar()), std::max(voctcode::minVolts(h.bipolar()), v));
-  }
+  // v3.37.1: always 0 V (1 V with SW3 at 0..10, where 0 V is the very end), whatever the note is.
+  // 3.37 gave the voltage the note has when you play it: up to volts away from 0, so an oscillator
+  // that was in tune at 0 V sounded octaves off here.
+  float volts() const { return voctcode::tuneVolts(ui_.host().bipolar()); }
+  // The note that belongs to that voltage: an oscillator that is tuned for playing is right already
+  int ownNote() const { return ui_.host().voctZeroNote(input_) + 12 * (int)volts(); }
 
   void tuneView(Canvas &c, const UiLive &l, int y) {
     const UiLive::Input &in = l.in[input_];
@@ -1778,8 +1780,7 @@ class MonitorPage : public MenuPage {
       c.text(8, y + 32, "waiting for the V/oct jack ...", col::DIM);
       return;
     }
-    // The hold loop adds the correction table (vcotable.h) to its voltage, so tune with it as well
-    const float v = volts(), out = v + (ui_.host().voctLinState(input_) == 3 ? ui_.host().voctLin(input_, v) : 0);
+    const float out = volts();
     if (out != out_) {
       ui_.host().trimVolts(input_, out_ = out);
       good_ = 0;
@@ -1800,7 +1801,7 @@ class MonitorPage : public MenuPage {
     c.hline(mid - half, y + 76, 2 * half + 1, col::LINE);
     c.vline(mid, y + 70, 13, col::DIM);
     c.fillRect(x - 1, y + 70, 3, 13, cc);
-    c.text(8, y + 98, "starts by itself: 3 s within 5 cents", col::DIM);
+    c.text(8, y + 98, fmt("Jack at %.0f V. ", volts()) + "Starts after 3 s in tune", col::DIM);
     if (in.seq != seq_) {
       seq_ = in.seq;
       good_ = std::fabs(off_) <= 5 ? good_ + 1 : 0;
@@ -1864,6 +1865,7 @@ class MonitorPage : public MenuPage {
       ui_.changed();
     }
     if (mon_.on()) note_ = mon_.note();
+    else if (!chosen_) note_ = std::min(HI, std::max(LO, ownNote()));
     ui_.host().tunerOpen(input_);
     tuning_ = true;
     good_ = 0;
@@ -1897,6 +1899,7 @@ class MonitorPage : public MenuPage {
   int input_ = 0, note_ = 60, good_ = 0;
   uint32_t seq_ = 0;
   bool tuning_ = false;
+  bool chosen_ = false;  // you picked the note yourself
   float off_ = 1e6f, out_ = NAN;
 };
 
