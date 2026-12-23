@@ -66,8 +66,8 @@ constexpr Preset LIST[] = {
      "A lofi pad from MIDI, two voices (lowest and highest key). The pitch of each voice goes through its own Wobble "
      "module (3 and 4) before it reaches V/oct, so both move a few cents up and down like an old record, and "
      "a bit against each other. The mod wheel makes the wobble deeper.",
-     "Both oscillators: triangle or a soft saw. Low-pass filter quite closed, its CV attenuator about a third: CV5 moves it "
-     "slowly up and down. With one VCA use CV1 only.",
+     "Both oscillators: triangle or a soft saw. Low-pass filter quite closed, its CV attenuator about a third: CV5 opens "
+     "it slowly, and every new key starts closed again. With one VCA use CV1 only.",
      "voct.a=11\nvoct.b=12\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=350\nout1.decay_ms=1200\nout1.sustain=0.7\nout1.release_ms=1800\nout1.peak=5\n"
      "out2.mode=3\nout2.gate=9\nout2.attack_ms=350\nout2.decay_ms=1200\nout2.sustain=0.7\nout2.release_ms=1800\nout2.peak=5\n"
@@ -75,7 +75,7 @@ constexpr Preset LIST[] = {
      "out4.mode=17\nout4.jack=8\nout4.wobble=2\nout4.depth=0.008\nout4.rate=0.7\nout4.offset=0\n"
      "mod1.src=42\nmod1.to=2\nmod1.param=2\nmod1.amount=5\nmod2.src=43\nmod2.to=3\nmod2.param=2\nmod2.amount=5\n"
      "mod3.src=10\nmod3.to=2\nmod3.param=1\nmod3.amount=0.03\nmod4.src=10\nmod4.to=3\nmod4.param=1\nmod4.amount=0.03\n"
-     "out5.mode=1\nout5.shape=0\nout5.rate=0.07\nout5.depth=1\nout5.offset=-3.5\n"},
+     "out5.mode=3\nout5.gate=10\nout5.fromzero=1\nout5.attack_ms=7000\nout5.decay_ms=7000\nout5.sustain=0.6\nout5.release_ms=2500\nout5.peak=2.5\n"},
     {"Clock Hub", "Utilities", "",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
      "locked to 1 bar, CV8 = an LFO locked to 2 bars. Follows MIDI clock, else 120 BPM.",

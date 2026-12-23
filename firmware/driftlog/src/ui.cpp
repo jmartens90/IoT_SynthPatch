@@ -750,6 +750,9 @@ class OutputPage : public MenuPage {
         });
     // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
     PortCfg *pc = &s.port[i];
+    ExtraCfg *zx = &s.extra[i];  // v3.42.1
+    add(std::make_unique<Choice>("New trigger", std::vector<std::string>{"goes on", "starts at 0"},
+                                 [zx] { return (int)zx->fromZero; }, [zx](int v) { zx->fromZero = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("Cycle (loop)", std::vector<std::string>{"Off", "On"}, [pc] { return (int)pc->cycle; },
                                  [pc](int v) { pc->cycle = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("Retrigger", names(RETRIG_NAMES), [pc] { return (int)pc->retrig; },

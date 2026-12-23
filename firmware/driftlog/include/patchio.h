@@ -94,6 +94,7 @@ void forEachField(patch::Settings &s, F f) {
     f(k("cmp_level"), Field{Field::F32, &r.level, -5.0f, 10.0f});
     ExtraCfg &x = s.extra[i];  // v3.38
     f(k("output"), Field{Field::U8, &x.output, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
+    f(k("fromzero"), Field{Field::U8, &x.fromZero, 0, 1});  // v3.42.1
     f(k("noise"), Field{Field::U8, &x.noise, 0, (float)noise::Type::COUNT - 1, noise::TYPE_NAMES});
     f(k("wobble"), Field{Field::U8, &x.wobble, 0, (float)wobble::Type::COUNT - 1, wobble::TYPE_NAMES});
     f(k("qscale"), Field{Field::U8, &x.qscale, 0, scale::COUNT});

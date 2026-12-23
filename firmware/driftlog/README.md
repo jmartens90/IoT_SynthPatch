@@ -429,6 +429,9 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
 ## v3.42: Flute, and glide
 
 - Patch **Flute** (Lead, Two oscillators): vibrato that comes in on held notes, breath noise on the filter, tied notes glide.
-- **Vinyl Pad** is back, now for the cables of Two oscillators: its slow filter LFO is on CV5 instead of CV7.
+- **Vinyl Pad** is back, now for the cables of Two oscillators: its slow filter movement is on CV5.
 - **Glide** (`include/glide.h`) for MIDI voices on the V/oct jacks: 0 to 2000 ms, between tied notes only or between all
   notes. Module: MIDI and clock > MIDI. Web page: Rack > two sequencers, clock and MIDI.
+
+**v3.42.1:** an envelope can start every new trigger at 0 V ("New trigger: starts at 0", on the web page "from 0"). Vinyl Pad
+uses it on CV5: every new key starts with the filter closed, then it opens in 7 seconds.

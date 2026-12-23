@@ -109,6 +109,10 @@ class Output {
         v = patch::outCentre(index_) + (trig ? lfo_.tick(dt) : cfg_.offset);
         break;
       case OutMode::Envelope:
+        if ((rising || restart) && xcfg_.fromZero) {  // v3.42.1: close first, then open again
+          drop_ = lastEnv_;
+          env_.toZero();
+        }
         if (rising || restart) env_.gate(true);  // (again) from the current level up: no click
         if (falling && !cycle_) env_.gate(false);
         if (cycle_) {
@@ -118,6 +122,11 @@ class Output {
           else if (env_.stage() == synth::Envelope::Stage::Sustain) env_.gate(false);
         }
         v = env_.tick(dt);
+        // Falling to 0 takes 20 ms (from the peak): a sudden jump would click in the filter
+        drop_ -= mod_.peak * dt / 0.02f;
+        if (v < drop_) v = drop_;
+        else drop_ = 0;
+        lastEnv_ = v;
         break;
       case OutMode::Gate:
         v = trig ? hi : 0;
@@ -297,6 +306,7 @@ class Output {
   float pitchV_ = 0;
   // v3.38
   patch::ExtraCfg xcfg_{};
+  float drop_ = 0, lastEnv_ = 0;  // envelope that starts from 0: the way down
   noise::Noise noise_;
   wobble::Wobble wobble_;
   float wobbleHz_ = 1;

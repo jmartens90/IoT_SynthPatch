@@ -26,6 +26,7 @@ class Envelope final : public Modulator {
   float tick(float dt) override;
   std::string type() const override { return "envelope"; }
   void gate(bool on) override;
+  void toZero() { level_ = 0.0f; }  // call before gate(true): the attack starts from 0, not from the level now
 
   Stage stage() const { return stage_; }
   static const char *stageName(Stage s);

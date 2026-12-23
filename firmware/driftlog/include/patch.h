@@ -497,7 +497,7 @@ struct ExtraCfg {
   uint8_t jackKind = 0;  // JackKind
   uint8_t jackSrc = 0;
   uint8_t wobble = 0;    // v3.40 wobble::Type
-  uint8_t pad = 0;
+  uint8_t fromZero = 0;  // v3.42.1 envelope: 1 = every trigger starts at 0 V, 0 = from where it is
 };
 
 // v3.38 what the outputs with a menu on the MIDI and clock blocks give
