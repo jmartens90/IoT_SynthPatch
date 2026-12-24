@@ -406,6 +406,7 @@ inline int fromText(patch::Settings &s, const std::string &text) {
     if (eq == std::string::npos || line[0] == '#') continue;  // # = comment
     if (set(s, line.substr(0, eq), line.substr(eq + 1))) n++;
   }
+  patch::mergeLfo(s);  // at the end: the old trigger comes after the mode
   return n;
 }
 

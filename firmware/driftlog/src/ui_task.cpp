@@ -64,6 +64,7 @@ static bool take(const patch::Settings &s, size_t len) {
   if (len < offsetof(patch::Settings, play) || len > sizeof(s)) return false;
   const bool good = s.version == patch::Settings::VERSION;
   if (good) cfg = s;  // else: an old layout, keep defaults
+  patch::mergeLfo(cfg);
   for (auto &d : cfg.trimDir)
     if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
   // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"

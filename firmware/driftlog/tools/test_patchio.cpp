@@ -40,6 +40,16 @@ int main() {
   assert(patchio::set(b, "out4.attack_ms", "20") && fabsf(b.out[3].attack - 0.02f) < 1e-6f);
   // Windows line ends and comments in a file
   patch::Settings c;
+  {  // v3.45.7 one LFO: an old free one keeps running, whatever trigger it had; a gated one keeps its trigger
+    patch::Settings t;
+    patchio::fromText(t, "out1.mode=1\nout1.gate=0\nout2.mode=2\nout2.gate=9\n");
+    assert(t.out[0].mode == patch::OutMode::LfoGated && t.out[0].trigger == patch::TRIG_NONE);
+    assert(t.out[1].mode == patch::OutMode::LfoGated && t.out[1].trigger == 9);
+    patch::changeMode(t.out[0], 0, patch::OutMode::Envelope);
+    assert(t.out[0].trigger == 0);  // an envelope needs one: its own gate jack
+    patch::changeMode(t.out[1], 1, patch::OutMode::Gate);
+    assert(t.out[1].trigger == 9);
+  }
   assert(patchio::fromText(c, "# my patch\r\nclock.bpm=90\r\nnot.a.key=1\r\n") == 1 && c.clock.bpm == 90);
   assert(patchio::cleanName("  ../My Patch!*") == "My Patch");
   printf("json %zu bytes, choices %zu bytes\n", patchio::toJson(a).size(), patchio::choicesJson().size());

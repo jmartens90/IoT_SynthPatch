@@ -41,7 +41,7 @@ constexpr Preset LIST[] = {
      "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=5\nout1.decay_ms=500\nout1.sustain=0.7\nout1.release_ms=120\nout1.peak=5\n"
      "out2.mode=3\nout2.gate=8\nout2.attack_ms=6\nout2.decay_ms=280\nout2.sustain=0.25\nout2.release_ms=100\nout2.peak=5\n"
-     "out4.mode=1\nout4.shape=0\nout4.rate=0.15\nout4.depth=0.2\nout4.offset=0\n"
+     "out4.mode=2\nout4.gate=62\nout4.shape=0\nout4.rate=0.15\nout4.depth=0.2\nout4.offset=0\n"
      "out5.mode=3\nout5.gate=8\nout5.attack_ms=1\nout5.decay_ms=220\nout5.sustain=0.15\nout5.release_ms=120\nout5.peak=2\n"
      "mod1.src=11\nmod1.to=4\nmod1.param=7\nmod1.amount=4\n"},
     {"Flute", "Lead", "Two oscillators",
@@ -55,7 +55,7 @@ constexpr Preset LIST[] = {
      "voct.a=1\nvoct.b=1\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\nmidi.glide=45\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=70\nout1.decay_ms=300\nout1.sustain=0.85\nout1.release_ms=180\nout1.peak=5\nout1.level=0.9\n"
      "out2.mode=3\nout2.gate=8\nout2.attack_ms=12\nout2.decay_ms=110\nout2.sustain=0.35\nout2.release_ms=120\nout2.peak=4\n"
-     "out3.mode=1\nout3.shape=0\nout3.rate=5.2\nout3.depth=0\nout3.offset=0\nout4.jack=2\n"
+     "out3.mode=2\nout3.gate=62\nout3.shape=0\nout3.rate=5.2\nout3.depth=0\nout3.offset=0\nout4.jack=2\n"
      "out5.mode=3\nout5.gate=8\nout5.attack_ms=50\nout5.decay_ms=350\nout5.sustain=0.7\nout5.release_ms=200\nout5.peak=2\nout5.level=0.85\n"
      "out6.mode=3\nout6.gate=8\nout6.attack_ms=1200\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=80\nout6.peak=5\nout6.jack=8\n"
      "out7.mode=14\nout7.noise=1\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
@@ -102,8 +102,8 @@ constexpr Preset LIST[] = {
      "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=130\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=280\nout1.peak=2.5\n"
      "out2.mode=3\nout2.gate=9\nout2.attack_ms=150\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=280\nout2.peak=2.5\n"
-     "out3.mode=1\nout3.shape=0\nout3.rate=5.4\nout3.depth=0\nout3.offset=0\n"
-     "out4.mode=1\nout4.shape=0\nout4.rate=5.1\nout4.depth=0\nout4.offset=0\n"
+     "out3.mode=2\nout3.gate=62\nout3.shape=0\nout3.rate=5.4\nout3.depth=0\nout3.offset=0\n"
+     "out4.mode=2\nout4.gate=62\nout4.shape=0\nout4.rate=5.1\nout4.depth=0\nout4.offset=0\n"
      "out5.mode=3\nout5.gate=10\nout5.attack_ms=180\nout5.decay_ms=700\nout5.sustain=0.7\nout5.release_ms=300\nout5.peak=1\n"
      "out6.mode=3\nout6.gate=10\nout6.attack_ms=900\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=100\nout6.peak=5\nout6.jack=8\n"
      "mod1.src=19\nmod1.to=2\nmod1.param=1\nmod1.amount=0.35\nmod2.src=19\nmod2.to=3\nmod2.param=1\nmod2.amount=0.35\n"
@@ -142,7 +142,7 @@ constexpr Preset LIST[] = {
      "out2.mode=3\nout2.gate=13\nout2.attack_ms=6\nout2.decay_ms=130\nout2.sustain=0.1\nout2.release_ms=90\nout2.peak=4\n"
      "out5.mode=3\nout5.gate=12\nout5.attack_ms=1\nout5.decay_ms=170\nout5.sustain=0.1\nout5.release_ms=120\nout5.peak=0.6\n"
      "out6.mode=5\nout6.gate=12\nout6.jack=8\n"
-     "out7.mode=1\nout7.shape=0\nout7.rate=0.07\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
+     "out7.mode=2\nout7.gate=62\nout7.shape=0\nout7.rate=0.07\nout7.depth=5\nout7.offset=0\nout7.jack=8\n"
      "mod1.src=19\nmod1.to=4\nmod1.param=7\nmod1.amount=2\nmod2.src=20\nmod2.to=4\nmod2.param=7\nmod2.amount=0.5\n"},
     {"Clock Hub", "Utilities", "",
      "The module as a clock source: CV1 = 1/4, CV2 = 1/8, CV5 = 1/16, CV6 = one pulse per bar, CV7 = an LFO "
@@ -151,8 +151,8 @@ constexpr Preset LIST[] = {
      "that should move in time: filter cutoff, panning, wavefolder.",
      "clock.source=1\nclock.bpm=120\n"
      "out1.mode=8\nout1.div=8\nout2.mode=8\nout2.div=11\nout5.mode=8\nout5.div=14\nout6.mode=8\nout6.div=2\n"
-     "out7.mode=1\nout7.shape=0\nout7.sync=1\nout7.div=2\nout7.depth=4\nout7.offset=0\n"
-     "out8.mode=1\nout8.shape=1\nout8.sync=1\nout8.div=1\nout8.depth=4\nout8.offset=0\n"},
+     "out7.mode=2\nout7.gate=62\nout7.shape=0\nout7.sync=1\nout7.div=2\nout7.depth=4\nout7.offset=0\n"
+     "out8.mode=2\nout8.gate=62\nout8.shape=1\nout8.sync=1\nout8.div=1\nout8.depth=4\nout8.offset=0\n"},
     {"Clock Divider", "Utilities", "",
      "GATE 1 is the clock in (one pulse = a 1/16), GATE 2 resets. CV 1-5 give 1/16, 1/8, 1/4, 1/2 and whole "
      "notes, CV6 a 5-in-8 Euclid rhythm and CV7 a drum hat pattern, all locked to your external clock.",

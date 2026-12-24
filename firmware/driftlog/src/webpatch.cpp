@@ -124,6 +124,7 @@ static void handleSet() {
     if (srv->argName(i) == "plain" || srv->argName(i) == "brief") continue;  // the (empty) body, see below
     if (!patchio::set(s, srv->argName(i).c_str(), srv->arg(i).c_str())) bad += " " + srv->argName(i);
   }
+  patch::mergeLfo(s);
   ui_task::requestPatch(s);
   modified = true;
   if (bad.length()) {
@@ -214,7 +215,10 @@ static void applyPatchText(const String &text) {
   patch::Settings &s = editCopy();  // keeps screen / WiFi / calibration
   resetPatchPart(s);
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
-  for (auto &o : s.out) o.mode = patch::OutMode::Off;
+  for (int i = 0; i < patch::NUM_OUT; i++) {
+    s.out[i].mode = patch::OutMode::Off;
+    s.out[i].trigger = (uint8_t)i;  // a file that names no trigger means the gate jack above it
+  }
   patchio::applyControls(s, text.c_str());  // v3.24.3: the buttons and gate functions follow the patch
   // A CV that was muted with a Mute button must not stay silent when that button is now something else
   uint8_t muteBtns = 0;

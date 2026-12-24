@@ -467,3 +467,6 @@ the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus
 and every new key starts it again. `/api/status` shows run_in, keys and pedal under seq.
 
 **v3.45.6:** web page: the "plays" and trigger lists show only what the patch uses. "more..." at the end shows everything, in groups.
+
+**v3.45.7:** one LFO instead of "LFO" and "LFO gated". Trigger None = it always runs, with a trigger it runs while that is high.
+Old patches keep their sound: a free LFO gets trigger None when it is loaded.

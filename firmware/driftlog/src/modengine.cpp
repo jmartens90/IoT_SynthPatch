@@ -82,6 +82,7 @@ class Output {
     if (trig) ran_ = true;
     const float lo = patch::givesNotes(cfg_.mode) ? -5.0f : patch::outMin(index_), hi = patch::outMax(index_);
     const uint16_t div = patch::DIV_TICKS[cfg_.div < patch::DIV_COUNT ? cfg_.div : patch::DIV_DEFAULT];
+    const bool freeLfo = cfg_.mode == OutMode::Lfo || (cfg_.mode == OutMode::LfoGated && cfg_.trigger == patch::TRIG_NONE);
     // Synced LFO: one cycle per `div`. The rate follows the tempo, and at the start of every
     // cycle the phase goes back to 0, so it stays locked to the beat however the tempo moves.
     if (cfg_.sync && (cfg_.mode == OutMode::Lfo || cfg_.mode == OutMode::LfoGated)) {
@@ -91,7 +92,7 @@ class Output {
         syncHz_ = hz;
       }
       uint32_t n = clk.count(div);
-      if (n != lastCount_ && cfg_.mode == OutMode::Lfo) lfo_.resetPhase();
+      if (n != lastCount_ && freeLfo) lfo_.resetPhase();
       lastCount_ = n;
     }
     float v = 0;
@@ -101,13 +102,10 @@ class Output {
         v = 0;
         break;
       case OutMode::Lfo:
-        if (restart) lfo_.resetPhase();
-        v = patch::outCentre(index_) + lfo_.tick(dt);
-        break;
       case OutMode::LfoGated:
         if (rising || restart) lfo_.resetPhase();  // every trigger starts the wave from the beginning
-        // While the trigger is low the LFO stands still at its offset.
-        v = patch::outCentre(index_) + (trig ? lfo_.tick(dt) : cfg_.offset);
+        // With a trigger: while that is low the LFO stands still at its offset.
+        v = patch::outCentre(index_) + (trig || freeLfo ? lfo_.tick(dt) : cfg_.offset);
         break;
       case OutMode::Envelope:
         if ((rising || restart) && xcfg_.fromZero) {  // v3.42.1: close first, then open again

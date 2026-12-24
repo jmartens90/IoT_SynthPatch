@@ -22,8 +22,8 @@ constexpr int NUM_OUT = 8;  // CV1..CV8 from left to right, GATE n is the jack a
 // What a CV output does.
 enum class OutMode : uint8_t {
   Off,       // 0 V
-  Lfo,       // free running LFO
-  LfoGated,  // LFO restarts at the trigger and only runs while the trigger is high
+  Lfo,       // the free LFO of before v3.45.7. Only in old patches: mergeLfo() turns it into the next one
+  LfoGated,  // the LFO. Trigger None = always runs, else from the start of the wave while the trigger is high
   Envelope,  // ADSR, started by the trigger
   Gate,      // copies the trigger: high (10 V, or 5 V on a bipolar output) while it is on
   Velocity,  // MIDI velocity of the trigger's voice, scaled to the output range
@@ -41,12 +41,12 @@ enum class OutMode : uint8_t {
   Wobble,      // v3.40: the voltage patched into it, moving a little up and down at random (wobble.h)
   COUNT
 };
-constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO gated", "Envelope",  "Gate",
+constexpr const char *OUT_MODE_NAMES[] = {"Off",       "LFO",     "LFO",       "Envelope",  "Gate",
                                           "Velocity",  "Mod wheel", "Fixed V", "Clock",     "Seq pitch",
                                           "S&H random", "Euclid", "Drums",  "Logic", "Noise",
                                           "MIDI pitch", "Quantizer", "Wobble"};
 constexpr float WOBBLE_DEPTH = 0.0125f, WOBBLE_RATE = 0.56f;  // a new one starts with 15 cents, at 33 rpm
-constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO+G", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE", "PITCH", "QUANT", "WOBBLE"};
+constexpr const char *OUT_MODE_SHORT[] = {"off", "LFO", "LFO", "ENV", "GATE", "VEL", "MOD", "FIX", "CLK", "SEQ", "S&H", "EUC", "DRUM", "LOGIC", "NOISE", "PITCH", "QUANT", "WOBBLE"};
 static_assert(sizeof(OUT_MODE_NAMES) / sizeof(OUT_MODE_NAMES[0]) == (int)OutMode::COUNT, "a name per mode");
 static_assert(sizeof(OUT_MODE_SHORT) / sizeof(OUT_MODE_SHORT[0]) == (int)OutMode::COUNT, "a short name per mode");
 
@@ -592,8 +592,8 @@ struct Settings {
     out[0].attack = out[1].attack = 0.005f;
     out[0].decay = out[1].decay = 0.25f;
     out[0].release = out[1].release = 0.2f;
-    out[2].mode = OutMode::Lfo;  // sine, 1 Hz, +-2.5 V
-    out[3].mode = OutMode::Lfo;
+    out[2].mode = out[3].mode = OutMode::LfoGated;  // sine, 1 Hz, +-2.5 V
+    out[2].trigger = out[3].trigger = TRIG_NONE;    // free running
     out[3].shape = 1;            // triangle, slower
     out[3].rate = 0.25f;
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
@@ -858,6 +858,23 @@ inline uint8_t outputChoices(OutMode m) {
     case OutMode::SampleHold: case OutMode::Euclid: return 0b0011;
     default: return 0b0001;  // noise, a pitch, a fixed voltage; logic has its own NAND, NOR ...
   }
+}
+// v3.45.7 There is one LFO now. The free one never looked at its trigger, so an old patch may well have one
+// set: that becomes None, and it keeps running like it did.
+inline void mergeLfo(OutCfg &o) {
+  if (o.mode != OutMode::Lfo) return;
+  o.mode = OutMode::LfoGated;
+  o.trigger = TRIG_NONE;
+}
+inline void mergeLfo(Settings &s) {
+  for (auto &o : s.out) mergeLfo(o);
+}
+// Another mode for a module. An LFO starts without a trigger; what comes after it gets its own gate jack back
+inline void changeMode(OutCfg &o, int i, OutMode m) {
+  if (m == o.mode) return;
+  if (m == OutMode::LfoGated) o.trigger = TRIG_NONE;
+  else if (o.mode == OutMode::LfoGated && o.trigger == TRIG_NONE) o.trigger = (uint8_t)i;
+  o.mode = m;
 }
 inline bool swings(OutMode m) {  // goes up and down around the middle of the output's range
   return m == OutMode::Lfo || m == OutMode::LfoGated || m == OutMode::SampleHold || m == OutMode::Noise;

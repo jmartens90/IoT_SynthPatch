@@ -453,7 +453,7 @@ class HomePage : public Page {
       }
       std::string sub = std::string(SHAPE_NAMES[o.shape & 3]) + fmt("  +-%.1f V", o.depth);
       if (o.sync) sub += std::string("  sync ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
-      if (o.mode == OutMode::LfoGated) sub += std::string("  gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      if (o.mode == OutMode::LfoGated && o.trigger != TRIG_NONE) sub += std::string("  gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       c.text(x0, 210, sub, col::DIM);
     } else if (o.mode == OutMode::Envelope) {
       // The ADSR shape. Attack, decay and release get a width that grows with the square root
@@ -663,8 +663,11 @@ class OutputPage : public MenuPage {
       };
     };
     using S = Number::Scale;
-    add(std::make_unique<Choice>("Mode", names(OUT_MODE_NAMES), [o] { return (int)o->mode; },
-                                 [o, jk = &s.port[i], i](int v) {
+    std::vector<std::string> modes = names(OUT_MODE_NAMES);
+    modes.erase(modes.begin() + (int)OutMode::Lfo);  // the old free LFO (patch.h): line 1 is LfoGated, and so on
+    add(std::make_unique<Choice>("Mode", modes, [o] { return std::max(0, (int)o->mode - 1); },
+                                 [o, jk = &s.port[i], i](int line) {
+                                   const int v = line ? line + 1 : 0;
                                    // switched on here = you want it on this jack: plug it in again
                                    if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
                                    // a quantizer follows its input, until you choose a trigger
@@ -672,7 +675,7 @@ class OutputPage : public MenuPage {
                                    if ((OutMode)v == OutMode::Wobble && o->mode != OutMode::Wobble) {
                                      o->depth = WOBBLE_DEPTH, o->rate = WOBBLE_RATE, o->offset = 0;
                                    }
-                                   o->mode = (OutMode)v;
+                                   changeMode(*o, i, (OutMode)v);
                                  }));
     ExtraCfg *x = &s.extra[i];  // v3.38
     add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
