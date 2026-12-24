@@ -93,23 +93,41 @@ constexpr Preset LIST[] = {
      "mod1.src=11\nmod1.to=0\nmod1.param=7\nmod1.amount=2.6\nmod2.src=12\nmod2.to=1\nmod2.param=7\nmod2.amount=2.6\n"
      "mod3.src=42\nmod3.to=0\nmod3.param=4\nmod3.amount=-7000\nmod4.src=43\nmod4.to=1\nmod4.param=4\nmod4.amount=-6000\n"
      "mod5.src=11\nmod5.to=4\nmod5.param=7\nmod5.amount=0.9\nmod6.src=12\nmod6.to=4\nmod6.param=7\nmod6.amount=0.9\n"},
-    {"Cello and Bells", "Keys", "Two oscillators",
-     "Two instruments from MIDI: your lowest key is a cello (V/oct A), your highest key a glockenspiel (V/oct B). One key "
-     "plays both. The cello swells in under the bow (CV1) and gets its vibrato when you hold the note (CV3). The bell is struck "
-     "and rings out, high notes shorter than low ones (CV2), with a tiny tick on its pitch (CV4). CV5 opens the filter with the bow.",
-     "Oscillator 1: saw, low. Oscillator 2: sine, two octaves higher with its octave switch. Low-pass filter about half open so the "
-     "bell comes through, no resonance, CV attenuator about a third. If you can, let the bell skip the filter. FM attenuator 1 "
-     "almost closed, 2 just open enough to hear the strike.",
+    {"Cello", "Keys", "Two oscillators",
+     "A bowed string from MIDI, two voices (lowest and highest key, one key plays both). The note swells in under the bow "
+     "(CV1 and CV2) and gets its vibrato when you hold it (CV3 and CV4), the mod wheel adds more. CV5 opens the filter with "
+     "the bow. Play harder = louder and brighter. Low keys sound like a cello, high keys like a violin.",
+     "Both oscillators: saw, tuned a hair apart. Low-pass filter about a third open, no resonance, its CV attenuator about a "
+     "third. FM attenuators almost closed: open them until the vibrato is just there.",
      "voct.a=1\nvoct.b=2\nmidi.voices=2\nmidi.bend=2\nmidi.driftcorr=1\n"
      "out1.mode=3\nout1.gate=8\nout1.attack_ms=130\nout1.decay_ms=500\nout1.sustain=0.8\nout1.release_ms=280\nout1.peak=2.5\n"
-     "out2.mode=3\nout2.gate=9\nout2.curve=1\nout2.attack_ms=4\nout2.decay_ms=2400\nout2.sustain=0\nout2.release_ms=900\nout2.peak=1.2\n"
+     "out2.mode=3\nout2.gate=9\nout2.attack_ms=150\nout2.decay_ms=500\nout2.sustain=0.8\nout2.release_ms=280\nout2.peak=2.5\n"
      "out3.mode=1\nout3.shape=0\nout3.rate=5.4\nout3.depth=0\nout3.offset=0\n"
-     "out4.mode=3\nout4.gate=9\nout4.curve=1\nout4.attack_ms=1\nout4.decay_ms=12\nout4.sustain=0\nout4.release_ms=12\nout4.peak=2\n"
-     "out5.mode=3\nout5.gate=8\nout5.attack_ms=180\nout5.decay_ms=700\nout5.sustain=0.7\nout5.release_ms=300\nout5.peak=1\n"
-     "out6.mode=3\nout6.gate=8\nout6.attack_ms=900\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=100\nout6.peak=5\nout6.jack=8\n"
-     "mod1.src=19\nmod1.to=2\nmod1.param=1\nmod1.amount=0.35\nmod2.src=10\nmod2.to=2\nmod2.param=1\nmod2.amount=0.6\n"
-     "mod3.src=11\nmod3.to=0\nmod3.param=7\nmod3.amount=1.5\nmod4.src=12\nmod4.to=1\nmod4.param=7\nmod4.amount=2.8\n"
-     "mod5.src=43\nmod5.to=1\nmod5.param=4\nmod5.amount=-2000\nmod6.src=11\nmod6.to=4\nmod6.param=7\nmod6.amount=1.2\n"},
+     "out4.mode=1\nout4.shape=0\nout4.rate=5.1\nout4.depth=0\nout4.offset=0\n"
+     "out5.mode=3\nout5.gate=10\nout5.attack_ms=180\nout5.decay_ms=700\nout5.sustain=0.7\nout5.release_ms=300\nout5.peak=1\n"
+     "out6.mode=3\nout6.gate=10\nout6.attack_ms=900\nout6.decay_ms=100\nout6.sustain=1\nout6.release_ms=100\nout6.peak=5\nout6.jack=8\n"
+     "mod1.src=19\nmod1.to=2\nmod1.param=1\nmod1.amount=0.35\nmod2.src=19\nmod2.to=3\nmod2.param=1\nmod2.amount=0.35\n"
+     "mod3.src=10\nmod3.to=2\nmod3.param=1\nmod3.amount=0.6\nmod4.src=10\nmod4.to=3\nmod4.param=1\nmod4.amount=0.6\n"
+     "mod5.src=11\nmod5.to=0\nmod5.param=7\nmod5.amount=1.5\nmod6.src=12\nmod6.to=1\nmod6.param=7\nmod6.amount=1.5\n"
+     "mod7.src=11\nmod7.to=4\nmod7.param=7\nmod7.amount=1.2\n"},
+    // A struck metal bar also gives a tone 2.76 times higher than its note, which dies away sooner: that is
+    // what makes it sound like metal. 2.76 times = 17.55 semitones = 1.4627 V. Module 3 (a Wobble without any
+    // wobble) adds that to the note for oscillator 2, so both oscillators can stay tuned to the same note.
+    {"Bells", "Keys", "Two oscillators",
+     "A glockenspiel from MIDI, one note at a time. Oscillator 1 plays your key and rings out (CV1). Oscillator 2 plays the "
+     "metal tone of the strike, more than an octave higher, and dies away sooner (CV2). High notes are shorter than low ones, "
+     "play harder = louder and more metal. Module 3 makes the higher pitch, so leave both oscillators tuned to the same note. "
+     "Play in the high octaves of your keyboard.",
+     "Both oscillators: sine (or triangle), same note, same octave switch. Low-pass filter wide open, no resonance: CV5 only "
+     "opens it a bit more on the strike. FM attenuators closed. Too much metal? Turn VCA 2 or its mixer channel down.",
+     "voct.a=1\nvoct.b=11\nmidi.voices=1\nmidi.bend=2\nmidi.driftcorr=1\n"
+     "out1.mode=3\nout1.gate=8\nout1.curve=1\nout1.attack_ms=4\nout1.decay_ms=4000\nout1.sustain=0\nout1.release_ms=1500\nout1.peak=1.5\n"
+     "out2.mode=3\nout2.gate=8\nout2.curve=1\nout2.attack_ms=4\nout2.decay_ms=900\nout2.sustain=0\nout2.release_ms=500\nout2.peak=0.6\n"
+     "out3.mode=17\nout3.jack=8\nout3.wobble=0\nout3.depth=0\nout3.rate=0.5\nout3.offset=1.4627\n"
+     "out5.mode=3\nout5.gate=8\nout5.curve=1\nout5.attack_ms=1\nout5.decay_ms=700\nout5.sustain=0\nout5.release_ms=400\nout5.peak=1.5\n"
+     "mod1.src=42\nmod1.to=2\nmod1.param=2\nmod1.amount=5\n"
+     "mod2.src=11\nmod2.to=0\nmod2.param=7\nmod2.amount=3\nmod3.src=11\nmod3.to=1\nmod3.param=7\nmod3.amount=2.6\n"
+     "mod4.src=42\nmod4.to=0\nmod4.param=4\nmod4.amount=-3000\nmod5.src=42\nmod5.to=1\nmod5.param=4\nmod5.amount=-600\n"},
     {"Key Runner", "Generative", "Two oscillators",
      "A rhythmic melody of one bar that plays by itself and moves with the key you press: C4 = as written, another key = the "
      "whole melody from there, and it stays there. Some notes are louder: they open the filter (CV5) further, and a slow LFO "

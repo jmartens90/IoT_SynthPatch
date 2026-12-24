@@ -457,3 +457,6 @@ sounds, and the VCA attacks of the built-in patches are 4 to 6 ms (they were 1 t
 
 **v3.45.2:** while the Tuner page is open, a Wobble module on that oscillator's V/oct (Vinyl Pad) stops wobbling, so the pitch
 stands still while you turn the knob. Notes still come through.
+
+**v3.45.3:** "Cello and Bells" is now two patches, "Cello" and "Bells". Bells uses both oscillators for one bell: the note, and
+the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus 1.46 V).
