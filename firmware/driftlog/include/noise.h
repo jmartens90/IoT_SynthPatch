@@ -5,8 +5,10 @@
 //   pink:  -3 dB per octave, "natural" noise (wind, rain). Also the most musical random voltage
 //   brown: -6 dB per octave, a random walk: every value is the last one plus a small step
 //   blue:  +3 dB per octave, only fast wobbles
-// All of them stay inside -1..+1. The engine asks for one value per ms, so this is noise for
-// voltages (modulation, S&H), with nothing above 500 Hz in it. It is not a hiss for the ears.
+// All of them stay inside -1..+1. How bright it sounds depends on how often you ask for a value:
+//   the engine asks once per ms: noise for voltages (modulation, S&H), with nothing above 500 Hz
+//   Hiss asks 20000 times a second (v3.46): noise for the ears, up to 10 kHz. It plays on a jack
+//   that has a Noise module on it, together with the samples (sampler.cpp)
 #pragma once
 #include <stdint.h>
 
@@ -44,6 +46,36 @@ class Noise {
     return (a_ + b_ + c_ + w * 0.1848f) * 0.25f;
   }
   float a_ = 0, b_ = 0, c_ = 0, lastPink_ = 0, brown_ = 0;
+};
+
+// Noise at the speed of sound, for one jack
+class Hiss {
+ public:
+  // Adds n values to y. level and offset glide to their new value during the block, because a jump
+  // is a click.
+  void add(Type t, float level, float offset, float *y, int n) {
+    const float dl = (level - level_) / n, dof = (offset - offset_) / n;
+    for (int i = 0; i < n; i++) {
+      level_ += dl;
+      offset_ += dof;
+      y[i] += offset_ + level_ * noise_.tick(t, white());
+    }
+    level_ = level;
+    offset_ = offset;
+  }
+  bool silent() const { return level_ == 0 && offset_ == 0; }
+
+ private:
+  // "xorshift": three shifts give the next random number, much faster than asking the chip for one
+  float white() {
+    seed_ ^= seed_ << 13;
+    seed_ ^= seed_ >> 17;
+    seed_ ^= seed_ << 5;
+    return (int32_t)seed_ * (1.0f / 2147483648.0f);
+  }
+  uint32_t seed_ = 2463534242u;
+  float level_ = 0, offset_ = 0;
+  Noise noise_;
 };
 
 }  // namespace noise

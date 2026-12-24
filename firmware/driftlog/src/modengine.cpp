@@ -265,6 +265,8 @@ class Output {
   }
   void setPitch(float v) { pitchV_ = v; }  // v3.35: volts for MIDI pitch
   void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
+  // v3.46 a Noise module on a jack plays there at the speed of sound (sampler.cpp). 5 V = 1
+  void hiss(int out) const { sampler::hiss(out, (noise::Type)xcfg_.noise, mod_.depth / 5, cfg_.offset / 5); }
   float inverted() const { return inv_; }
   bool eor() const { return eor_; }
   bool eoc() const { return eoc_; }
@@ -1195,9 +1197,19 @@ static void task(void *) {
     const float beatMs = noteRec.inBeat(clk) * 60000.0f / 24 / (clk.bpm() < 20 ? 20 : clk.bpm());
     const int clickCv = recNow && clk.running() && !calMute ? patch::clickJack(cfg) : -1;
     int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
+    int hissCv = -1;  // v3.46 or noise at the speed of sound, when no jack plays samples
+    for (int n = 0; audioCv < 0 && hissCv < 0 && n < patch::NUM_OUT; n++) {
+      const int from = cfg.port[n].jackMod;
+      if (cfg.extra[n].jackKind == (uint8_t)patch::JackKind::Module && from < patch::NUM_OUT &&
+          cfg.out[from].mode == patch::OutMode::Noise && !(muted >> n & 1))
+        hissCv = n;
+    }
+    if (hissCv >= 0) audioCv = hissCv;
     if (audioCv >= 0 && ((muted >> audioCv & 1) || calMute)) audioCv = -1;
     if (clickCv >= 0 && clickCv == audioCv) audioCv = -1;
     voct::audioCv(audioCv);
+    if (hissCv >= 0 && hissCv == audioCv) outputs[cfg.port[hissCv].jackMod].hiss(2);
+    else sampler::hiss(2, noise::Type::White, 0, 0);
     for (int n = 0; n < patch::NUM_OUT; n++) {
       const int m = cfg.port[n].jackMod;
       float v = 0;
@@ -1261,7 +1273,11 @@ static void task(void *) {
     // 6. V/oct outputs played by a MIDI voice or the sequencer
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
-      if (f == patch::VoctFunc::Samples) {  // v3.23: sampler.cpp writes this jack
+      const int hissMod = patch::voctModule(f);  // v3.46: a Noise module here is sound too
+      const bool hiss = hissMod >= 0 && cfg.out[hissMod].mode == patch::OutMode::Noise && !calMute && !voct::audioFailed();
+      if (hiss) outputs[hissMod].hiss(o);
+      else sampler::hiss(o, noise::Type::White, 0, 0);
+      if (f == patch::VoctFunc::Samples || hiss) {  // v3.23: sampler.cpp writes this jack
         if (!voct::audioIsOn(o)) voct::audioOn(o, true);
         l.voctV[o] = 0;
         continue;

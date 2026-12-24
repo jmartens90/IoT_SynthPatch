@@ -45,6 +45,12 @@ static Mixer mixer;
 static std::atomic<uint32_t> fired{0};   // bit n = pad n must start
 static std::atomic<float> velocity[patch::NUM_PADS];
 static std::atomic<uint8_t> playMask{0};
+struct HissSet {  // what the engine asks for, per out
+  std::atomic<uint8_t> type{0};
+  std::atomic<float> level{0}, offset{0};
+};
+static HissSet hissSet[3];
+static noise::Hiss hisses[3];  // only used by render()
 static volatile int limitNow = patch::NUM_PADS;  // pads that may sound together now
 static std::atomic<bool> changed{true};  // the pads changed: loop() has to look
 static WebServer *srv = nullptr;
@@ -74,6 +80,11 @@ void trigger(int pad, float vel) {
   fired |= 1u << pad;
 }
 
+void hiss(int out, noise::Type type, float level, float offset) {
+  hissSet[out].type = (uint8_t)type;
+  hissSet[out].level = level;
+  hissSet[out].offset = offset;
+}
 void modulateDrive(float v) { distIn = v; }
 void modulate(int pad, const float *in) {
   for (int k = 0; k < patch::PAD_INS; k++) inputs[pad][k] = in[k];
@@ -123,6 +134,13 @@ bool render(float *a, float *b, float *cv, int n) {
   if (mixer.playing() >> turn & 1) mixer.change(turn, fxOf(turn));
   mixer.setDistortion(dist.on ? dist.pads : 0, dist.out, {(distort::Type)dist.type, dist.drive + distIn, dist.mix, dist.level});
   bool any = mixer.render(a, b, cv, n);
+  // Noise is not counted as sound (`any`): it can go on for hours, and the settings and the log only go
+  // to the flash in a silence. If that makes a refill late, a bit of noise is repeated: hard to hear.
+  float *const to[3] = {a, b, cv};
+  for (int k = 0; k < 3; k++) {
+    const float level = hissSet[k].level, offset = hissSet[k].offset;
+    if (level != 0 || offset != 0 || !hisses[k].silent()) hisses[k].add((noise::Type)(uint8_t)hissSet[k].type, level, offset, to[k], n);
+  }
   playMask = mixer.playing();
   return any;
 }

@@ -470,3 +470,6 @@ and every new key starts it again. `/api/status` shows run_in, keys and pedal un
 
 **v3.45.7:** one LFO instead of "LFO" and "LFO gated". Trigger None = it always runs, with a trigger it runs while that is high.
 Old patches keep their sound: a free LFO gets trigger None when it is loaded.
+
+**v3.46:** a Noise module on a V/oct or CV jack now plays at 20 kHz (sound up to 10 kHz) instead of 1000 values per second.
+One CV jack at a time, and not while another CV jack plays samples. Into another module it is still a random voltage.

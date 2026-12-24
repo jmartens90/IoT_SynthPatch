@@ -31,5 +31,28 @@ int main() {
   assert(slow[(int)Type::Blue] < slow[(int)Type::White]);
   assert(slow[(int)Type::White] < slow[(int)Type::Pink]);
   assert(slow[(int)Type::Pink] < slow[(int)Type::Brown]);
+  {  // v3.46 noise for the ears: bright, around 0, and no jump when the level changes
+    Hiss h;
+    double pow = 0, diff = 0, sum = 0;
+    float last = 0;
+    const int N = 200000;
+    for (int k = 0; k < N / 16; k++) {
+      float y[16] = {};
+      h.add(Type::White, 0.5f, 0, y, 16);
+      for (float v : y) {
+        assert(v >= -0.5f && v <= 0.5f);
+        pow += v * v, diff += (v - last) * (v - last), sum += v;
+        last = v;
+      }
+    }
+    assert(std::fabs(sum / N) < 0.01);
+    assert(std::fabs(pow / N - 0.25 / 3) < 0.003);  // as strong as even random values are
+    assert(std::fabs(diff / pow - 2) < 0.05);       // every value new: as bright as it can be
+    float y[16] = {};
+    h.add(Type::Brown, 0, 1, y, 16);
+    assert(y[0] < 0.6f && std::fabs(y[15] - 1) < 1e-3f);  // glides there
+    h.add(Type::Brown, 0, 0, y, 16);
+    assert(h.silent());
+  }
   printf("all noise tests passed\n");
 }
