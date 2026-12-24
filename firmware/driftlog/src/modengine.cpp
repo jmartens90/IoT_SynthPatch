@@ -880,13 +880,17 @@ static void task(void *) {
     // enough for the setting, not for the sum of 8 buttons, so they go in through keyT.
     const int moveT = btnTranspose + (cfg.play.keyTranspose ? keyT : 0);
     // v3.26 the sequencers' inputs. "Clock" has no note length of its own here: a quarter note.
+    // "MIDI any" on the run input = the keys under your fingers, not the voices: a voice also goes on
+    // with the sustain pedal down, and then the sequencer would never stop.
+    const bool keyHeld = keyDown[0] | keyDown[1] | keyDown[2] | keyDown[3];
     auto seqInputs = [&](const patch::SeqPortCfg &p) {
       auto on = [&](uint8_t src) {
         return src == patch::TRIG_CLOCK ? clk.pulse(24) : src < patch::TRIG_COUNT && prevTrig[src];
       };
       Sequencer::Inputs in;
       in.patched = p.run != patch::TRIG_NONE || p.dir != patch::TRIG_NONE || p.reset != patch::TRIG_NONE;
-      in.run = p.run == patch::TRIG_NONE || on(p.run);
+      in.run = p.run == patch::TRIG_NONE ||
+               (p.run == patch::TRIG_MIDI_ANY ? Sequencer::keyRun(keyHeld, liveHit, p.cont) : on(p.run));
       in.reverse = on(p.dir);
       in.reset = on(p.reset);
       in.cont = p.cont;
@@ -1409,6 +1413,10 @@ static void task(void *) {
     l.noteBars = (uint8_t)noteRec.bars();
     l.noteSeq = (uint8_t)recSeq;
     l.seqNote = seq.note();
+    l.keysDown = 0;
+    for (uint32_t k : keyDown) l.keysDown += __builtin_popcount(k);
+    l.pedal = voices.pedalDown();
+    l.seqRunIn = cfg.seqPort[0].run;
     l.seqGate = seq.gate();
     {
       Lock lk;

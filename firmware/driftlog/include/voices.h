@@ -131,6 +131,7 @@ class VoiceAllocator {
     }
   }
 
+  bool pedalDown() const { return pedal_; }
   // v3.43 the sustain pedal (MIDI CC 64). Up = every note without a finger on its key stops.
   void pedal(bool down, uint32_t nowMs = 0) {
     if (down == pedal_) return;

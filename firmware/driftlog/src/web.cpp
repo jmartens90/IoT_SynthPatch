@@ -401,6 +401,8 @@ static void handleStatus() {
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"step2\":" + String(ml.seqStep2) + ",\"bank\":" + String(ml.seqBank[0] + 1) +
          ",\"bank2\":" + String(ml.seqBank[1] + 1) +
+         ",\"run_in\":" + String(ml.seqRunIn) + ",\"keys\":" + String(ml.keysDown) +
+         ",\"pedal\":" + String(ml.pedal ? "true" : "false") +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
          ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page

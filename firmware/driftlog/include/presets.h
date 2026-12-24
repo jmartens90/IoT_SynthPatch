@@ -130,7 +130,7 @@ constexpr Preset LIST[] = {
      "mod4.src=42\nmod4.to=0\nmod4.param=4\nmod4.amount=-3000\nmod5.src=42\nmod5.to=1\nmod5.param=4\nmod5.amount=-600\n"},
     {"Key Runner", "Generative", "Two oscillators",
      "A rhythmic melody of one bar that plays while you hold a key, from its first step. C4 = as written, another key = the "
-     "whole melody from there. Press the next key before you let go and it moves along without starting again. Some notes are "
+     "whole melody from there. Every new key starts it again. Some notes are "
      "louder: they open the filter (CV5) further, and a slow LFO makes it a bit brighter and darker over time. Should it play "
      "by itself? Set the sequencer's Run input to None.",
      "Oscillator 1: saw or pulse. Oscillator 2: the same note or one octave higher. Low-pass filter quite closed with some "

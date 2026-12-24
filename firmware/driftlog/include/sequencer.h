@@ -33,6 +33,10 @@ class Sequencer {
     bool run = true, reverse = false, reset = false;  // levels
     bool cont = false;     // a new start goes on where it stopped, instead of from step 1
   };
+  // v3.45.5 the run input when it listens to the MIDI keys ("MIDI any"). held = a key is down, hit = a new
+  // key this tick. Low for one tick on every new key: that is a new start, so also a key you press before
+  // you let go of the last one plays from step 1. With cont the sequence just goes on.
+  static bool keyRun(bool held, bool hit, bool cont) { return held && !(hit && !cont); }
   void tick(const TempoClock &clk, const patch::SeqCfg &c, const Song *song, const patch::PlayCfg &play, int keyT,
             const Inputs &in, const patch::SeqMoreNow *more = nullptr) {
     t_ = play.transpose + keyT;

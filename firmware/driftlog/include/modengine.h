@@ -51,6 +51,9 @@ struct Live {
   bool clockRunning;
   bool beat;                  // high for the first half of every quarter note
   int seqStep;                // sequencer step now (0..15)
+  uint8_t keysDown;           // v3.45.5 MIDI keys held now, and the sustain pedal
+  bool pedal;
+  uint8_t seqRunIn;           // what the engine has on Run in of sequencer 1 (TRIG_...)
   int seqStep2;               // sequencer 2, -1 = it is off
   int drumStep;               // drum sequencer step, -1 = not playing
   uint8_t seqBank[2];         // v3.28: the bank that sequencer 1 / 2 plays, 0..7

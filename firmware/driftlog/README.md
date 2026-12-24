@@ -462,3 +462,6 @@ stands still while you turn the knob. Notes still come through.
 the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus 1.46 V).
 
 **v3.45.4:** "Key Runner" plays only while you hold a key (Run input = any MIDI key), always from step 1.
+
+**v3.45.5:** a sequencer with "MIDI any" on Run in follows the keys you really hold: the sustain pedal no longer keeps it going,
+and every new key starts it again. `/api/status` shows run_in, keys and pedal under seq.
