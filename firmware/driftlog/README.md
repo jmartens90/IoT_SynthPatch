@@ -465,3 +465,5 @@ the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus
 
 **v3.45.5:** a sequencer with "MIDI any" on Run in follows the keys you really hold: the sustain pedal no longer keeps it going,
 and every new key starts it again. `/api/status` shows run_in, keys and pedal under seq.
+
+**v3.45.6:** web page: the "plays" and trigger lists show only what the patch uses. "more..." at the end shows everything, in groups.

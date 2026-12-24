@@ -281,6 +281,17 @@ const mWhere=i=>mName(i)+(val(i,'mode')&&!val(i,'jackkind')&&val(i,'jack')==i&&!
 // The trigger sources with the modules' own names: 16.. end of rise, 24.. end of cycle, 42.. high
 const trigNames=()=>C['out.gate'].map((n,t)=>{const g=t>=16&&t<24?[t-16,'end of rise']:t>=24&&t<32?[t-24,'end of cycle']:t>=42&&t<50?[t-42,'high']:0;return g&&val(g[0],'mode')?mWhere(g[0])+' '+g[1]:t>=74&&t<78?'MIDI key '+note(+V['midi.note'+(t-73)]):t>=78&&t<80?'MIDI program '+(+V['midi.pc'+(t-77)]+1):t>=80&&t<84?'Clock '+C['out.div'][+V['clock.out'+(t-79)]]:n;});
 const retrigNames=()=>['None',...trigNames().map((n,t)=>t==NOTRIG?null:n)];  // its own "None" is 0
+// v3.45.6 A trigger can come from 84 places, so a list shows what this patch has now. Its last line,
+// "more...", fills the list with everything, in groups. add = 1 for the retrigger lists (0 = None there).
+const has=(...m)=>N8.some(i=>m.includes(val(i,'mode'))),four=()=>+V['midi.voices']==4;
+const trigLive=t=>t<=12||(t==13?+V['seq2.on']:t<16?0:t<32?[M.ENV,M.LFO,M.LFOG].includes(val(t&7,'mode')):t<50?0:t<54?has(M.DRUM):t<62?+V['drum.on']:t==63||((t==72||t==73)&&four()));
+const TGRP=[[8,'Gate jacks'],[11,'MIDI'],[12,'Clock'],[14,'Sequencers'],[16,'V/oct'],[32,'End of rise / cycle'],[34,'Audio in'],[42,'Buttons'],[50,'CV is high'],[62,'Drums'],[63,''],[72,'Clock'],[80,'MIDI'],[84,'Clock']];
+function groups(list,name){const g={};list.forEach(([k,h])=>{const n=name(k);g[n]=(g[n]||'')+h;});return Object.keys(g).map(n=>`<optgroup label="${n}">${g[n]}</optgroup>`).join('');}
+function trigOpts(cur,add=0,all=0){const o=(v,t)=>`<option value="${v}"${v==cur?' selected':''}>${t}</option>`,l=trigNames().map((t,n)=>[n,o(n+add,t)]).filter(([n])=>n!=NOTRIG&&(all||trigLive(n)||n+add==cur));
+ return (add?o(0,'None'):o(NOTRIG,'None'))+(all?groups(l,n=>TGRP.find(g=>n<g[0])[1]):l.map(x=>x[1]).join('')+`<option value="more" data-l="t${add}" data-c="${cur}">more...</option>`);}
+// Capture = before the list's own onchange, which must not see "more"
+document.addEventListener('change',ev=>{const e=ev.target;if(e.value!='more'||!e.selectedOptions)return;ev.stopPropagation();const d=e.selectedOptions[0].dataset;
+ e.innerHTML=d.l[0]=='j'?jackOpts(+d.l[1],1):trigOpts(+d.c,+d.l[1],1);try{e.showPicker();}catch(x){}},true);  // an old browser: click once more
 const modSrcName=s=>s>=2&&s<=9&&val(s-2,'mode')?mWhere(s-2):s>=14&&s<=21&&val(s-14,'mode')?mWhere(s-14):s>=48&&s<60?'CC '+V['midi.cc'+(s-47)]:C['mod.src'][s];
 // ---------------------------------------------------------------- slider widget
 // spec: {k: setting, min, max, log (true = log scale), step, f (number -> text), label, col, mul, on}
@@ -347,8 +358,8 @@ function modKnobs(i){const m=val(i,'mode'),c=MCOL[m];let h='';
   h+=rs('map',0,100,'map',fPc,100);h+=rs('fill',0,100,'fill',fPc,100);}
  if(m==M.EUC||m==M.DRUM){h+=rs('ratchet',1,4,'ratchet',v=>'x'+Math.round(v));h+=rs('chance',0,100,'chance',fPc,100);}
  if(m==M.LOGIC){const op=val(i,'op');h+=`<div class="trig" style="margin:0">type <select onchange="setv('${K(i,'op')}',this.value).then(render)">${opts(LOPS,0,op)}</select></div>`;
-  if(op!=9)h+=`<div class="trig" style="margin:0">input A <select onchange="setv('${K(i,'gate')}',this.value).then(drawPatch)">${opts(trigNames(),0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
-  if(op<=4)h+=`<div class="trig" style="margin:0">input B <select onchange="setv('${K(i,'inb')}',this.value).then(drawPatch)">${opts(trigNames(),0,val(i,'inb'))}</select></div>`;
+  if(op!=9)h+=`<div class="trig" style="margin:0">input A <select onchange="setv('${K(i,'gate')}',this.value).then(drawPatch)">${trigOpts(val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
+  if(op<=4)h+=`<div class="trig" style="margin:0">input B <select onchange="setv('${K(i,'inb')}',this.value).then(drawPatch)">${trigOpts(val(i,'inb'))}</select></div>`;
   if(op==7||op==8)h+=rs('chance',0,100,'chance',fPc,100);
   if(op==9){h+=`<div class="trig" style="margin:0">compare CV <select onchange="setv('${K(i,'inb')}',this.value)">${opts([1,2,3,4,5,6,7,8].map(n=>'CV '+n),0,val(i,'inb')%8)}</select></div>`;
    h+=knob({k:K(i,'cmp_level'),min:-5,max:10,step:0.05,f:fV,label:'above',unit:'V',col:c});}}
@@ -369,8 +380,8 @@ function modPanel(i,free){const m=val(i,'mode'),c=MCOL[m];let h=`<div class="mod
  h+=`<div class="knobs">${modKnobs(i)}</div>`;
  if(MODE_HELP[m]!==undefined)h+=`<p class="hint small">${MODE_HELP[m]}</p>`;
  if(m==M.MPIT)h+=`<div class="trig">voice <select onchange="setv('${K(i,'gate')}',this.value).then(render)">${VTR.map((t,k)=>`<option value="${t}"${t==val(i,'gate')?' selected':''}>MIDI voice ${k+1}</option>`).join('')}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
- else if(usesTrig(m)&&m!=M.LOGIC)h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${opts(trigNames(),0,val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
- if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${opts(retrigNames(),0,val(i,'retrig'))}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span><span class="chip tog${val(i,'fromzero')?' on':''}" title="On: every new trigger closes it first and starts at 0 V. Off: it goes up from where it is" onclick="setv('${K(i,'fromzero')}',${val(i,'fromzero')?0:1}).then(render)">from 0</span><span class="chip tog${val(i,'curve')?' on':''}" title="On: decay and release die away like a string, fast first and then slower. Off: straight lines" onclick="setv('${K(i,'curve')}',${val(i,'curve')?0:1}).then(render)">natural</span>`:''}</div>`;
+ else if(usesTrig(m)&&m!=M.LOGIC)h+=`<div class="trig">trigger <select onchange="setv('${K(i,'gate')}',this.value)">${trigOpts(val(i,'gate'))}</select><i class="led" id="tl${i}" style="--c:var(--gate)"></i></div>`;
+ if(m==M.ENV||m==M.LFO||m==M.LFOG)h+=`<div class="trig">retrigger <select onchange="setv('${K(i,'retrig')}',this.value).then(render)">${trigOpts(val(i,'retrig'),1)}</select>${m==M.ENV?`<span class="chip tog${val(i,'cycle')?' on':''}" onclick="setv('${K(i,'cycle')}',${val(i,'cycle')?0:1}).then(render)">cycle</span><span class="chip tog${val(i,'fromzero')?' on':''}" title="On: every new trigger closes it first and starts at 0 V. Off: it goes up from where it is" onclick="setv('${K(i,'fromzero')}',${val(i,'fromzero')?0:1}).then(render)">from 0</span><span class="chip tog${val(i,'curve')?' on':''}" title="On: decay and release die away like a string, fast first and then slower. Off: straight lines" onclick="setv('${K(i,'curve')}',${val(i,'curve')?0:1}).then(render)">natural</span>`:''}</div>`;
  if(outMask(m)>1)h+=`<div class="trig">output gives <select onchange="setv('${K(i,'output')}',this.value).then(render)">${outOpts(i)}</select></div>`;
  if(m!=M.OFF)h+=`<div class="knobs">${knob({k:K(i,'level'),min:0,max:100,step:1,mul:100,f:fPc,label:'level',unit:'%',col:c})}</div>`;
  const cs=mods().filter(x=>x.to==i);if(cs.length)h+=`<div class="cables">${cs.map(x=>`<div class="cab" onclick="cablePop(event,${x.n})">${srcName(x)} &rarr; ${C['mod.param'][x.param]} ${amtText(x)}</div>`).join('')}</div>`;
@@ -389,9 +400,16 @@ const plugJack=(j,m,jo=0)=>({[K(j,'jack')]:m,[K(j,'jackout')]:jo,[K(j,'jackkind'
 const onJack=(j,k,x)=>val(j,'jackkind')==k&&val(j,'jacksrc')==x;
 function jackText(j){const k=val(j,'jackkind'),x=val(j,'jacksrc'),m=val(j,'jack'),jo=val(j,'jackout');
  return k==1?trigNames()[x]:k==2?modSrcName(x):k==3?'the same as V/oct '+'AB'[x&1]:k==4?'samples':m>7?'nothing':mName(m)+(jo?' '+C['out.jackout'][jo].toLowerCase():'');}
-function jackOpts(j){const k=val(j,'jackkind'),x=k?val(j,'jacksrc'):val(j,'jack'),o=(kk,v,t)=>`<option value="${kk}:${v}"${kk==k&&(v==x||k==4)?' selected':''}>${t}</option>`;
- return o(0,8,'nothing')+o(4,0,'samples')+`<optgroup label="Modules">${N8.filter(m=>val(m,'mode')||m==j||(!k&&m==x)).map(m=>o(0,m,val(m,'mode')?mName(m):'module '+(m+1)+' (off)')).join('')}</optgroup><optgroup label="Copy of">${o(3,0,'V/oct A')+o(3,1,'V/oct B')}</optgroup>
-  <optgroup label="Voltages">${C['mod.src'].map((_,s)=>s<10||(s>=14&&s<=21)?'':o(2,s,modSrcName(s))).join('')}</optgroup><optgroup label="Gates and triggers">${trigNames().map((t,n)=>n==NOTRIG?'':o(1,n,t)).join('')}</optgroup>`;}
+const srcLive=s=>(s>=10&&s<=13)||s==40||(s==41&&+V['seq2.on'])||s==42||s==43||(s>=44&&s<=47&&four());
+const SGRP=s=>s<14||(s>=42&&s<48)?'MIDI':s<24?'Audio in':s<32?'Buttons':s<40?'Gate jacks':s<42?'Sequencers':'MIDI CC';
+function jackOpts(j,all=0){const k=val(j,'jackkind'),x=k?val(j,'jacksrc'):val(j,'jack'),me=(kk,v)=>kk==k&&(v==x||k==4),o=(kk,v,t)=>`<option value="${kk}:${v}"${me(kk,v)?' selected':''}>${t}</option>`,
+  mod=N8.filter(m=>val(m,'mode')||(!k&&m==x)||(all&&m==j)).map(m=>o(0,m,val(m,'mode')?mName(m):'module '+(m+1)+' (off)')).join('');
+ // Straight to a jack: MIDI gates, sequencers and the clock. The gate jacks and what a module makes are under "more..."
+ const src=C['mod.src'].map((_,s)=>[s,o(2,s,modSrcName(s))]).filter(([s])=>s>=10&&(s<14||s>21)&&(all||srcLive(s)||me(2,s))),
+  tr=trigNames().map((t,n)=>[n,o(1,n,t)]).filter(([n])=>n!=NOTRIG&&(all||(trigLive(n)&&n>7&&(n<16||n>31))||me(1,n)));
+ return o(0,8,'nothing')+(mod?`<optgroup label="Modules">${mod}</optgroup>`:'')+(all||smpAny()||k==4?o(4,0,'samples'):'')+`<optgroup label="Copy of">${o(3,0,'V/oct A')+o(3,1,'V/oct B')}</optgroup>`
+  +(all?groups(src,n=>SGRP(n)+' (voltage)')+groups(tr,n=>TGRP.find(g=>n<g[0])[1]+' (gate)'):`<optgroup label="Voltages">${src.map(x=>x[1]).join('')}</optgroup><optgroup label="Gates">${tr.map(x=>x[1]).join('')}</optgroup><option value="more" data-l="j${j}">more...</option>`);}
+const smpAny=()=>N8.some(p=>V[`pad${p+1}.file`]);
 async function setJack(j,v){const [k,x]=v.split(':').map(Number);await setMany(k==4?smpTo(j):k?{[K(j,'jackkind')]:k,[K(j,'jacksrc')]:x}:plugJack(j,x));render();}
 // Empties the jacks that play one of these triggers or sources (their block goes away)
 function jackClear(o,trigs,srcs){N8.forEach(j=>{const k=val(j,'jackkind'),x=val(j,'jacksrc');if((k==1&&trigs.includes(x))||(k==2&&srcs.includes(x)))Object.assign(o,plugJack(j,8));});}
@@ -421,7 +439,7 @@ const TIN=[...[1,2].flatMap(n=>[['run','run'],['dir_in','reverse'],['reset','res
  {id:'qnext',k:'drum.next',b:'q0',l:'next pattern'},{id:'qprev',k:'drum.prev',b:'q0',l:'previous pattern'},...[1,2,3,4,5,6,7,8].map(n=>({id:'qm'+n,k:'drum.mute'+n,b:'q0',l:'mute '+n}))];
 const TBLK={s1:'sequencer 1',s2:'sequencer 2',q0:'drum sequencer'},tinName=t=>TBLK[t.b]+': '+t.l;
 const tinUsers=x=>TIN.filter(t=>+V[t.k]==x).map(tinName),tinUsed=b=>TIN.some(t=>t.b==b&&+V[t.k]!=NOTRIG);
-const tinSel=(k,l,after='render')=>`<div class="trig">${l} <select onchange="setv('${k}',this.value).then(${after})">${opts(trigNames(),0,+V[k])}</select></div>`;
+const tinSel=(k,l,after='render')=>`<div class="trig">${l} <select onchange="setv('${k}',this.value).then(${after})">${trigOpts(+V[k])}</select></div>`;
 // Which sequencer a V/oct jack plays (0 = none). 3 = "the jack's own" (A = 1, B = 2), 5 / 6 = sequencer 1 / 2
 const vSeq=o=>{const f=+V[o?'voct.b':'voct.a'];return f==3?o+1:f==5?1:f==6?2:0;},seqV=(n,o)=>n==o+1?3:4+n;
 const seqJacks=n=>[0,1].filter(o=>vSeq(o)==n).map(o=>'V/oct '+'AB'[o]);
@@ -677,7 +695,7 @@ function plyFill(i){const k='pad'+(i+1)+'.',f=V[k+'file']||'',c='var(--pitch)',n
   <div class="row"><select title="sample" style="flex:1" onchange="setPad(${i},this.value)${re}"><option value="">(choose a sample)</option>${names.map(n=>`<option${n==f?' selected':''}>${esc(n)}</option>`).join('')}</select><button onclick="playPad(${i})"${f?'':' disabled'}>&#9654; play</button></div>
   ${names.length?'':'<p class="hint small">No samples on the SD card yet: add them under Rack, Samples.</p>'}
   <div style="display:grid;gap:9px;margin-top:12px">${knob({k:k+'semis',min:-24,max:24,step:1,f:v=>(v>0?'+':'')+v+' st',label:'pitch',col:c})}${fxKnobs(i)}${knob({k:k+'level',min:0,max:1,step:.01,f:v=>(v*100).toFixed(0)+' %',label:'level',col:c})}</div>${keepSel(i)}
-  <div class="trig">trigger <select onchange="setv('${k}trig',this.value).then(()=>{plyFill(${i});drawPatch();})">${opts(trigNames(),0,+V[k+'trig'])}</select></div>${ins}
+  <div class="trig">trigger <select onchange="setv('${k}trig',this.value).then(()=>{plyFill(${i});drawPatch();})">${trigOpts(+V[k+'trig'])}</select></div>${ins}
   <div class="row"><button class="bad" onclick="removePlayer(${i})">Remove player</button></div></div>`;initKnobs($('pop'));}
 function plyPop(ev,i){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,'<div style="width:330px;height:420px"></div>');plyFill(i);if(!SMP)loadSmp().then(()=>plyFill(i));}
 function addSmp(x,y){if(smpShown())return toast('The samples block is already here');NPOS.p0on=1;if(x!==undefined)NPOS.p0={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-nodeH('p0'),y-20))};
