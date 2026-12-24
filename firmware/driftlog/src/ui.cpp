@@ -1,0 +1,3149 @@
+#include "ui.h"
+
+#include "patchio.h"  // cleanName
+#include "presets.h"
+#include "rhythm.h"
+
+#include "scale.h"
+
+#include "vcocal.h"
+#include "vcosweep.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+using namespace patch;
+
+// ================================================================ helpers
+std::string fmt(const char *f, double v) {
+  char b[32];
+  snprintf(b, sizeof(b), f, v);
+  return b;
+}
+
+std::string noteName(int n) {
+  static const char *names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  if (n < 0) n = 0;
+  return std::string(names[n % 12]) + std::to_string(n / 12 - 1);
+}
+
+static std::string volts(float v) { return fmt("%+.2f V", v); }
+
+// Turns a list of C strings into the vector<string> a Choice wants.
+template <size_t N>
+static std::vector<std::string> names(const char *const (&arr)[N], size_t count = N) {
+  return std::vector<std::string>(arr, arr + (count < N ? count : N));
+}
+
+// A small LED-like dot. state -1 = nothing, 0 = off, 1 = on.
+static void dot(Canvas &c, int x, int y, int state, uint16_t on = col::GOOD) {
+  if (state < 0) return;
+  c.fillCircle(x, y, 5, state ? on : col::LINE);
+}
+
+// Horizontal bar for a voltage in [lo, hi]; bipolar bars grow from the middle.
+
+static uint16_t modeColour(OutMode m) {
+  switch (m) {
+    case OutMode::Lfo:
+    case OutMode::LfoGated:
+    case OutMode::Noise:
+    case OutMode::Wobble:
+    case OutMode::SampleHold: return col::LFO;
+    case OutMode::Envelope: return col::ENV;
+    case OutMode::Gate:
+    case OutMode::Velocity:
+    case OutMode::MidiPitch:
+    case OutMode::Quantizer:
+    case OutMode::ModWheel: return col::MIDI;
+    case OutMode::Fixed: return col::TEXT;
+    case OutMode::Clock:
+    case OutMode::SeqPitch:
+    case OutMode::Euclid:
+    case OutMode::Drums:
+    case OutMode::Logic: return col::ACCENT;
+    default: return col::DIM;
+  }
+}
+
+// Short text for an output's setting, used in lists and on the home page.
+
+// ================================================================ items
+std::string Choice::value() const {
+  int i = get_();
+  return (i >= 0 && i < (int)names_.size()) ? names_[i] : "?";
+}
+
+void Choice::change(int d) {
+  int n = (int)names_.size();
+  int i = get_() + d;
+  i = i < 0 ? 0 : (i >= n ? n - 1 : i);  // stop at the ends (no wrap-around surprises)
+  set_(i);
+}
+
+std::string Number::value() const {
+  char f[12];
+  snprintf(f, sizeof(f), "%%.%df", decimals_);
+  std::string s = fmt(f, get_());
+  return unit_.empty() ? s : s + " " + unit_;
+}
+
+void Number::change(int d) {
+  float v = get_();
+  if (scale_ == Scale::Log) {
+    float nv = v * std::pow(1.0f + step_, (float)d);
+    // Whole numbers (ms): round, and always move at least 1, or 1 ms * 1.12 would stay 1 ms.
+    if (decimals_ == 0) {
+      nv = std::round(nv);
+      if (nv == std::round(v)) nv = std::round(v) + d;
+    }
+    v = nv;
+  } else {
+    v += step_ * d;
+  }
+  v = v < min_ ? min_ : (v > max_ ? max_ : v);
+  if (scale_ == Scale::Linear) v = std::round(v / step_) * step_;  // no 0.30000001 values
+  set_(v);
+}
+
+void Link::press(Ui &ui) { ui.push(page_); }
+
+// ================================================================ menu page
+std::vector<Item *> MenuPage::visibleItems() const {
+  std::vector<Item *> v;
+  for (auto &it : items_)
+    if (it->visible()) v.push_back(it.get());
+  return v;
+}
+
+void MenuPage::turn(int d, Ui &ui) {
+  auto v = visibleItems();
+  if (v.empty()) return;
+  if (sel_ >= (int)v.size()) sel_ = (int)v.size() - 1;
+  if (editing_) {
+    // Turning fast (3+ clicks in one frame) changes values 4x faster.
+    v[sel_]->change(d >= 3 || d <= -3 ? d * 4 : d);
+    ui.changed();
+    return;
+  }
+  sel_ += d;
+  sel_ = sel_ < 0 ? 0 : (sel_ >= (int)v.size() ? (int)v.size() - 1 : sel_);
+}
+
+void MenuPage::press(Ui &ui) {
+  auto v = visibleItems();
+  if (v.empty()) return;
+  if (sel_ >= (int)v.size()) sel_ = (int)v.size() - 1;
+  if (v[sel_]->editable()) editing_ = !editing_;  // push once = change, push again = done
+  else v[sel_]->press(ui);
+}
+
+bool MenuPage::back(Ui &) {
+  if (editing_) {  // first Back only stops editing
+    editing_ = false;
+    return true;
+  }
+  return false;
+}
+
+void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
+  c.clear(col::BG);
+  Ui::titleBar(c, title_, l);
+  int y = Ui::TITLE_H + 2;
+  y += header(c, l, y);
+
+  auto v = visibleItems();
+  if (sel_ >= (int)v.size()) sel_ = v.empty() ? 0 : (int)v.size() - 1;
+  const int rowH = 22, rows = (Canvas::H - y) / rowH;
+  // Scroll so the cursor is always on screen.
+  if (sel_ < top_) top_ = sel_;
+  if (sel_ >= top_ + rows) top_ = sel_ - rows + 1;
+  if (top_ > (int)v.size() - rows) top_ = std::max(0, (int)v.size() - rows);
+
+  for (int r = 0; r < rows && top_ + r < (int)v.size(); r++) {
+    Item *it = v[top_ + r];
+    int ry = y + r * rowH;
+    bool selected = top_ + r == sel_;
+    if (selected) {
+      c.fillRect(0, ry, Canvas::W, rowH, col::PANEL);
+      c.fillRect(0, ry, 4, rowH, col::ACCENT);
+    }
+    c.text(12, ry + 3, it->label(), selected ? col::ACCENT : col::TEXT);
+    std::string val = it->value();
+    int vw = Canvas::textW(val.c_str(), Font::Small);
+    int vx = Canvas::W - 10;
+    if (selected && editing_) {  // the value being changed sits in a blue box
+      c.fillRect(vx - vw - 6, ry + 1, vw + 12, rowH - 2, col::EDIT);
+      c.text(vx, ry + 3, val, col::BLACK, Font::Small, Align::Right);
+    } else {
+      c.text(vx, ry + 3, val, it->valueColour(), Font::Small, Align::Right);
+    }
+    if (it->dot) dot(c, vx - vw - 16, ry + rowH / 2, it->dot(l));
+  }
+  // Scroll bar when the list is longer than the screen.
+  if ((int)v.size() > rows) {
+    int h = (Canvas::H - y) * rows / (int)v.size();
+    int sy = y + (Canvas::H - y - h) * top_ / std::max(1, (int)v.size() - rows);
+    c.fillRect(Canvas::W - 3, sy, 3, h, col::LINE);
+  }
+}
+
+void Ui::titleBar(Canvas &c, const std::string &title, const UiLive &l) {
+  c.fillRect(0, 0, Canvas::W, TITLE_H, col::PANEL);
+  c.hline(0, TITLE_H - 1, Canvas::W, col::LINE);
+  c.text(8, 5, title, col::TEXT);
+  // Right side: temperature, WiFi, clock
+  int x = Canvas::W - 6;
+  if (!l.clock.empty()) x = c.text(x, 5, l.clock, col::DIM, Font::Small, Align::Right) - Canvas::textW(l.clock.c_str(), Font::Small) - 8;
+  // WiFi: 3 bars when connected, a cross-like dim mark when off
+  int bx = x - 14;
+  for (int b = 0; b < 3; b++) {
+    uint16_t cc = l.wifi == UiLive::Wifi::Connected ? (l.wifiPowerSave ? col::WARN : col::GOOD)
+                  : l.wifi == UiLive::Wifi::Connecting ? col::DIM : col::LINE;
+    c.fillRect(bx + b * 5, 18 - b * 4, 3, 4 + b * 4, cc);
+  }
+}
+
+// ================================================================ the pages
+// ---------------------------------------------------------------- home
+// One output at a time, big. Turn = the next output (CV1..CV8, then V/oct A and B),
+// push = its settings. Each CV output has its own gate (GATE n above CV n), so the gate
+// is shown and set together with the output.
+// v3.25: "REC in 3" while the drum recorder waits for the downbeat, "REC 5" = the 5th beat
+static std::string recText(const UiLive &l) {
+  if (l.noteRec == 1) return "REC wait " + std::to_string(l.noteBeat);
+  if (l.noteRec == 2) return "count " + std::to_string(l.noteBeat);
+  if (l.noteRec) return "REC " + std::to_string(l.noteBar) + "." + std::to_string(l.noteBeat);  // bar.beat
+  return l.rec == 1 ? "REC in " + std::to_string(l.recBeat) : "REC " + std::to_string(l.recBeat + 1);
+}
+
+// v3.38 the name of a source that goes straight to a CV jack
+static std::string jackSourceName(const ExtraCfg &x) {
+  switch ((JackKind)x.jackKind) {
+    case JackKind::Gate: return TRIG_NAMES[x.jackSrc % TRIG_COUNT];
+    case JackKind::Value: return MOD_SRC_NAMES[x.jackSrc % (int)ModSrc::COUNT];
+    case JackKind::Samples: return "samples";
+    case JackKind::VoctCopy: return x.jackSrc & 1 ? "copy of V/oct B" : "copy of V/oct A";
+    default: return "";
+  }
+}
+
+class HomePage : public Page {
+ public:
+  static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
+  static constexpr int ITEMS = BANK + 1;
+  std::string title() const override { return "SYNTHPATCH"; }
+  void turn(int d, Ui &ui) override {
+    if (edit_) {  // editing the picture: the encoder changes the highlighted part
+      editTurn(d, ui.settings().out[mod_]);
+      ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
+      return;
+    }
+    sel_ += d;
+    sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
+  }
+  void press(Ui &ui) override {
+    if (sel_ == BANK) return ui.push(ui.bankPage());
+    if (sel_ < NUM_OUT) {
+      // Envelope / LFO: push = edit the picture. Every push moves on to the next part
+      // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
+      const int m = module(ui);
+      if (m < 0) return ui.push(ui.outputPage(sel_));  // nothing plugged in: choose something there
+      OutCfg &o = ui.settings().out[m];
+      int parts = editParts(o);
+      if (!parts) {
+        ui.push(ui.outputPage(m));
+      } else if (!edit_) {
+        mod_ = m;
+        backup_ = o;  // a copy of the whole output, for "back = cancel"
+        edit_ = 1;
+      } else if (++edit_ > parts) {
+        edit_ = 0;  // done
+        msg_ = "saved";
+        msgFrames_ = 25;
+      }
+      return;
+    }
+    // V/oct: short push = its settings (what it plays decides which page)
+    VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
+    ui.push(f == VoctFunc::Drift ? ui.driftPage() : voctSeq(f, sel_ - NUM_OUT) ? ui.seqPage()
+            : f == VoctFunc::Samples ? ui.samplesPage()
+            : voctModule(f) >= 0     ? ui.outputPage(voctModule(f)) : ui.midiPage());
+  }
+  // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
+  // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
+  bool longPress(Ui &ui) override {
+    if (sel_ == BANK) {  // v3.43
+      ui.push(ui.savePage());
+      return true;
+    }
+    if (sel_ < NUM_OUT) {  // CV: long push = all its settings (mode, gate, ...)
+      if (edit_) return false;
+      const int m = module(ui);
+      ui.push(ui.outputPage(m < 0 ? sel_ : m));
+      return true;
+    }
+    if (ui.settings().voct[sel_ - NUM_OUT] == patch::VoctFunc::Samples) return false;  // no pitch
+    msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
+    msgFrames_ = 50;  // ~2 s
+    return true;
+  }
+
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+
+    c.clear(col::BG);
+    // Position dots along the top: which of the 11 you are looking at.
+    if (noteFrames_ > 0) {  // the patch that was just opened
+      noteFrames_--;
+      c.text(8, 4, note_, col::ACCENT, Font::Small);
+    } else
+      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
+    if (l.rec || l.noteRec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
+    else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
+
+    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
+    else if (sel_ == BANK) {
+      std::string a = ui.host().patchActive();
+      c.text(10, 30, "PATCHES", col::TEXT, Font::Big);
+      c.text(10, 92, "playing now", col::DIM, Font::Small);
+      c.text(10, 112, a.empty() ? std::string("no patch") : a.substr(0, 30), col::ACCENT);
+      c.text(10, 205, "push = open the patch bank", col::DIM, Font::Small);
+      c.text(10, 185, "hold = save this patch", col::DIM, Font::Small);
+    }
+    else {
+      int o = sel_ - NUM_OUT;
+      drawVoct(c, l, ui.settings(), o);
+      // The recenter offset, and how to set it
+      float off = l.drift[o].offsetV * 1200.0f;
+      if (ui.settings().voct[o] != patch::VoctFunc::Samples)  // samples have no pitch to recenter
+        c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
+               col::DIM, Font::Small);
+    }
+    if (msgFrames_ > 0) {
+      msgFrames_--;
+      c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
+    }
+  }
+
+  // v3.23: a "Select its CV" button. An edit that was open is kept, like walking through it.
+  void show(int cv, const std::string &note) {
+    note_ = note;
+    noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
+    edit_ = 0;
+    sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
+  }
+  // Back while editing = cancel: the output goes back to how it was before the first push.
+  // v3.43: else it opens the settings of this CV; back on that page returns here.
+  bool back(Ui &ui) override {
+    if (!edit_) {
+      if (sel_ != BANK) ui.push(ui.recordPage());  // v3.44: record what you play
+      return true;
+    }
+    ui.settings().out[mod_] = backup_;
+    ui.changed();
+    edit_ = 0;
+    msg_ = "cancelled";
+    msgFrames_ = 25;
+    return true;
+  }
+
+ private:
+  // The module that the selected jack plays, -1 = nothing. v3.28.2: normally that is module n on
+  // jack n, but a cable on the web page can change it, and this page then still showed (and
+  // edited) module n while another one came out of the jack.
+  int module(Ui &ui) const {
+    if (ui.settings().extra[sel_].jackKind) return -1;  // v3.38: a source straight to the jack
+    const uint8_t m = ui.settings().port[sel_].jackMod;
+    return m < NUM_OUT ? m : -1;
+  }
+  std::string note_;
+  int noteFrames_ = 0;
+  // ---- the picture editor
+  // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
+  // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
+  static int editParts(const OutCfg &o) {
+    if (o.mode == OutMode::Envelope) return 4;
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) return 3;
+    return 0;
+  }
+  // A time in seconds: one detent = 12 % longer/shorter, in whole ms, at least 1 ms per detent.
+  static float stepTime(float sec, int d) {
+    float ms = std::round(sec * 1000.0f), n = std::round(ms * std::pow(1.12f, (float)d));
+    if (n == ms) n = ms + d;
+    return std::min(10000.0f, std::max(1.0f, n)) / 1000.0f;
+  }
+  void editTurn(int d, OutCfg &o) {
+    if (o.mode == OutMode::Envelope) {
+      switch (edit_) {
+        case 1: o.attack = stepTime(o.attack, d); break;
+        case 2: o.decay = stepTime(o.decay, d); break;
+        case 3: o.sustain = std::min(1.0f, std::max(0.0f, std::round(o.sustain * 50 + d) / 50)); break;  // 2 % steps
+        case 4: o.release = stepTime(o.release, d); break;
+      }
+      return;
+    }
+    switch (edit_) {
+      case 1:
+        if (o.sync) o.div = (uint8_t)std::min(DIV_COUNT - 1, std::max(0, (int)o.div - d));  // right = faster
+        else o.rate = std::min(50.0f, std::max(0.01f, o.rate * std::pow(1.06f, (float)d)));
+        break;
+      case 2: o.depth = std::min(5.0f, std::max(0.0f, std::round(o.depth * 10 + d) / 10)); break;
+      case 3: o.shape = (uint8_t)((o.shape + 4 + (d > 0 ? 1 : -1)) % 4); break;
+    }
+  }
+  // One CV output: a still picture of what it does (one LFO cycle, or the envelope shape)
+  // and the one number you want to see.
+  // i = the jack (its voltage and range), m = the module it plays (its settings and trigger)
+  void drawCv(Canvas &c, const UiLive &l, const patch::Settings &s, int m) {
+    static const OutCfg nothing = [] { OutCfg o; o.mode = OutMode::Off; return o; }();
+    const int i = sel_;
+    const OutCfg &o = m < 0 ? nothing : s.out[m];
+    const RhythmCfg &r = s.rhythm[m < 0 ? i : m];
+    const uint8_t jo = s.port[i].jackOut;
+    if (!edit_ && (m != i || jo)) {
+      static const char *OUTS[] = {"", " inverted", " EOR", " EOC"};
+      c.text(Canvas::W - 12, 46, s.extra[i].jackKind ? jackSourceName(s.extra[i]) : m < 0 ? std::string("no cable") : "module " + std::to_string(m + 1) + OUTS[jo & 3], col::DIM,
+             Font::Small, Align::Right);
+    }
+    bool muted = l.mutes & (1 << i);
+    c.text(10, 22, "CV" + std::to_string(i + 1), col::TEXT, Font::Big);
+    uint16_t mc = muted ? col::LINE : modeColour(o.mode);
+    c.text(Canvas::W - 10, 30, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
+           muted ? col::BAD : mc, Font::Small, Align::Right);
+    const int x0 = 12, y0 = 66, w = Canvas::W - 24, h = 92;  // the picture
+    c.rect(x0 - 2, y0 - 2, w + 4, h + 4, col::LINE);
+    bool trig = m >= 0 && (l.trig >> m) & 1;
+    const float v = l.cv[i];
+
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated) {
+      // One cycle of the wave, scaled to the jack's range
+      float lo = outMin(i), hi = outMax(i), mid = outCentre(i);
+      auto yOf = [&](float volts) { return y0 + h - 1 - (int)((volts - lo) / (hi - lo) * (h - 1)); };
+      c.hline(x0, yOf(mid), w, col::LINE);
+      uint16_t wc = edit_ >= 2 ? col::ACCENT : mc;  // depth or shape being edited: the wave lights up
+      int py = -1;
+      for (int x = 0; x < w; x++) {
+        float ph = (float)x / (w - 1), s = 0;
+        switch (o.shape) {
+          case 0: s = std::sin(6.2831853f * ph); break;
+          case 1: s = ph < 0.5f ? 4 * ph - 1 : 3 - 4 * ph; break;
+          case 2: s = 2 * ph - 1; break;
+          default: s = ph < 0.5f ? 1 : -1; break;
+        }
+        int y = yOf(std::min(hi, std::max(lo, mid + o.offset + o.depth * s)));
+        if (py >= 0) {
+          c.line(x0 + x - 1, py, x0 + x, y, wc);
+          if (edit_ >= 2) c.line(x0 + x - 1, py + 1, x0 + x, y + 1, wc);  // twice as thick while edited
+        }
+        py = y;
+      }
+      // The number: its rate, or the value being edited
+      float hz = (edit_ && !o.sync) ? o.rate : l.hz[m];
+      std::string big = hz >= 10 ? fmt("%.1f Hz", hz) : hz >= 1 ? fmt("%.2f Hz", hz) : fmt("%.3f Hz", hz);
+      if (edit_ == 1 && o.sync) big = DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      if (edit_ == 2) big = fmt("+-%.1f V", o.depth);
+      if (edit_ == 3) big = SHAPE_NAMES[o.shape & 3];
+      c.text(x0, 166, big, edit_ ? col::ACCENT : col::TEXT, Font::Big);
+      if (edit_) {
+        static const char *PART[4] = {"", "RATE", "DEPTH", "SHAPE"};
+        c.text(x0, 210, std::string(PART[edit_]) + (edit_ < 3 ? ": turn, push = next" : ": turn, push = done"), col::DIM);
+        c.text(Canvas::W - 12, 30 + 16, "back = cancel", col::DIM, Font::Small, Align::Right);
+        return;
+      }
+      std::string sub = std::string(SHAPE_NAMES[o.shape & 3]) + fmt("  +-%.1f V", o.depth);
+      if (o.sync) sub += std::string("  sync ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      if (o.mode == OutMode::LfoGated && o.trigger != TRIG_NONE) sub += std::string("  gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      c.text(x0, 210, sub, col::DIM);
+    } else if (o.mode == OutMode::Envelope) {
+      // The ADSR shape. Attack, decay and release get a width that grows with the square root
+      // of their time (so 5 ms and 2 s both stay visible); sustain gets a fixed quarter.
+      float a = std::sqrt(o.attack), d = std::sqrt(o.decay), r = std::sqrt(o.release), sum = a + d + r;
+      float k = sum > 0 ? 0.75f * (w - 1) / sum : 0;
+      int xa = x0 + (int)(a * k), xd = xa + (int)(d * k), xs = xd + (w - 1) / 4, xr = x0 + w - 1;
+      float peak = o.peak > 0.01f ? o.peak : 0.01f;
+      auto yOf = [&](float volts) { return y0 + h - 1 - (int)(std::min(1.0f, std::max(0.0f, volts / peak)) * (h - 1)); };
+      int ys = yOf(o.sustain * peak);
+      // While editing, the part being changed is drawn thick in the accent colour, the rest dim.
+      auto seg = [&](int part, int ax, int ay, int bx, int by) {
+        bool on = edit_ == part;
+        uint16_t sc = edit_ == 0 ? mc : on ? col::ACCENT : col::LINE;
+        c.line(ax, ay, bx, by, sc);
+        if (on) {
+          c.line(ax, ay - 1, bx, by - 1, sc);
+          c.line(ax + 1, ay, bx + 1, by, sc);
+        }
+      };
+      seg(1, x0, yOf(0), xa, yOf(peak));
+      // v3.43: the natural curve in 8 short lines, fast first and then slower
+      auto fall = [&](int part, int ax, int ay, int bx, int by) {
+        if (!s.envCurve[m < 0 ? i : m]) return seg(part, ax, ay, bx, by);
+        int px = ax, py = ay;
+        for (int k = 1; k <= 8; k++) {
+          const int nx = ax + (bx - ax) * k / 8, ny = k == 8 ? by : by + (int)((ay - by) * std::exp(-0.575f * k));
+          seg(part, px, py, nx, ny);
+          px = nx, py = ny;
+        }
+      };
+      fall(2, xa, yOf(peak), xd, ys);
+      seg(3, xd, ys, xs, ys);
+      fall(4, xs, ys, xr, yOf(0));
+      if (edit_) {
+        static const char *PART[5] = {"", "ATTACK", "DECAY", "SUSTAIN", "RELEASE"};
+        std::string val = edit_ == 1 ? fmt("%.0f ms", o.attack * 1000)
+                          : edit_ == 2 ? fmt("%.0f ms", o.decay * 1000)
+                          : edit_ == 3 ? fmt("%.0f %%", o.sustain * 100)
+                                       : fmt("%.0f ms", o.release * 1000);
+        c.text(x0, 166, val, col::ACCENT, Font::Big);
+        c.text(x0, 210, std::string(PART[edit_]) + (edit_ < 4 ? ": turn, push = next" : ": turn, push = done"), col::DIM);
+        c.text(Canvas::W - 12, 30 + 16, "back = cancel", col::DIM, Font::Small, Align::Right);
+        return;
+      }
+      // The number: what triggers it (lit while the gate is high)
+      dot(c, x0 + 8, 184, trig ? 1 : 0);
+      std::string t = TRIG_NAMES[o.trigger % TRIG_COUNT];
+      if (o.trigger == TRIG_CLOCK) t += std::string(" ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      c.text(x0 + 24, 166, t, trig ? col::ACCENT : col::TEXT, Font::Big);
+      c.text(x0, 210,
+             "A " + fmt("%.0f", o.attack * 1000) + "  D " + fmt("%.0f", o.decay * 1000) + "  S " +
+                 fmt("%.0f%%", o.sustain * 100) + "  R " + fmt("%.0f ms", o.release * 1000),
+             col::DIM);
+    } else if (o.mode == OutMode::Euclid || o.mode == OutMode::Drums) {
+      // v3.19: the pattern as a row of steps (filled = a hit, bright = an accent)
+      int n = o.mode == OutMode::Euclid ? std::max(1, (int)r.steps) : rhythm::STEPS;
+      int cw = std::max(4, w / n);
+      for (int k = 0; k < n && k * cw < w; k++) {
+        bool hit = o.mode == OutMode::Euclid ? rhythm::euclid(r.steps, r.hits, r.rotate, k)
+                                             : rhythm::drumHit(r.voice, r.map, r.fill, k);
+        bool acc = o.mode == OutMode::Drums && hit && rhythm::drumAccent(r.voice, r.map, k);
+        int x = x0 + k * cw;
+        if (hit) c.fillRect(x + 1, y0 + 20, cw - 2, h - 40, acc ? col::ACCENT : mc);
+        else c.rect(x + 1, y0 + 20, cw - 2, h - 40, col::LINE);
+      }
+      dot(c, x0 + 8, 184, trig || (l.cv[i] > 0.5f) ? 1 : 0);
+      std::string big = o.mode == OutMode::Euclid ? std::to_string(r.hits) + " in " + std::to_string(r.steps)
+                                                  : std::string(rhythm::VOICE_NAMES[r.voice % rhythm::VOICES]);
+      c.text(x0 + 24, 166, big, l.cv[i] > 0.5f ? col::ACCENT : col::TEXT, Font::Big);
+      std::string sub = std::string(DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT]);
+      if (o.mode == OutMode::Euclid && r.rotate) sub += "  rot " + std::to_string(r.rotate);
+      if (o.mode == OutMode::Drums) sub += fmt("  map %.0f%%", r.map * 100) + fmt("  fill %.0f%%", r.fill * 100);
+      if (r.chance < 1) sub += fmt("  %.0f%%", r.chance * 100);
+      if (r.ratchet > 1) sub += "  x" + std::to_string(r.ratchet);
+      c.text(x0, 210, sub, col::DIM);
+    } else if (o.mode == OutMode::Logic) {
+      rhythm::Op op = (rhythm::Op)(r.op % (int)rhythm::Op::COUNT);
+      bool on = l.cv[i] > 0.5f;
+      c.text(x0 + 4, y0 + 30, rhythm::OP_NAMES[(int)op], on ? col::ACCENT : mc, Font::Big);
+      dot(c, x0 + 8, 184, on ? 1 : 0);
+      std::string ins = std::string("A: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      if (op <= rhythm::Op::Nor) ins += std::string("  B: ") + TRIG_NAMES[r.inB % TRIG_COUNT];
+      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_OUT + 1) + fmt(" > %.1f V", r.level);
+      if (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv) ins += fmt("  %.0f%%", r.chance * 100);
+      c.text(x0 + 24, 166, on ? "high" : "low", on ? col::ACCENT : col::TEXT, Font::Big);
+      c.text(x0, 210, ins, col::DIM);
+    } else {
+      // Gate, clock, velocity, mod wheel, fixed, seq pitch, off: a bar of the voltage now
+      float lo = outMin(i), hi = outMax(i);
+      int zx = x0 + (int)((0 - lo) / (hi - lo) * (w - 1)), vx = x0 + (int)((std::min(hi, std::max(lo, v)) - lo) / (hi - lo) * (w - 1));
+      c.fillRect(std::min(zx, vx), y0 + h / 2 - 12, std::abs(vx - zx) + 1, 24, mc);
+      c.vline(zx, y0 + 10, h - 20, col::LINE);
+      c.text(x0, 166, volts(v), col::TEXT, Font::Big);
+      std::string sub;
+      if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
+      else if (o.mode == OutMode::MidiPitch) sub = "MIDI voice " + std::to_string(std::max(0, voiceOfTrig(o.trigger)) + 1) + ", 1 V/oct";
+      else if (o.mode == OutMode::Quantizer) {
+        const ExtraCfg &x = s.extra[m];
+        sub = std::string("notes of ") + (x.qscale ? std::string(scale::KEY_NAMES[x.qkey % 12]) + " " + scale::SCALE_NAMES[(x.qscale - 1) % scale::COUNT]
+                                                   : std::string("the patch's scale"));
+      } else if (o.mode == OutMode::Wobble) {
+        sub = std::string(wobble::TYPE_NAMES[s.extra[m].wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
+      } else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+      else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
+      if (!sub.empty()) {
+        dot(c, x0 + 8, 218, (o.mode == OutMode::Clock ? v > 0.1f : trig) ? 1 : 0);
+        c.text(x0 + 24, 210, sub, col::DIM);
+      }
+    }
+    if (o.mode == OutMode::Lfo || o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope)
+      c.text(Canvas::W - 12, 166 + 10, volts(v), col::DIM, Font::Small, Align::Right);
+  }
+
+  void drawVoct(Canvas &c, const UiLive &l, const Settings &s, int o) {
+    c.text(10, 30, o == 0 ? "V/OCT A" : "V/OCT B", col::TEXT, Font::Big);
+    if (const int sq = voctSeq(s.voct[o], o); sq == 2 && s.seq2.on) {  // v3.26: the live note is of sequencer 1
+      c.text(Canvas::W - 10, 40, "SEQUENCER 2", col::ACCENT, Font::Small, Align::Right);
+      const int st = l.seqStep2 >= 0 && l.seqStep2 < SEQ_MAX ? l.seqStep2 : 0;
+      const uint8_t n = s.seq2.s.note[st];
+      c.text(Canvas::W / 2, 100, n ? noteName(n) : "-", col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "step " + std::to_string(st + 1), col::DIM, Font::Small, Align::Center);
+      return;
+    } else if (sq) {
+      c.text(Canvas::W - 10, 40, "SEQUENCER", col::ACCENT, Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 100, noteName(l.seqNote), l.seqGate ? col::ACCENT : col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
+      return;
+    }
+    if (s.voct[o] == VoctFunc::Samples) {  // v3.23: the pads on this jack, lit while they sound
+      c.text(Canvas::W - 10, 40, "SAMPLES", col::LFO, Font::Small, Align::Right);
+      int row = 0;
+      for (int p = 0; p < NUM_PADS; p++) {
+        const SampleCfg &pc = s.pads[p];
+        const bool dist = s.dist.on && s.dist.pads >> p & 1;  // v3.39: then the out of the distortion counts
+        if (!pc.file[0] || !(padOutMask(dist ? s.dist.out : pc.out) >> o & 1)) continue;
+        bool on = l.padsOn >> p & 1;
+        int y = 74 + row++ * 16;
+        dot(c, 18, y + 7, on ? 1 : 0, col::ACCENT);
+        c.text(32, y, pc.file, on ? col::ACCENT : col::TEXT);
+        c.text(Canvas::W - 10, y, std::string(TRIG_NAMES[pc.trigger % TRIG_COUNT]).substr(0, 14), col::DIM, Font::Small,
+               Align::Right);
+      }
+      if (!row) c.text(Canvas::W / 2, 110, "no samples yet: push", col::DIM, Font::Small, Align::Center);
+      return;
+    }
+    if (const int m = voctModule(s.voct[o]); m >= 0) {  // v3.38
+      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.out[m].mode], modeColour(s.out[m].mode), Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 110, volts(l.voctV[o]), col::TEXT, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, 160, "module " + std::to_string(m + 1), col::DIM, Font::Small, Align::Center);
+      return;
+    }
+    if (s.voct[o] != VoctFunc::Drift) {
+      const int v = std::max(0, voctVoice(s.voct[o]));
+      c.text(Canvas::W - 10, 40, "MIDI voice " + std::to_string(v + 1), col::MIDI, Font::Small, Align::Right);
+      c.text(Canvas::W / 2, 110, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::MIDI : col::TEXT, Font::Big,
+             Align::Center);
+      return;
+    }
+    const UiLive::Drift &d = l.drift[o];
+    bool holding = d.hold && !d.paused;
+    bool quant = d.mode == 2 && !d.paused;
+    // HOLD WAIT = the pitch is moving (played, retuned): hold waits until it sits still for 5 s.
+    bool waiting = holding && d.signal && !d.settled;
+    const char *st = d.noResponse ? "NO RESPONSE"
+                     : d.paused   ? "TUNING"
+                     : quant      ? "QUANTIZE"
+                     : waiting    ? "HOLD WAIT"
+                     : holding    ? "HOLD"
+                                  : "FREE";
+    c.text(Canvas::W - 10, 40, st,
+           d.noResponse ? col::BAD : waiting ? col::WARN : (holding || quant) ? col::GOOD : col::WARN, Font::Small,
+           Align::Right);
+    if (!d.signal) {
+      c.text(Canvas::W / 2, 110, "no signal", col::DIM, Font::Big, Align::Center);
+      return;
+    }
+    int n = (int)std::lround(69.0 + 12.0 * std::log2(d.hz / 440.0));
+    c.text(Canvas::W / 2, 100, noteName(n), col::TEXT, Font::Big, Align::Center);
+    if (d.targetHz > 0) c.text(Canvas::W / 2, 160, fmt("%+.1f ct", d.errCents), col::DIM, Font::Small, Align::Center);
+  }
+
+  int mod_ = 0;  // the module being edited
+  int sel_ = 0;
+  std::string msg_;     // short message after a push (recentered / no signal)
+  int edit_ = 0;        // picture editor: the part being changed (0 = not editing)
+  OutCfg backup_{};     // the output as it was before the edit, for "back = cancel"
+  int msgFrames_ = 0;
+};
+
+// ---------------------------------------------------------------- one CV output
+// A menu page with a live "scope" of the output above the settings.
+class OutputPage : public MenuPage {
+ public:
+  // "CV 3" while jack 3 plays this module, else "Module 3": another jack may play it (v3.28.2)
+  std::string title() const override {
+    return (jackMod_ == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
+  }
+  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().port[i].jackMod) {
+    Settings &s = ui.settings();
+    OutCfg *o = &s.out[i];  // the lambdas below keep this pointer; the Settings live forever
+    auto is = [o](std::initializer_list<OutMode> ms) {
+      return [o, ms = std::vector<OutMode>(ms)]() {
+        for (OutMode m : ms)
+          if (o->mode == m) return true;
+        return false;
+      };
+    };
+    using S = Number::Scale;
+    std::vector<std::string> modes = names(OUT_MODE_NAMES);
+    modes.erase(modes.begin() + (int)OutMode::Lfo);  // the old free LFO (patch.h): line 1 is LfoGated, and so on
+    add(std::make_unique<Choice>("Mode", modes, [o] { return std::max(0, (int)o->mode - 1); },
+                                 [o, jk = &s.port[i], i](int line) {
+                                   const int v = line ? line + 1 : 0;
+                                   // switched on here = you want it on this jack: plug it in again
+                                   if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
+                                   // a quantizer follows its input, until you choose a trigger
+                                   if ((OutMode)v == OutMode::Quantizer && o->mode != OutMode::Quantizer) o->trigger = TRIG_NONE;
+                                   if ((OutMode)v == OutMode::Wobble && o->mode != OutMode::Wobble) {
+                                     o->depth = WOBBLE_DEPTH, o->rate = WOBBLE_RATE, o->offset = 0;
+                                   }
+                                   changeMode(*o, i, (OutMode)v);
+                                 }));
+    ExtraCfg *x = &s.extra[i];  // v3.38
+    add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
+                                 [x](int v) { x->noise = (uint8_t)v; }))->showIf(is({OutMode::Noise}));
+    auto wob = is({OutMode::Wobble});  // v3.40
+    add(std::make_unique<Choice>("Type", names(wobble::TYPE_NAMES), [x] { return (int)x->wobble; },
+                                 [x](int v) { x->wobble = (uint8_t)v; }))->showIf(wob);
+    // In cents, because it is mostly for a pitch: 1200 cents = an octave = 1 V
+    add(std::make_unique<Number>("Depth", [o] { return o->depth * 1200; }, [o](float v) { o->depth = v / 1200; }, 1, 6000,
+                                 0.06f, S::Log, "ct", 0))->showIf(wob);
+    add(std::make_unique<Number>("Speed", [o] { return o->rate; }, [o](float v) { o->rate = v; }, 0.01f, 50.0f, 0.06f,
+                                 S::Log, "Hz", 2))->showIf(wob);
+    std::vector<std::string> scales = {QSCALE_FIRST};
+    for (const char *n : scale::SCALE_NAMES) scales.push_back(n);
+    auto quant = is({OutMode::Quantizer});
+    add(std::make_unique<Choice>("Scale", scales, [x] { return (int)x->qscale; }, [x](int v) { x->qscale = (uint8_t)v; }))
+        ->showIf(quant);
+    add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [x] { return (int)x->qkey; },
+                                 [x](int v) { x->qkey = (uint8_t)v; }))->showIf([quant, x] { return quant() && x->qscale; });
+    // v3.36.1 a logic module: its type and its two inputs right at the top
+    RhythmCfg *r = &s.rhythm[i];
+    auto logicOp = [o, r](std::initializer_list<rhythm::Op> without) {  // shown for every type except these
+      return [o, r, w = std::vector<rhythm::Op>(without)] {
+        return o->mode == OutMode::Logic && std::find(w.begin(), w.end(), (rhythm::Op)r->op) == w.end();
+      };
+    };
+    add(std::make_unique<Choice>("Logic", names(rhythm::OP_NAMES), [r] { return (int)r->op; },
+                                 [r](int v) { r->op = (uint8_t)v; }))->showIf(is({OutMode::Logic}));
+    add(std::make_unique<Choice>("Input A", names(TRIG_NAMES), [o] { return (int)o->trigger; },
+                                 [o](int v) { o->trigger = (uint8_t)v; }))->showIf(logicOp({rhythm::Op::Compare}));
+    add(std::make_unique<Choice>("Input B", names(TRIG_NAMES), [r] { return (int)r->inB; },
+                                 [r](int v) { r->inB = (uint8_t)v; }))
+        ->showIf(logicOp({rhythm::Op::NotA, rhythm::Op::Toggle, rhythm::Op::Bernoulli, rhythm::Op::BernoulliInv,
+                          rhythm::Op::Compare}));
+    // The gate that starts it: GATE n by default (the jack above), or a MIDI voice.
+    add(std::make_unique<Choice>("Gate", names(TRIG_NAMES), [o] { return (int)o->trigger; },
+                                 [o](int v) { o->trigger = (uint8_t)v; }))
+        ->showIf([o] { return usesTrigger(o->mode) && o->mode != OutMode::MidiPitch && o->mode != OutMode::Logic; });
+    add(std::make_unique<Choice>("MIDI voice", std::vector<std::string>{"1", "2", "3", "4"},
+                                 [o] { return std::max(0, voiceOfTrig(o->trigger)); },
+                                 [o](int v) { o->trigger = trigOfVoice(v); }))->showIf(is({OutMode::MidiPitch}));
+    UiHost *h = &ui.host();
+    add(std::make_unique<Choice>("Mute", std::vector<std::string>{"Off", "On (0 V)"},
+                                 [h, i] { return h->muted(i) ? 1 : 0; },
+                                 [h, i](int v) { if (h->muted(i) != (v == 1)) h->toggleMute(i); }));
+    auto lfo = is({OutMode::Lfo, OutMode::LfoGated});
+    add(std::make_unique<Choice>("Shape", names(SHAPE_NAMES), [o] { return (int)o->shape; },
+                                 [o](int v) { o->shape = (uint8_t)v; }))->showIf(lfo);
+    // Synced: one LFO cycle per note length of the master clock, instead of a rate in Hz.
+    add(std::make_unique<Choice>("Sync to clock", std::vector<std::string>{"Off", "On"}, [o] { return (int)o->sync; },
+                                 [o](int v) { o->sync = (uint8_t)v; }))->showIf(lfo);
+    add(std::make_unique<Number>("Rate", [o] { return o->rate; }, [o](float v) { o->rate = v; }, 0.01f, 50.0f, 0.06f,
+                                 S::Log, "Hz", 2))->showIf([lfo, o] { return lfo() && !o->sync; });
+    // Note length: the clock output's speed, a synced LFO's cycle, or the Clock trigger.
+    add(std::make_unique<Choice>("Note length", names(DIV_NAMES), [o] { return (int)o->div; },
+                                 [o](int v) { o->div = (uint8_t)v; }))->showIf([o] { return usesDiv(*o); });
+    // Depth and offset: the LFO's swing, or the range of a sample & hold (offset +- depth)
+    auto swing = is({OutMode::Lfo, OutMode::LfoGated, OutMode::SampleHold, OutMode::Noise});
+    add(std::make_unique<Number>("Depth (peak)", [o] { return o->depth; }, [o](float v) { o->depth = v; }, 0.0f, 5.0f,
+                                 0.1f, S::Linear, "V", 1))->showIf(swing);
+    add(std::make_unique<Number>("Offset", [o] { return o->offset; }, [o](float v) { o->offset = v; }, -5.0f, 5.0f,
+                                 0.1f, S::Linear, "V", 1))->showIf(swing);
+    auto env = is({OutMode::Envelope});
+    add(std::make_unique<Number>("Attack", [o] { return o->attack * 1000; }, [o](float v) { o->attack = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);  // stored in s, shown in ms
+    add(std::make_unique<Number>("Decay", [o] { return o->decay * 1000; }, [o](float v) { o->decay = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);  // stored in s, shown in ms
+    add(std::make_unique<Number>("Sustain", [o] { return o->sustain * 100; }, [o](float v) { o->sustain = v / 100; },
+                                 0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf(env);
+    add(std::make_unique<Number>("Release", [o] { return o->release * 1000; }, [o](float v) { o->release = v / 1000; },
+                                 1.0f, 10000.0f, 0.12f, S::Log, "ms", 0))->showIf(env);
+    add(std::make_unique<Number>("Peak", [o] { return o->peak; }, [o](float v) { o->peak = v; }, 0.0f, 10.0f, 0.1f,
+                                 S::Linear, "V", 1))->showIf(env);
+    add(std::make_unique<Number>("Voltage", [o] { return o->fixedV; }, [o](float v) { o->fixedV = v; }, outMin(i),
+                                 outMax(i), 0.05f, S::Linear, "V", 2))->showIf(is({OutMode::Fixed}));
+    // v3.19 rhythm and logic (rhythm.h)
+    auto euc = is({OutMode::Euclid});
+    auto drm = is({OutMode::Drums});
+    auto rh = is({OutMode::Euclid, OutMode::Drums});
+    add(std::make_unique<Number>("Steps", [r] { return (float)r->steps; }, [r](float v) { r->steps = (uint8_t)v; }, 1,
+                                 32, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Number>("Hits", [r] { return (float)r->hits; }, [r](float v) { r->hits = (uint8_t)v; }, 0,
+                                 32, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Number>("Rotate", [r] { return (float)r->rotate; }, [r](float v) { r->rotate = (uint8_t)v; },
+                                 0, 31, 1, S::Linear, "", 0))->showIf(euc);
+    add(std::make_unique<Choice>("Drum", names(rhythm::VOICE_NAMES), [r] { return (int)r->voice; },
+                                 [r](int v) { r->voice = (uint8_t)v; }))->showIf(drm);
+    add(std::make_unique<Number>("Map (style)", [r] { return r->map * 100; }, [r](float v) { r->map = v / 100; }, 0,
+                                 100, 1, S::Linear, "%", 0))->showIf(drm);
+    add(std::make_unique<Number>("Fill", [r] { return r->fill * 100; }, [r](float v) { r->fill = v / 100; }, 0, 100,
+                                 1, S::Linear, "%", 0))->showIf(drm);
+    add(std::make_unique<Number>("Ratchet", [r] { return (float)r->ratchet; },
+                                 [r](float v) { r->ratchet = (uint8_t)v; }, 1, 4, 1, S::Linear, "x", 0))->showIf(rh);
+    auto cmp = [o, r] { return o->mode == OutMode::Logic && r->op == (uint8_t)rhythm::Op::Compare; };
+    add(std::make_unique<Choice>("Compare module", names(MODULE_NAMES), [r] { return (int)(r->inB % NUM_OUT); },
+                                 [r](int v) { r->inB = (uint8_t)v; }))->showIf(cmp);
+    add(std::make_unique<Number>("Above", [r] { return r->level; }, [r](float v) { r->level = v; }, -5, 10, 0.1f,
+                                 S::Linear, "V", 1))->showIf(cmp);
+    add(std::make_unique<Number>("Chance", [r] { return r->chance * 100; }, [r](float v) { r->chance = v / 100; }, 0,
+                                 100, 1, S::Linear, "%", 0))
+        ->showIf([o, r] {
+          rhythm::Op op = (rhythm::Op)r->op;
+          return o->mode == OutMode::Euclid || o->mode == OutMode::Drums ||
+                 (o->mode == OutMode::Logic && (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv));
+        });
+    // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
+    PortCfg *pc = &s.port[i];
+    ExtraCfg *zx = &s.extra[i];  // v3.42.1
+    uint8_t *cu = &s.envCurve[i];  // v3.43
+    add(std::make_unique<Choice>("Decay curve", std::vector<std::string>{"straight", "natural"}, [cu] { return (int)*cu; },
+                                 [cu](int v) { *cu = (uint8_t)v; }))->showIf(env);
+    add(std::make_unique<Choice>("New trigger", std::vector<std::string>{"goes on", "starts at 0"},
+                                 [zx] { return (int)zx->fromZero; }, [zx](int v) { zx->fromZero = (uint8_t)v; }))->showIf(env);
+    add(std::make_unique<Choice>("Cycle (loop)", std::vector<std::string>{"Off", "On"}, [pc] { return (int)pc->cycle; },
+                                 [pc](int v) { pc->cycle = (uint8_t)v; }))->showIf(env);
+    add(std::make_unique<Choice>("Retrigger", names(RETRIG_NAMES), [pc] { return (int)pc->retrig; },
+                                 [pc](int v) { pc->retrig = (uint8_t)v; }))
+        ->showIf(is({OutMode::Envelope, OutMode::Lfo, OutMode::LfoGated, OutMode::Euclid, OutMode::Drums}));
+    add(std::make_unique<Number>("Level", [pc] { return pc->level * 100; }, [pc](float v) { pc->level = v / 100; },
+                                 0.0f, 100.0f, 2.0f, S::Linear, "%", 0))->showIf([o] { return o->mode != OutMode::Off; });
+    // v3.38 the one output of this module: which of its signals it gives
+    add(std::make_unique<Choice>("Output gives", names(JACK_OUT_NAMES), [x] { return (int)x->output; },
+                                 [x](int v) { x->output = (uint8_t)v; }))
+        ->showIf([o] { return outputChoices(o->mode) == 0b1111; });
+    add(std::make_unique<Choice>("Output gives", std::vector<std::string>{"Main", "Inverted"},
+                                 [x] { return x->output == 1 ? 1 : 0; }, [x](int v) { x->output = (uint8_t)v; }))
+        ->showIf([o] { return outputChoices(o->mode) == 0b0011; });
+    // The jack plays a module, or a source without a module in between
+    add(std::make_unique<Choice>("Jack plays a", names(JACK_KIND_NAMES), [x] { return (int)x->jackKind; },
+                                 [x](int v) {
+                                   x->jackKind = (uint8_t)v;
+                                   x->jackSrc = (JackKind)v == JackKind::Value ? (uint8_t)ModSrc::CcOut1 : 0;
+                                 }));
+    auto kind = [x](JackKind k) { return [x, k] { return x->jackKind == (uint8_t)k; }; };
+    auto src = [x] { return (int)x->jackSrc; };
+    auto setSrc = [x](int v) { x->jackSrc = (uint8_t)v; };
+    add(std::make_unique<Choice>("Source", names(TRIG_NAMES), src, setSrc))->showIf(kind(JackKind::Gate));
+    add(std::make_unique<Choice>("Source", names(MOD_SRC_NAMES), src, setSrc))->showIf(kind(JackKind::Value));
+    add(std::make_unique<Choice>("Source", std::vector<std::string>{"V/oct A", "V/oct B"}, src, setSrc))
+        ->showIf(kind(JackKind::VoctCopy));
+    add(std::make_unique<Choice>("Jack plays", names(MODULE_NAMES), [pc] { return (int)pc->jackMod; },
+                                 [pc](int v) { pc->jackMod = (uint8_t)v; }))->showIf(kind(JackKind::Module));
+    add(std::make_unique<Choice>("Jack output", names(JACK_OUT_NAMES), [pc] { return (int)pc->jackOut; },
+                                 [pc](int v) { pc->jackOut = (uint8_t)v; }))->showIf(kind(JackKind::Module));
+  }
+
+ private:
+  int i_;
+  const uint8_t &jackMod_;  // which module jack i plays, live from the settings
+};
+
+// ---------------------------------------------------------------- MIDI
+// v3.38 what the MIDI outputs with a choice give: CCs, single keys and program changes. They are
+// patched on the web page, or chosen here as "CC out 1", "MIDI note 1" ... in a trigger or source list.
+class MidiOutsPage : public MenuPage {
+ public:
+  explicit MidiOutsPage(Ui &ui) : MenuPage("MIDI outputs") {
+    IoCfg *io = &ui.settings().io;
+    auto number = [this](const std::string &name, uint8_t *v, int from) {
+      add(std::make_unique<Number>(name, [v, from] { return (float)(*v + from); },
+                                   [v, from](float x) { *v = (uint8_t)(x - from); }, from, 127 + from, 1,
+                                   Number::Scale::Linear, "", 0));
+    };
+    for (int k = 0; k < NUM_CC_OUT; k++) number("CC out " + std::to_string(k + 1), &io->cc[k], 0);
+    std::vector<std::string> keys;
+    for (int n = 0; n < 128; n++) keys.push_back(noteName(n));
+    for (int k = 0; k < NUM_NOTE_OUT; k++) {
+      uint8_t *v = &io->note[k];
+      add(std::make_unique<Choice>("MIDI note " + std::to_string(k + 1), keys, [v] { return (int)*v; },
+                                   [v](int x) { *v = (uint8_t)x; }));
+    }
+    for (int k = 0; k < NUM_PC_OUT; k++) number("MIDI program " + std::to_string(k + 1), &io->pc[k], 1);
+    add(std::make_unique<Choice>("Program loads patch", std::vector<std::string>{"No", "Yes"},
+                                 [io] { return (int)io->pcLoad; }, [io](int v) { io->pcLoad = (uint8_t)v; }));
+  }
+};
+
+class MidiPage : public MenuPage {
+ public:
+  MidiPage(Ui &ui, Page *outs) : MenuPage("MIDI") {
+    Settings &s = ui.settings();
+    MidiCfg *m = &s.midi;
+    std::vector<std::string> chans = {"All"};
+    for (int c = 1; c <= 16; c++) chans.push_back(std::to_string(c));
+    using S = Number::Scale;
+    add(std::make_unique<Choice>("Channel", chans, [m] { return (int)m->channel; }, [m](int v) { m->channel = v; }));
+    add(std::make_unique<Choice>("Voices", std::vector<std::string>{"1 (mono)", "2 low / high", "2 in turn", "4 voices"},
+                                 [m] { return m->voices - 1; }, [m](int v) { m->voices = v + 1; }));
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &s.voct[o];
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
+    // At -5..+5 V the two V/oct jacks have their own 0 V note (main menu). This one is then only for
+    // a sequencer pitch on a CV jack.
+    add(std::make_unique<Number>("0 V note CV jack", [m] { return (float)m->zeroNote; },
+                                 [m](float v) { m->zeroNote = (uint8_t)v; }, 0, 96, 1, S::Linear, "", 0));
+    add(std::make_unique<Number>("Bend range", [m] { return (float)m->bendRange; },
+                                 [m](float v) { m->bendRange = (uint8_t)v; }, 0, 12, 1, S::Linear, "semi", 0));
+    GlideCfg *g = &s.glide;  // v3.42
+    add(std::make_unique<Number>("Glide", [g] { return g->ms; }, [g](float v) { g->ms = v; }, 0, 2000, 5,
+                                 S::Linear, "ms", 0));
+    add(std::make_unique<Choice>("Glide between", std::vector<std::string>{"tied notes", "all notes"},
+                                 [g] { return (int)g->always; }, [g](int v) { g->always = (uint8_t)v; }))
+        ->showIf([g] { return g->ms > 0; });
+    add(std::make_unique<Choice>("Add drift corr.", std::vector<std::string>{"No", "Yes"},
+                                 [m] { return (int)m->driftCorr; }, [m](int v) { m->driftCorr = v; }));
+    add(std::make_unique<Link>("CC, notes, program", outs));
+    ui_ = &ui;
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    // v3.35 four voices: only the notes, there is no room for their names
+    for (int v = 0; v < 4 && l.voices > 2; v++) {
+      c.text(6 + v * 58, y + 2, noteName(l.voiceNote[v]), l.voiceGate[v] ? col::TEXT : col::DIM);
+      dot(c, 48 + v * 58, y + 10, l.voiceGate[v] ? 1 : 0, col::MIDI);
+    }
+    for (int v = 0; v < 2 && l.voices <= 2; v++) {
+      int x = 6 + v * 110;
+      bool active = v < l.voices;
+      c.text(x, y + 2, "v" + std::to_string(v + 1), active ? col::DIM : col::LINE);
+      c.text(x + 24, y + 2, active ? noteName(l.voiceNote[v]) : std::string("-"), active ? col::TEXT : col::LINE);
+      dot(c, x + 70, y + 10, active ? (l.voiceGate[v] ? 1 : 0) : -1, col::MIDI);
+    }
+    c.text(Canvas::W - 6, y + 2, std::fabs(l.bend) > 0.01f ? fmt("bend %+.2f", l.bend) : "mod " + std::to_string(l.modWheel), col::DIM, Font::Small, Align::Right);
+    // MIDI input check: does anything arrive at all, and on which channel?
+    std::string in;
+    uint16_t inCol = col::DIM;
+    if (!l.midiBytes) {
+      in = "IN: nothing yet";
+      inCol = col::WARN;
+    } else if (l.midiAgeMs < 1000) {
+      in = l.midiLastCh ? "IN: ch " + std::to_string(l.midiLastCh) + " now" : "IN: clock now";
+      inCol = col::GOOD;
+    } else {
+      in = "IN: " + std::to_string(l.midiAgeMs / 1000) + " s ago";
+    }
+    const int za = ui_->host().voctZeroNote(0), zb = ui_->host().voctZeroNote(1);
+    c.text(6, y + 20, "0 V = " + noteName(za) + (za != zb ? " / " + noteName(zb) : ""), col::DIM);
+    c.text(Canvas::W - 6, y + 20, in, inCol, Font::Small, Align::Right);
+    c.hline(0, y + 39, Canvas::W, col::LINE);
+    return 42;
+  }
+
+ private:
+  Ui *ui_;
+};
+
+// ---------------------------------------------------------------- clock
+class ClockPage : public MenuPage {
+ public:
+  explicit ClockPage(Ui &ui) : MenuPage("Clock") {
+    ClockCfg *k = &ui.settings().clock;
+    add(std::make_unique<Choice>("Source", names(CLOCK_SRC_NAMES), [k] { return (int)k->source; },
+                                 [k](int v) { k->source = (ClockSrc)v; }));
+    add(std::make_unique<Number>("Tempo", [k] { return k->bpm; }, [k](float v) { k->bpm = v; }, 20, 300, 1,
+                                 Number::Scale::Linear, "BPM", 0));
+    BarCfg *b = &ui.settings().bar;  // v3.26
+    add(std::make_unique<Number>("Beats per bar", [b] { return (float)b->beats; }, [b](float v) { b->beats = (uint8_t)v; },
+                                 1, 16, 1, Number::Scale::Linear, "", 0));
+    // v3.16: the gate inputs as clock, reset and run (a gate can still trigger modules too)
+    GateInCfg *g = &ui.settings().gatein;
+    add(std::make_unique<Choice>("Clock in", names(GATE_SEL_NAMES), [g] { return (int)g->clock; },
+                                 [g](int v) { g->clock = (uint8_t)v; }));
+    add(std::make_unique<Choice>("One pulse is", names(DIV_NAMES), [g] { return (int)g->div; },
+                                 [g](int v) { g->div = (uint8_t)v; }))->showIf([g] { return g->clock != 0; });
+    add(std::make_unique<Choice>("Reset in", names(GATE_SEL_NAMES), [g] { return (int)g->reset; },
+                                 [g](int v) { g->reset = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Run in", names(GATE_SEL_NAMES), [g] { return (int)g->run; },
+                                 [g](int v) { g->run = (uint8_t)v; }));
+    for (int k = 0; k < NUM_CLK_OUT; k++) {  // v3.38
+      uint8_t *v = &ui.settings().io.clk[k];
+      add(std::make_unique<Choice>("Clock out " + std::to_string(k + 1), names(DIV_NAMES), [v] { return (int)*v; },
+                                   [v](int x) { *v = (uint8_t)x; }));
+    }
+    // The level where the "Audio in L / R" triggers switch on
+    add(std::make_unique<Number>("Audio trig level", [g] { return g->audioThr; }, [g](float v) { g->audioThr = v; },
+                                 0.05f, 10.0f, 0.05f, Number::Scale::Linear, "Vpp", 2));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    // Big tempo, where it comes from, and a dot that blinks on every quarter note.
+    c.text(10, y + 6, fmt("%.1f", l.bpm), col::TEXT, Font::Big);
+    c.text(Canvas::W - 30, y + 18, !l.clockRunning ? "stopped" : l.clockExt ? "external" : "internal",
+           l.clockExt ? col::MIDI : col::DIM, Font::Small, Align::Right);
+    c.fillCircle(Canvas::W - 14, y + 26, 6, l.beat ? col::ACCENT : col::LINE);
+    c.hline(0, y + 52, Canvas::W, col::LINE);
+    return 55;
+  }
+};
+
+// ---------------------------------------------------------------- key and scale (v3.13)
+// One key + scale for the whole module: the pitch quantizer (Pitch hold / quantize, mode
+// Quantize) pulls the VCO to the nearest note of it, and MIDI and sequencer notes can be
+// moved to it before they reach the V/oct jacks.
+class ScalePage : public MenuPage {
+ public:
+  explicit ScalePage(Ui &ui) : MenuPage("Key / scale") {
+    ScaleCfg *k = &ui.settings().scale;
+    cfg_ = k;
+    add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [k] { return (int)k->key; },
+                                 [k](int v) { k->key = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Scale", names(scale::SCALE_NAMES), [k] { return (int)k->type; },
+                                 [k](int v) { k->type = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI notes", std::vector<std::string>{"as played", "in key"},
+                                 [k] { return (int)k->snapMidi; }, [k](int v) { k->snapMidi = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Sequencer", std::vector<std::string>{"as written", "in key"},
+                                 [k] { return (int)k->snapSeq; }, [k](int v) { k->snapSeq = (uint8_t)v; }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    // The 12 notes of the octave, the ones in the scale lit, the root in the accent colour.
+    const ScaleCfg &k = *cfg_;
+    int w = (Canvas::W - 20) / 12;
+    for (int n = 0; n < 12; n++) {
+      int note = (k.key + n) % 12;
+      bool in = scale::inScale(note, k.key, k.type), root = n == 0;
+      uint16_t bg = root ? col::ACCENT : in ? col::TEXT : col::LINE;
+      c.fillRect(10 + n * w, y + 6, w - 2, 22, bg);
+      c.text(10 + n * w + (w - 2) / 2, y + 34, scale::KEY_NAMES[note], in ? col::TEXT : col::DIM, Font::Small,
+             Align::Center);
+    }
+    c.hline(0, y + 52, Canvas::W, col::LINE);
+    return 55;
+  }
+
+ private:
+  const ScaleCfg *cfg_ = nullptr;  // the live settings, so the picture follows every turn
+};
+
+// ---------------------------------------------------------------- sequencer
+// The note list for a step: "rest", then C1 .. C7.
+static constexpr int SEQ_LOW = 24, SEQ_HIGH = 96;
+static std::vector<std::string> seqNoteNames() {
+  std::vector<std::string> v = {"rest"};
+  for (int n = SEQ_LOW; n <= SEQ_HIGH; n++) v.push_back(noteName(n));
+  return v;
+}
+
+// One box per step: filled = a note, empty = rest, accent colour = playing now. Returns its height.
+static int drawSteps(Canvas &c, Settings &s, int seq, const UiLive &l, int now, int y) {
+  // the bank that plays, or the chosen one while it stands still
+  const int b = now >= 0 ? l.seqBank[seq] : s.seqBank[seq].bank;
+  const int n = bankSteps(s, seq, b), w = (Canvas::W - 12) / std::max(SEQ_MAX, n);
+  for (int i = 0; i < n; i++) {
+    const int x = 6 + i * w;
+    const bool on = stepNote(s, seq, b, i) != 0;
+    const uint16_t cc = i == now ? col::ACCENT : on ? col::DIM : col::LINE;
+    if (w < 8) c.fillRect(x + 1, on || i == now ? y + 4 : y + 16, w - 1, on || i == now ? 14 : 2, cc);  // a long bank
+    else if (on || i == now) c.fillRect(x + 1, y + 4, w - 3, 14, cc);
+    else c.rect(x + 1, y + 4, w - 3, 14, cc);
+  }
+  c.text(6, y + 21, "bank " + std::to_string(b + 1), col::DIM, Font::Small);
+  c.hline(0, y + 38, Canvas::W, col::LINE);
+  return 41;
+}
+
+// Bank, length, speed, gate and the 16 notes: the same items for both sequencers.
+// The length and the notes are those of the chosen bank (v3.28).
+static void addSteps(MenuPage &p, Settings *s, int n) {
+  SeqCfg *q = &seqOf(*s, n);
+  SeqBankCfg *b = &s->seqBank[n];
+  p.add(std::make_unique<Number>("Bank", [b] { return b->bank + 1.0f; }, [b](float v) { b->bank = (uint8_t)(v - 1); }, 1,
+                               SEQ_BANKS, 1, Number::Scale::Linear, "", 0));
+  auto trig = [&](const char *name, uint8_t *v) {
+    p.add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+  };
+  trig("Next bank in", &b->next);
+  trig("Prev. bank in", &b->prev);
+  p.add(std::make_unique<Number>("Steps", [s, n, b] { return (float)bankSteps(*s, n, b->bank); },
+                               [s, n, b](float v) { bankSteps(*s, n, b->bank) = (uint8_t)v; }, 1, SEQ_LONG, 1,
+                               Number::Scale::Linear, "", 0));
+  p.add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [q] { return (int)q->div; },
+                               [q](int v) { q->div = (uint8_t)v; }));
+  p.add(std::make_unique<Number>("Gate length", [q] { return (float)q->gateLen; },
+                               [q](float v) { q->gateLen = (uint8_t)v; }, 5, 100, 5, Number::Scale::Linear, "%", 0));
+  std::vector<std::string> notes = seqNoteNames();
+  for (int i = 0; i < SEQ_MAX; i++) {
+    p.add(std::make_unique<Choice>("Step " + std::to_string(i + 1), notes,
+                                 [s, n, b, i] {
+                                   const int x = bankNotes(*s, n, b->bank)[i];
+                                   return x ? x - SEQ_LOW + 1 : 0;
+                                 },
+                                 [s, n, b, i](int v) { bankNotes(*s, n, b->bank)[i] = v ? (uint8_t)(v - 1 + SEQ_LOW) : 0; }))
+        ->showIf([s, n, b, i] { return i < bankSteps(*s, n, b->bank); });
+  }
+}
+
+// v3.26 the inputs of a sequencer: any trigger source, None = open
+static void addSeqPorts(MenuPage &m, SeqPortCfg *p) {
+  auto trig = [&](const char *name, uint8_t *v) {
+    m.add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+  };
+  trig("Run in", &p->run);
+  m.add(std::make_unique<Choice>("Start plays", names(SEQ_START_NAMES), [p] { return (int)p->cont; },
+                                 [p](int v) { p->cont = (uint8_t)v; }))->showIf([p] { return p->run != TRIG_NONE; });
+  trig("Reverse in", &p->dir);
+  trig("Reset in", &p->reset);
+}
+
+// v3.29: start / stop everything that follows the clock. On top of the menu and of each sequencer.
+class RunItem : public Item {
+ public:
+  explicit RunItem(Ui &ui) : Item(""), ui_(ui) {}
+  std::string label() const override { return ui_.host().seqRunning() ? "Stop sequencers" : "Start sequencers"; }
+  std::string value() const override {  // a Run input on a gate decides by itself
+    const uint8_t g = ui_.settings().gatein.run;
+    return g ? "by GATE " + std::to_string(g) : ui_.host().seqRunning() ? "running" : "stopped";
+  }
+  void press(Ui &ui) override { ui.host().seqRun(!ui.host().seqRunning()); }
+
+ private:
+  Ui &ui_;
+};
+
+class SeqPage : public MenuPage {
+ public:
+  explicit SeqPage(Ui &ui) : MenuPage("Sequencer 1") {
+    add(std::make_unique<RunItem>(ui));
+    // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
+    // (or to the sequencer) is through the MIDI page.
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
+    SeqCfg *q = &ui.settings().seq;
+    set_ = &ui.settings();
+    add(std::make_unique<Choice>("Plays", names(SEQ_SOURCE_NAMES), [q] { return (int)q->source; },
+                                 [q](int v) { q->source = (uint8_t)v; }));  // Song = imported on the web page
+    // Live: these change the sequence while it runs
+    PlayCfg *pl = &ui.settings().play;
+    add(std::make_unique<Number>("Transpose", [pl] { return (float)pl->transpose; },
+                                 [pl](float v) { pl->transpose = (int8_t)v; }, -24, 24, 1, Number::Scale::Linear, "st", 0));
+    add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [pl] { return (int)pl->direction; },
+                                 [pl](int v) { pl->direction = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
+                                 [pl] { return (int)pl->keyTranspose; }, [pl](int v) { pl->keyTranspose = (uint8_t)v; }));
+    addSeqPorts(*this, &ui.settings().seqPort[0]);
+    addSteps(*this, set_, 0);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    return drawSteps(c, *set_, 0, l, l.seqStep, y);
+  }
+
+ private:
+  Settings *set_;
+};
+
+// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Back on the home screen
+// opens it. The recording goes on when you leave the page.
+class RecordPage : public MenuPage {
+ public:
+  explicit RecordPage(Ui &ui) : MenuPage("Record"), s_(&ui.settings()) {
+    add(std::make_unique<Action>("Record / stop", [this](Ui &u) { u.host().noteRecord(q_); }));
+    add(std::make_unique<Choice>("Sequencer", std::vector<std::string>{"1", "2"}, [this] { return q_; },
+                                 [this](int v) { q_ = v; }));
+    add(std::make_unique<Number>("Bank", [this] { return s_->seqBank[q_].bank + 1.0f; },
+                                 [this](float v) { s_->seqBank[q_].bank = (uint8_t)(v - 1); }, 1, SEQ_BANKS, 1,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Bars", [this] { return (float)bars(); },
+                                 [this](float v) { s_->seqMore[q_].recBars = (uint8_t)std::min((int)v, most()); }, 1, 16, 1,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Beats per bar", [this] { return (float)s_->bar.beats; },
+                                 [this](float v) { s_->bar.beats = (uint8_t)v; }, 1, 16, 1, Number::Scale::Linear, "", 0));
+    std::vector<std::string> grid;
+    for (uint8_t d : GRID) grid.push_back(DIV_NAMES[d]);
+    add(std::make_unique<Choice>("Quantize", grid,
+                                 [this] {
+                                   for (int k = 0; k < (int)sizeof(GRID); k++)
+                                     if (GRID[k] == s_->seqMore[q_].recDiv) return k;
+                                   return 3;
+                                 },
+                                 [this](int v) { s_->seqMore[q_].recDiv = GRID[v]; }));
+    add(std::make_unique<Number>("Tempo", [this] { return s_->clock.bpm; }, [this](float v) { s_->clock.bpm = v; }, 20, 300,
+                                 1, Number::Scale::Linear, "BPM", 0));
+    add(std::make_unique<Choice>("Click", names(CLICK_NAMES), [this] { return (int)s_->seqMore[0].click; },
+                                 [this](int v) { s_->seqMore[0].click = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"its own jacks", "the MIDI voices"},
+                                 [this] { return (int)s_->seqMore[q_].toMidi; },
+                                 [this](int v) { s_->seqMore[q_].toMidi = (uint8_t)v; }));
+    add(std::make_unique<Choice>("MIDI key transp.", std::vector<std::string>{"Off", "On (C4 = 0)"},
+                                 [this] { return (int)s_->play.keyTranspose; },
+                                 [this](int v) { s_->play.keyTranspose = (uint8_t)v; }));
+    add(std::make_unique<RunItem>(ui));
+    add(std::make_unique<Action>("Clear this bank", [this](Ui &u) {
+      clearBank(*s_, q_, s_->seqBank[q_].bank);
+      u.changed();
+    }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, *s_, q_, l, q_ ? l.seqStep2 : l.seqStep, y); }
+
+ public:
+  // v3.45 while it records the whole screen is for the beats: a dot per beat of the bar, the one that
+  // plays now is bright and jumps up. The encoder then only stops the recording.
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    busy_ = l.noteRec && l.noteSeq == q_;
+    if (!busy_) return MenuPage::draw(c, l, ui);
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    const bool rec = l.noteRec == 3;
+    const uint16_t now = rec ? col::BAD : col::ACCENT;
+    const std::string what = l.noteRec == 1 ? "starts in " + std::to_string(l.noteBeat)
+                             : rec          ? "bar " + std::to_string(l.noteBar) + " of " + std::to_string(l.noteBars)
+                                            : "get ready";
+    c.text(Canvas::W / 2, 40, what, l.noteRec == 1 ? col::DIM : now, Font::Big, Align::Center);
+    const int n = std::max<int>(1, s_->bar.beats), row = n > 8 ? (n + 1) / 2 : n;  // more than 8 beats: two rows
+    const int w = Canvas::W / row, big = std::min(w / 2 - 2, n > 8 ? 18 : 30);
+    for (int i = 0; i < n; i++) {
+      const bool on = l.noteRec > 1 && i + 1 == l.noteBeat;
+      const int x = (i % row) * w + (Canvas::W - row * w) / 2 + w / 2, y = n > 8 ? (i < row ? 110 : 152) : 130;
+      c.fillCircle(x, y, on && l.noteTick < 8 ? big : on ? big * 4 / 5 : big / 2, on ? now : col::LINE);
+    }
+    for (int i = 0; i < l.noteBars; i++) {  // the bars, filled when they are done
+      const int bw = (Canvas::W - 20) / l.noteBars;
+      c.fillRect(10 + i * bw, 188, bw - 3, 8, rec && i < l.noteBar - 1 ? col::DIM : rec && i == l.noteBar - 1 ? now : col::LINE);
+    }
+    c.text(Canvas::W / 2, 212, rec ? "push = stop" : "push = cancel", col::DIM, Font::Small, Align::Center);
+  }
+  void turn(int d, Ui &ui) override {
+    if (!busy_) MenuPage::turn(d, ui);
+  }
+  void press(Ui &ui) override {
+    if (busy_) ui.host().noteRecord(q_);
+    else MenuPage::press(ui);
+  }
+  bool keepAwake() const override { return busy_; }
+
+ private:
+  static constexpr uint8_t GRID[] = {8, 11, 13, 14, 15, 16};  // DIV_NAMES: 1/4 1/8 1/8T 1/16 1/16T 1/32
+  int most() const { return recBarsMax(std::max<int>(1, s_->bar.beats), s_->seqMore[q_].recDiv); }  // 64 steps at most
+  int bars() const { return std::min<int>(s_->seqMore[q_].recBars, most()); }
+  Settings *s_;
+  int q_ = 0;  // the sequencer it records into
+  bool busy_ = false;
+};
+constexpr uint8_t RecordPage::GRID[];
+
+// v3.22 sequencer 2: plays voice 2 (trigger "Sequencer 2", V/oct B) while it is on
+class Seq2Page : public MenuPage {
+ public:
+  explicit Seq2Page(Ui &ui) : MenuPage("Sequencer 2") {
+    add(std::make_unique<RunItem>(ui));
+    Seq2Cfg *t = &ui.settings().seq2;
+    set_ = &ui.settings();
+    add(std::make_unique<Choice>("Sequencer 2", std::vector<std::string>{"Off", "On"}, [t] { return (int)t->on; },
+                                 [t](int v) { t->on = (uint8_t)v; }));
+    add(std::make_unique<Number>("Transpose", [t] { return (float)t->transpose; },
+                                 [t](float v) { t->transpose = (int8_t)v; }, -24, 24, 1, Number::Scale::Linear, "st", 0));
+    add(std::make_unique<Choice>("Direction", names(SEQ_DIR_NAMES), [t] { return (int)t->direction; },
+                                 [t](int v) { t->direction = (uint8_t)v; }));
+    addSeqPorts(*this, &ui.settings().seqPort[1]);
+    addSteps(*this, set_, 1);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override { return drawSteps(c, *set_, 1, l, l.seqStep2, y); }
+
+ private:
+  Settings *set_;
+};
+
+// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. Single steps are
+// easier to click on the web page (Rack > Drum sequencer).
+class DrumPage : public MenuPage {
+ public:
+  explicit DrumPage(Ui &ui) : MenuPage("Drum sequencer") {
+    Settings *s = &ui.settings();
+    DrumSeqCfg *d = &s->drum;
+    DrumBankCfg *b = &s->bank;
+    set_ = s;
+    auto num = [](uint8_t *v) { return [v] { return (float)*v; }; };
+    auto setNum = [](uint8_t *v) { return [v](float x) { *v = (uint8_t)x; }; };
+    add(std::make_unique<RunItem>(ui));
+    add(std::make_unique<Action>("Record / stop", [](Ui &u) { u.host().drumRecord(); }));
+    add(std::make_unique<Choice>("Drum sequencer", std::vector<std::string>{"Off", "On"}, [d] { return (int)d->on; },
+                                 [d](int v) { d->on = (uint8_t)v; }));
+    add(std::make_unique<Number>("Pattern", [b] { return b->pattern + 1.0f; },
+                                 [b](float v) { b->pattern = (uint8_t)(v - 1); }, 1, DRUM_PATTERNS, 1,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Number>("Record beats", num(&d->recBeats), setNum(&d->recBeats), 0, 64, 4,
+                                 Number::Scale::Linear, "", 0));
+    add(std::make_unique<Action>("  0 = until you stop it", [](Ui &) {}));
+    add(std::make_unique<Choice>("Recording", std::vector<std::string>{"adds", "starts new"},
+                                 [d] { return (int)d->recNew; }, [d](int v) { d->recNew = (uint8_t)v; }));
+    add(std::make_unique<Number>("Steps", [s, b] { return (float)patSteps(*s, b->pattern); },
+                                 [s, b](float v) { patSteps(*s, b->pattern) = (uint8_t)v; }, 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
+    add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [d] { return (int)d->div; },
+                                 [d](int v) { d->div = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Plays the pads", std::vector<std::string>{"No", "Yes"}, [d] { return (int)d->pads; },
+                                 [d](int v) { d->pads = (uint8_t)v; }));
+    add(std::make_unique<Action>("Clear the pattern", [s, b](Ui &u) {
+      for (auto &lane : patHits(*s, b->pattern))
+        for (auto &x : lane) x = 0;
+      u.changed();
+    }));
+    auto trig = [&](const std::string &name, uint8_t *v) {  // v3.26 the inputs
+      add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+    };
+    trig("Next pattern in", &b->next);
+    trig("Prev. pattern in", &b->prev);
+    add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
+                                 [b](int v) { b->muteMode = (uint8_t)v; }));
+    for (int k = 0; k < NUM_PADS; k++) trig("Mute " + std::to_string(k + 1) + " in", &b->mute[k]);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    // the pattern that plays, or the chosen one while it stands still
+    const int p = l.drumStep >= 0 ? l.drumPat : set_->bank.pattern;
+    const auto &hit = patHits(*set_, p);
+    const int len = patSteps(*set_, p), n = len < 1 ? 1 : len, w = (Canvas::W - 12) / n;
+    for (int s = 0; s < n; s++) {
+      if (s == l.drumStep) c.fillRect(6 + s * w, y + 2, w - 1, 40, col::LINE);
+      for (int k = 0; k < NUM_PADS; k++) {
+        const bool on = hit[k][s >> 3] >> (s & 7) & 1;
+        if (on) c.fillRect(6 + s * w, y + 3 + k * 5, w > 2 ? w - 1 : 1, 4, s == l.drumStep ? col::ACCENT : col::TEXT);
+        else if (s % 4 == 0) c.fillRect(6 + s * w, y + 5 + k * 5, 1, 1, col::DIM);
+      }
+    }
+    c.text(6, y + 45, "pattern " + std::to_string(p + 1), col::DIM, Font::Small);
+    if (l.rec || l.noteRec) c.text(Canvas::W / 2, y + 45, recText(l), col::BAD, Font::Small, Align::Center);
+    c.hline(0, y + 62, Canvas::W, col::LINE);
+    return 65;
+  }
+
+ private:
+  Settings *set_;
+};
+
+// ---------------------------------------------------------------- VCO calibration
+// Measures how one oscillator tracks 1 V/oct and says which trimmer to turn (maths and
+// diagnosis in vcocal.h). While this page is open:
+//   - the pitch loop of that input is paused and the V/oct jack is driven by this page only
+//     (no hold correction, no quantizer: correction = 0)
+//   - all CV outputs are held at 0 V (if "Mute CV outs" = Yes), so an LFO patched to FM
+//     can't spoil the measurement
+// Patch: oscillator audio -> IN L (or R), its V/oct from the jack paired with that input.
+// Two measurements:
+//   Scale          - steps the V/oct 0, 1, 2 ... octaves up and grades every octave
+//   Octave switch  - holds the V/oct still; flip the VCO's octave switch and it measures
+//                    each jump (should be a whole number of octaves): that's the OCTAVE trimmer
+class CalPage : public MenuPage {
+ public:
+  explicit CalPage(Ui &ui) : MenuPage("VCO calibration"), ui_(ui) {
+    using S = Number::Scale;
+    add(std::make_unique<Choice>("Input", std::vector<std::string>{"L", "R"}, [this] { return input_; },
+                                 [this](int v) { switchInput(v); }));
+    add(std::make_unique<Choice>("Measure", std::vector<std::string>{"Scale", "Octave switch"},
+                                 [this] { return mode_; },
+                                 [this](int v) {
+                                   mode_ = v;
+                                   restart();
+                                 }));
+    // Step 1: tune the oscillator to "Low note" at 0 V with its own knob. Step 2: measure.
+    add(std::make_unique<Action>("Start measuring", [this](Ui &) { startMeasuring(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && tuning_; });
+    add(std::make_unique<Action>("Tune again", [this](Ui &) { restart(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && !tuning_; });
+    add(std::make_unique<Choice>("Run", std::vector<std::string>{"continuous", "one sweep"}, [this] { return single_; },
+                                 [this](int v) { single_ = v; }))
+        ->showIf([this] { return mode_ == 0; });
+    add(std::make_unique<Action>("Measure again", [this](Ui &) { startMeasuring(); }, nullptr))
+        ->showIf([this] { return mode_ == 0 && single_ && !tuning_; });
+    add(std::make_unique<Number>("Octaves", [this] { return (float)span_; },
+                                 [this](float v) {
+                                   span_ = (int)v;
+                                   if (!tuning_) startMeasuring();
+                                 },
+                                 2, 5, 1, S::Linear, "", 0))
+        ->showIf([this] { return mode_ == 0; });
+    // Settling after each step / readings (0.25 s each) per octave
+    add(std::make_unique<Choice>("Speed", std::vector<std::string>{"fast", "normal", "slow"}, [this] { return speed_; },
+                                 [this](int v) {
+                                   speed_ = v;
+                                   if (!tuning_) startMeasuring();
+                                 }))
+        ->showIf([this] { return mode_ == 0; });
+    add(std::make_unique<Number>("Tolerance", [this] { return cal_.config().tol; },
+                                 [this](float v) { cal_.config().tol = v; }, 0.5f, 10, 0.5f, S::Linear, "ct", 1));
+    add(std::make_unique<Number>("Max jitter", [this] { return cal_.config().jitterMax; },
+                                 [this](float v) { cal_.config().jitterMax = v; }, 0.5f, 20, 0.5f, S::Linear, "ct", 1));
+    // The note at 0 V, the same setting as in the main menu (for labels and the TUNE offset only:
+    // the tracking results don't depend on it).
+    std::vector<std::string> notes;
+    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("0 V note", notes, [this] { return ref_ - 24; }, [this](int v) {
+      ref_ = 24 + v;
+      if (ui_.host().bipolar()) ui_.host().setVoctZeroNote(input_, ref_);
+      restart();
+    }));
+    add(std::make_unique<Choice>("SCALE CW makes", std::vector<std::string>{"wider", "narrower"},
+                                 [this] { return ui_.settings().trimDir[input_] == 2 ? 1 : 0; },
+                                 [this](int v) { ui_.settings().trimDir[input_] = (uint8_t)(v + 1); }));
+    add(std::make_unique<Choice>("Mute CV outs", std::vector<std::string>{"No", "Yes"}, [this] { return (int)mute_; },
+                                 [this](int v) {
+                                   mute_ = v;
+                                   ui_.host().calMute(mute_);
+                                 }));
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    takeJack();
+    ui.host().tunerOpen(input_);  // pitch loop paused, correction off: this page owns the jack
+    ui.host().calMute(mute_);
+    loadRef();
+    restart();
+  }
+  void leave(Ui &ui) override {
+    ui.host().calMute(false);
+    ui.host().trimVolts(input_, NAN);
+    ui.host().tunerClose(input_, 0);
+    giveJackBack();
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    if (l.bipolar != bipolar_) {  // SW3 setting changed: other voltages
+      bipolar_ = l.bipolar;
+      loadRef();
+      restart();
+    }
+    if (l.drift[input_].external) {
+      c.text(8, y + 10, "MIDI / sequencer plays this V/oct:", col::WARN);
+      c.text(8, y + 28, "set it to Drift hold (MIDI page).", col::DIM);
+      return 60;
+    }
+    if (mode_ == 0 && tuning_) return tuneView(c, l, y);
+    return mode_ == 0 ? scaleView(c, l, y) : switchView(c, l, y);
+  }
+
+ private:
+  // ---- step 1: tune to the low note at 0 V, so every octave after it is a sensible voltage.
+  // With SW3 at 0..10 V, 0 V is the very end of the DAC. Then it is the octave above it, at 1 V.
+  int tuneView(Canvas &c, const UiLive &l, int y) {
+    if (waitSeq_ == 0) {
+      ui_.host().trimVolts(input_, voctcode::tuneVolts(bipolar_));
+      waitSeq_ = 1;
+    }
+    const UiLive::Input &in = l.in[input_];
+    c.text(8, y + 2, "1. Tune the VCO to " + noteName(tuneNote()) + " with its knob", col::TEXT);
+    c.text(8, y + 20, fmt("   V/oct out %.2f V, SW3 menu: ", voctcode::tuneVolts(bipolar_)) + (l.bipolar ? "-5..+5" : "0..10"), col::DIM);
+    if (!in.valid) {
+      c.text(8, y + 44, "no signal on the input", col::DIM);
+    } else {
+      double midi = 69 + 12 * std::log2(in.hz / 440.0);
+      double off = (midi - tuneNote()) * 100;  // cents from the note to tune to
+      int n = (int)std::lround(midi);
+      uint16_t cc = std::fabs(off) < 5 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
+      c.text(8, y + 40, noteName(n), col::TEXT, Font::Big);
+      c.text(110, y + 48, fmt("%+.1f ct from ", off) + noteName(tuneNote()), cc);
+      // Far below anything musical: the jack is probably at -5 V (SW3 and the menu disagree)
+      // Near enough (within 50 ct) and steady for 1 s: start by itself. The sweep measures
+      // octave WIDTHS, so the exact tuning doesn't matter; it only keeps the voltages sensible.
+      if (in.seq != lastSeq_) {
+        lastSeq_ = in.seq;
+        near_ = std::fabs(off) < 50 ? near_ + 1 : 0;
+        if (near_ >= 4) {
+          startMeasuring();
+          return 121;
+        }
+      }
+      if (in.hz < 20) c.text(8, y + 80, "very low: check SW3 vs Pitch hold > SW3 range", col::BAD);
+      else if (std::fabs(off) >= 600) c.text(8, y + 80, std::fabs(off) > 3000 ? "octaves off: check SW3 setting"
+                                                                             : "turn the VCO's tune / octave", col::WARN);
+    }
+    c.text(8, y + 98, retune_.empty() ? std::string("starts by itself within 50 ct") : retune_,
+           retune_.empty() ? col::DIM : col::WARN);
+    c.hline(0, y + 118, Canvas::W, col::LINE);
+    return 121;
+  }
+
+  // ---- scale measurement
+  int scaleView(Canvas &c, const UiLive &l, int y) {
+    step(l);
+    const int rowH = 17;
+    // One row per octave interval: "C2-C3   -2.1 ct  narrow"
+    for (int k = 1; k <= cal_.span(); k++) {
+      int ry = y + 2 + (k - 1) * rowH;
+      std::string lbl = noteName(lowNote() + 12 * (k - 1)) + "-" + noteName(lowNote() + 12 * k);
+      c.text(8, ry, lbl, k == pt_ && running_ ? col::ACCENT : col::DIM);
+      if (cal_.sweeps() == 0 || cal_.state(k) != VcoCal::PointState::Ok || cal_.state(k - 1) != VcoCal::PointState::Ok) {
+        c.text(120, ry, cal_.sweeps() ? cal_.pointProblem(cal_.state(k) != VcoCal::PointState::Ok ? k : k - 1) : "-",
+               col::LINE);
+        continue;
+      }
+      double e = cal_.octErr(k);
+      uint16_t cc = std::fabs(e) <= 1 ? col::GOOD : std::fabs(e) <= cal_.config().tol ? col::TEXT : col::WARN;
+      c.text(170, ry, fmt("%+.1f ct", e), cc, Font::Small, Align::Right);
+      const char *w = std::fabs(e) <= cal_.config().tol ? "ok" : e > 0 ? "wide" : "narrow";
+      c.text(184, ry, w, cc);
+      c.text(Canvas::W - 6, ry, fmt("%+.0f", cal_.cumulative(k)), col::LINE, Font::Small, Align::Right);  // cumulative
+    }
+    int yy = y + 4 + cal_.span() * rowH;
+    if (cal_.sweeps() == 0) {
+      c.text(8, yy, l.in[input_].valid ? "measuring octave " + std::to_string(pt_) + " ..." : "no signal on the input",
+             col::DIM);
+      c.hline(0, yy + 38, Canvas::W, col::LINE);
+      return yy + 41 - y;
+    }
+    // Main scale + verdict + what to do
+    bool valid = cal_.badPoint() < 0;
+    if (valid) {
+      c.text(8, yy, fmt("MAIN SCALE %+.1f ct/oct", cal_.scale()), col::TEXT);
+      if (cal_.span() > cal_.lowerTop()) c.text(Canvas::W - 6, yy, fmt("HF %+.1f", cal_.hf()), col::DIM, Font::Small, Align::Right);
+    }
+    VcoCal::Verdict v = cal_.verdict();
+    uint16_t vc = v == VcoCal::Verdict::Ok ? col::GOOD : (v == VcoCal::Verdict::Invalid || v == VcoCal::Verdict::Unstable) ? col::BAD : col::WARN;
+    c.text(8, yy + 18, advice(v), vc);
+    c.hline(0, yy + 38, Canvas::W, col::LINE);
+    return yy + 41 - y;
+  }
+
+  std::string advice(VcoCal::Verdict v) const {
+    using V = VcoCal::Verdict;
+    uint8_t dir = ui_.settings().trimDir[input_];
+    auto turn = [dir](bool needWider) -> std::string {
+      bool cw = (dir != 2) == needWider;  // CW widens and we need wider, or CW narrows and we need narrower
+      return cw ? " CW" : " CCW";
+    };
+    switch (v) {
+      case V::Invalid: return "INVALID: octave " + std::to_string(cal_.badPoint()) + " " + cal_.pointProblem(cal_.badPoint());
+      case V::Unstable: return "UNSTABLE: results flip, check FM/warm-up";
+      case V::ScaleWide: return "SCALE TOO WIDE: turn SCALE" + turn(false);
+      case V::ScaleNarrow: return "SCALE TOO NARROW: turn SCALE" + turn(true);
+      case V::HfSharp: return "TOP SHARP: HF trim (R50)";
+      case V::HfFlat: return "TOP FLAT: HF trim (R50)";
+      case V::Nonlinear: return "NONLINEAR: narrow + wide octaves";
+      case V::Ok: {
+        // Tracking is fine: how far is the low point from its note? (TUNE)
+        double off = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0)));
+        off -= 1200.0 * std::round(off / 1200.0);
+        if (std::fabs(off) > cal_.config().tol) return fmt("TRACKING OK, TUNE %+.0f ct", off);
+        return "TRACKING OK";
+      }
+      default: return "";
+    }
+  }
+
+  // The measuring loop, once per frame: set the voltage, wait `settle` readings, collect `avg`
+  // readings, next octave. Always upwards; back at the bottom it waits 3x longer (big step).
+  void step(const UiLive &l) {
+    static const int SETTLE[3] = {2, 4, 8}, AVG[3] = {4, 6, 10};  // in 0.25 s readings
+    const UiLive::Input &in = l.in[input_];
+    if (!running_) return;
+    if (waitSeq_ == 0) {
+      setPoint(0, in.seq, SETTLE[speed_] * 3);
+      return;
+    }
+    if (in.seq == lastSeq_) return;
+    lastSeq_ = in.seq;
+    if (in.seq < waitSeq_) return;  // settling
+    cal_.addReading(in.valid, in.hz);
+    if (++got_ < AVG[speed_]) return;
+    {
+      const float v = low() + pt_;
+      cal_.endPoint(pt_, ui_.host().voctCode(input_, v).clip() != 0 ||
+                             voctcode::nearLimit(v, voctcode::minVolts(bipolar_), voctcode::maxVolts(bipolar_),
+                                                 ui_.host().voctMargin()));
+    }
+    if (pt_ < cal_.span()) {
+      setPoint(pt_ + 1, in.seq, SETTLE[speed_]);
+      return;
+    }
+    cal_.analyse();
+    {
+      double lowOff = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0)));
+      if (cal_.badPoint() >= 0) {
+        backToTuning("last sweep failed (octave " + std::to_string(cal_.badPoint()) + " " +
+                     cal_.pointProblem(cal_.badPoint()) + "): retune");
+        return;
+      }
+      if (std::fabs(lowOff) > 100) {  // the scale trimmer moved the low note far away
+        backToTuning(fmt("low note %+.0f ct off: retune to ", lowOff) + noteName(tuneNote()));
+        return;
+      }
+    }
+    if (single_) {
+      running_ = false;
+      setPoint(0, in.seq, 0);  // park at the low note
+      return;
+    }
+    setPoint(0, in.seq, SETTLE[speed_] * 3);
+  }
+  void setPoint(int k, uint32_t seqNow, int settle) {
+    pt_ = k;
+    got_ = 0;
+    cal_.beginPoint();
+    ui_.host().trimVolts(input_, low() + k);
+    waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
+  }
+  // The voltage of the lowest point. v3.32: never use the ends of the range, the DAC runs out of
+  // codes there. At -5..+5 V it starts at C1 if that is possible (0 V = C4: from -3 V up), at 0..10 V
+  // it starts at 1 V.
+  float low() const {
+    if (!bipolar_) return 1.0f;
+    return (float)std::min(4 - span_, std::max(-4, (int)std::ceil((24 - ref_) / 12.0f)));
+  }
+  int lowNote() const { return ref_ + 12 * (int)low(); }  // ref_ = the note at 0 V
+  int tuneNote() const { return ref_ + 12 * (int)voctcode::tuneVolts(bipolar_); }
+
+  // ---- octave switch check
+  int switchView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Input &in = l.in[input_];
+    if (waitSeq_ == 0) {  // hold the V/oct still in the middle of the range
+      ui_.host().trimVolts(input_, 1.0f);
+      waitSeq_ = 1;
+    }
+    if (in.seq != lastSeq_ && in.valid) {
+      lastSeq_ = in.seq;
+      hist_[nHist_++ % 4] = 1200.0 * std::log2(in.hz / 440.0);  // cents from A4
+      if (nHist_ >= 4) {
+        double lo = *std::min_element(hist_, hist_ + 4), hi = *std::max_element(hist_, hist_ + 4);
+        if (hi - lo < cal_.config().jitterMax) {  // 1 s steady: a stable pitch
+          double now = (lo + hi) / 2;
+          if (haveStable_ && std::fabs(now - stable_) > 600) {  // the switch was flipped
+            jump_ = now - stable_;
+            haveJump_ = true;
+          }
+          stable_ = now;
+          haveStable_ = true;
+        }
+      }
+    }
+    c.text(8, y + 4, in.valid ? noteName((int)std::lround(69 + 12 * std::log2(in.hz / 440.0))) + fmt("  %.2f Hz", in.hz)
+                              : std::string("no signal"),
+           col::TEXT);
+    c.text(8, y + 24, "Flip the VCO's octave switch, wait 1 s.", col::DIM);
+    if (haveJump_) {
+      int oct = (int)std::lround(jump_ / 1200.0);
+      double dev = jump_ - oct * 1200.0;
+      uint16_t cc = std::fabs(dev) <= cal_.config().tol ? col::GOOD : col::WARN;
+      c.text(8, y + 48, fmt("last step %+.0f oct", oct) + fmt("  %+.1f ct", dev), cc);
+      c.text(8, y + 66, std::fabs(dev) <= cal_.config().tol ? "OCTAVE switch OK" : "adjust the OCTAVE trimmer", cc);
+    }
+    c.hline(0, y + 88, Canvas::W, col::LINE);
+    return 91;
+  }
+
+  void loadRef() { ref_ = std::min(72, std::max(24, ui_.host().voctZeroNote(input_))); }
+  void restart() {  // back to step 1 (tuning)
+    cal_.reset(span_);
+    waitSeq_ = 0;
+    near_ = 0;
+    retune_.clear();
+    tuning_ = true;
+    running_ = false;
+    nHist_ = 0;
+    haveStable_ = haveJump_ = false;
+  }
+  void startMeasuring() {
+    // v3.30: you tuned at exactly 0 V, without the recenter offset. An old offset would come back
+    // as soon as MIDI or a sequencer plays, and put every note off by the same amount.
+    ui_.host().voctResetOffset(input_);
+    cal_.reset(span_);
+    waitSeq_ = 0;
+    tuning_ = false;
+    running_ = true;
+    retune_.clear();
+  }
+  void backToTuning(const std::string &why) {
+    restart();
+    retune_ = why;
+  }
+  void switchInput(int v) {
+    if (v == input_) return;
+    ui_.host().trimVolts(input_, NAN);
+    ui_.host().tunerClose(input_, 0);
+    giveJackBack();
+    input_ = v;
+    takeJack();
+    ui_.host().tunerOpen(input_);
+    loadRef();
+    restart();
+  }
+  // The calibration needs the V/oct jack of this input. If MIDI or the sequencer plays it,
+  // switch it to Drift hold while this page is open, and back to what it was when you leave.
+  void takeJack() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    tookFrom_ = f;
+    if (f == VoctFunc::Drift) return;
+    f = VoctFunc::Drift;
+    ui_.changed();
+  }
+  void giveJackBack() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    if (tookFrom_ == VoctFunc::Drift || f != VoctFunc::Drift) return;
+    f = tookFrom_;
+    tookFrom_ = VoctFunc::Drift;
+    ui_.changed();
+  }
+  VoctFunc tookFrom_ = VoctFunc::Drift;
+
+  Ui &ui_;
+  VcoCal cal_;
+  int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 1, ref_ = 36, pt_ = 0, got_ = 0;
+  bool mute_ = true, running_ = false, bipolar_ = false, tuning_ = true;
+  int near_ = 0;          // tuning step: readings in a row within 50 ct
+  std::string retune_;    // why we went back to tuning
+  uint32_t waitSeq_ = 0, lastSeq_ = 0;
+  // octave switch
+  double hist_[4] = {}, stable_ = 0, jump_ = 0;
+  uint32_t nHist_ = 0;
+  bool haveStable_ = false, haveJump_ = false;
+};
+
+// ---------------------------------------------------------------- v3.30 piano sweep
+// Plays every key of the piano on one oscillator and draws how far each one is off
+// (vcosweep.h does the measuring). The result goes to a logfile for that oscillator.
+class SweepPage : public MenuPage {
+ public:
+  explicit SweepPage(Ui &ui) : MenuPage("Piano sweep"), ui_(ui) {
+    add(std::make_unique<RunSweep>(*this));
+    add(std::make_unique<Action>("Tune again", [this](Ui &) {
+      sweep_.reset();
+      msg_.clear();
+    }))->showIf([this] { return sweep_.state() == S::Done || sweep_.state() == S::Failed; });
+    // v3.33: raw sweep -> table -> sweep again with the table on, to see that it works
+    add(std::make_unique<Action>("Use as correction", [this](Ui &) { useTable(); }))
+        ->showIf([this] { return sweep_.state() == S::Done && !sweep_.corrected() && !used_; });
+    add(std::make_unique<Choice>("Sweep", std::vector<std::string>{"raw", "with correction"},
+                                 [this] { return (int)check_; }, [this](int v) { check_ = v; }))
+        ->showIf([this] { return !busy() && ui_.host().voctLinState(input_) >= 2; });
+    add(std::make_unique<Choice>("Correct when playing", std::vector<std::string>{"No", "Yes"},
+                                 [this] { return ui_.host().voctLinState(input_) == 3 ? 1 : 0; },
+                                 [this](int v) { ui_.host().setVoctLin(input_, v); }))
+        ->showIf([this] { return !busy() && ui_.host().voctLinState(input_) >= 2; });
+    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"1 (input L)", "2 (input R)"},
+                                 [this] { return input_; }, [this](int v) { switchInput(v); }));
+    // The key 0 V should give: the 0 V note of this oscillator, the one you play with.
+    std::vector<std::string> notes;
+    for (int n = 24; n <= 72; n++) notes.push_back(noteName(n));
+    add(std::make_unique<Choice>("Tune 0 V to", notes, [this] { return ref_ - 24; }, [this](int v) {
+      ref_ = 24 + v;
+      if (ui_.host().bipolar()) ui_.host().setVoctZeroNote(input_, ref_);
+    }))->showIf([this] { return !busy(); });
+    add(std::make_unique<Number>("Leave out at ends", [this] { return ui_.host().voctMargin() * 1000; },
+                                 [this](float v) { ui_.host().setVoctMargin(v / 1000); }, 0, 500, 10,
+                                 Number::Scale::Linear, "mV", 0))
+        ->showIf([this] { return !busy(); });
+  }
+  bool keepAwake() const override { return sweep_.running(); }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    msg_.clear();
+    open();
+    ui.host().calMute(true);  // an LFO on the FM input would spoil every reading
+  }
+  void leave(Ui &ui) override {
+    sweep_.stop();
+    ui.host().calMute(false);
+    close();
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    const UiLive::Input &in = l.in[input_];
+    const bool blocked = l.drift[input_].external;  // MIDI or a sequencer still has the jack
+    if (wanted_ && !blocked) {
+      wanted_ = false;
+      bipolar_ = l.bipolar;
+      const int input = input_;
+      UiHost &host = ui_.host();
+      sweep_.start(voctcode::minVolts(l.bipolar), voctcode::maxVolts(l.bipolar), in.seq,
+                   [&host, input](float v) { return host.voctCode(input, v); }, host.voctMargin(),
+                   check_ && host.voctLinState(input) >= 2
+                       ? VcoSweep::Add([&host, input](float v) { return host.voctLin(input, v); }) : nullptr);
+      used_ = false;
+      out_ = NAN;
+    }
+    if (sweep_.running() && l.bipolar != bipolar_) {
+      sweep_.stop();
+      msg_ = "SW3 setting changed: stopped";
+    }
+    if (sweep_.running()) {
+      if (sweep_.feed(in.valid, in.hz, in.seq)) finish(l);
+    }
+    // At rest 0 V (1 V with SW3 at 0..10): that is where you tune the oscillator
+    const float v = sweep_.running() ? sweep_.jackVolts() : voctcode::tuneVolts(l.bipolar);
+    if (v != out_) ui_.host().trimVolts(input_, out_ = v);
+
+    if (sweep_.state() == S::Idle && !wanted_) tuneView(c, l, y);
+    else graph(c, y + 4, 84);
+    text(c, l, in, y + 94);
+    c.hline(0, y + 130, Canvas::W, col::LINE);
+    return 133;
+  }
+
+ private:
+  using S = VcoSweep::State;
+  using K = VcoSweep::Key;
+  class RunSweep : public Item {
+   public:
+    explicit RunSweep(SweepPage &p) : Item(""), p_(p) {}
+    std::string label() const override { return p_.sweep_.running() || p_.wanted_ ? "Stop" : "Start the sweep"; }
+    void press(Ui &) override { p_.startStop(); }
+
+   private:
+    SweepPage &p_;
+  };
+
+  bool busy() const { return sweep_.running() || wanted_; }
+  void useTable() {
+    VcoTable t;
+    UiHost &h = ui_.host();
+    msg_ = VcoTable::make(sweep_, h.voctZeroNote(input_), h.bipolar(), h.voctSwapped(), t);
+    if (!msg_.empty()) return;
+    if (!h.saveVoctTable(input_, t)) {
+      msg_ = "could NOT save it";
+      return;
+    }
+    h.voctResetOffset(input_);  // the old recenter offset would come on top of it
+    used_ = check_ = true;
+    msg_ = "in use. Sweep again to check";
+  }
+  void startStop() {
+    msg_.clear();
+    if (sweep_.running() || wanted_) {
+      wanted_ = false;
+      sweep_.stop();
+      msg_ = "stopped, nothing saved";
+    } else {
+      wanted_ = true;
+    }
+  }
+
+  // v3.31.1 before the sweep: tune the oscillator while the jack sits at 0 V. Not needed for the
+  // measurement itself (that compares every key with 0 V), but then the keys in the logfile are
+  // the ones you will play.
+  void tuneView(Canvas &c, const UiLive &l, int y) {
+    const UiLive::Input &in = l.in[input_];
+    const int volts = (int)voctcode::tuneVolts(l.bipolar), note = ref_ + 12 * volts;
+    c.text(8, y + 4, fmt("Tune %.0f V to ", volts) + noteName(note) + " with the VCO's knob", col::TEXT);
+    if (!in.valid || in.hz <= 0) return;
+    const double midi = 69 + 12 * std::log2(in.hz / 440.0), off = (midi - note) * 100;
+    const uint16_t cc = std::fabs(off) <= 2 ? col::GOOD : std::fabs(off) < 50 ? col::WARN : col::BAD;
+    c.text(8, y + 32, noteName((int)std::lround(midi)), col::TEXT, Font::Big);
+    if (std::fabs(off) < 1200) c.text(110, y + 32, fmt("%+.1f ct", off), cc, Font::Big);
+    else c.text(110, y + 40, fmt("%+.1f octaves off", off / 1200), cc);
+    // A needle: the middle is right, the ends are 50 cents away
+    const int mid = Canvas::W / 2, half = 140, x = mid + (int)std::lround(std::min(50.0, std::max(-50.0, off)) / 50 * half);
+    c.hline(mid - half, y + 80, 2 * half + 1, col::LINE);
+    c.vline(mid, y + 74, 13, col::DIM);
+    c.fillRect(x - 1, y + 74, 3, 13, cc);
+  }
+
+  // One bar per key, up = too high. The scale follows the largest error (at least 5 cents).
+  void graph(Canvas &c, int y, int h) {
+    const int mid = y + h / 2, x0 = 28, step = 3;
+    int at = 0;
+    const float full = std::max(5.0f, std::ceil(std::fabs(sweep_.worst(&at)) / 5) * 5);
+    c.hline(x0, mid, VcoSweep::KEYS * step, col::LINE);
+    c.text(4, y - 4, fmt("+%.0f", full), col::DIM, Font::Small);
+    c.text(4, y + h - 12, fmt("-%.0f", full), col::DIM, Font::Small);
+    for (int m = VcoSweep::KEY_LO; m <= VcoSweep::KEY_HI; m++) {
+      const auto &r = sweep_.result(m);
+      const int x = x0 + (m - VcoSweep::KEY_LO) * step;
+      if (m % 12 == 0) c.vline(x, mid - 3, 7, col::DIM);  // the C's
+      if (r.state == K::Edge || r.state == K::Clipped) {
+        c.fillRect(x, mid - 1, 2, 3, col::DIM);  // measured, but not used
+      } else if (r.state == K::Ok) {
+        const int d = (int)std::lround(r.error / full * (h / 2));
+        const float e = std::fabs(r.error);
+        c.fillRect(x, d > 0 ? mid - d : mid, 2, std::max(1, std::abs(d)), e <= 3 ? col::GOOD : e <= 10 ? col::WARN : col::BAD);
+      } else if (r.state == K::NoSignal || r.state == K::Unsteady) {
+        c.fillRect(x, mid - 1, 2, 3, col::BAD);
+      }
+      if (sweep_.state() == S::Keys && m == sweep_.key()) c.vline(x, y, h, col::ACCENT);
+    }
+  }
+
+  void text(Canvas &c, const UiLive &l, const UiLive::Input &in, int y) {
+    if (wanted_) {
+      c.text(8, y, "waiting for the V/oct jack ...", col::DIM);
+      return;
+    }
+    switch (sweep_.state()) {
+      case S::Reference: c.text(8, y, "measuring the reference ...", col::TEXT); break;
+      case S::Again: c.text(8, y, "reference again: did it drift?", col::TEXT); break;
+      case S::Keys: {
+        const int left = (sweep_.high() - sweep_.key()) * 7 / 4 + 4;  // 1.75 s per key
+        c.text(8, y, noteName(sweep_.key()) + fmt("  %.2f V", sweep_.volts()), col::TEXT);
+        c.text(Canvas::W - 8, y, fmt("%.0f s left", left), col::DIM, Font::Small, Align::Right);
+        break;
+      }
+      case S::Done: {
+        int at = 0;
+        const float w = sweep_.worst(&at);
+        c.text(8, y, (sweep_.corrected() ? "corr. " : "") + fmt("%.0f keys, ", sweep_.count(K::Ok)) + fmt("worst %+.1f ct", w) + (at ? " at " + noteName(at) : ""), col::TEXT);
+        const int bad = sweep_.count(K::NoSignal) + sweep_.count(K::Unsteady);
+        if (std::fabs(sweep_.drift()) > 3)
+          c.text(8, y + 17, fmt("drifted %+.1f ct: warm up, sweep again", sweep_.drift()), col::WARN);
+        else
+        {
+          const int edge = sweep_.count(K::Edge) + sweep_.count(K::Clipped);
+          const auto o = sweep_.octaves();
+          if (!sweep_.corrected() && msg_ != "saved") c.text(8, y + 17, msg_, used_ ? col::GOOD : col::WARN);
+          else c.text(8, y + 17, bad ? fmt("%.0f keys failed. ", bad) + msg_
+                                : fmt("octaves %+.1f ct, ", o.mean) + (edge ? fmt("%.0f at limit, ", edge) : "") + msg_,
+                 bad ? col::WARN : col::DIM);
+        }
+        break;
+      }
+      case S::Failed: c.text(8, y, "no steady signal: check the cables", col::BAD); break;
+      default:
+        if (!in.valid) {
+          c.text(8, y, "no signal on input " + std::string(input_ ? "R" : "L"), col::WARN);
+        } else {
+          const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f)) - 12 * (int)voctcode::tuneVolts(l.bipolar);
+          const int lo = std::max<int>(VcoSweep::KEY_LO, z - (l.bipolar ? 60 : 0));
+          const int hi = std::min<int>(VcoSweep::KEY_HI, z + (l.bipolar ? 60 : 120));
+          c.text(8, y, "0 V = " + noteName(z) + ", sweeps " + noteName(lo) + ".." + noteName(hi), col::TEXT);
+          if (msg_.empty() && !l.bipolar) c.text(8, y + 17, "SW3 at 0..10 V: no lower keys", col::DIM);
+        }
+        if (!msg_.empty()) c.text(8, y + 17, msg_, col::DIM);
+    }
+  }
+
+  void finish(const UiLive &l) {
+    if (sweep_.state() != S::Done) return;
+    const std::string t = "VCO " + std::to_string(input_ + 1) + ", piano sweep, SW3 " + (l.bipolar ? "-5..+5 V" : "0..10 V");
+    msg_ = ui_.host().saveSweep(input_, sweep_.csv(t), sweep_.corrected()) ? "saved" : "could NOT save the logfile";
+  }
+
+  // The sweep needs the V/oct jack of this oscillator: borrowed, as in the calibration
+  void open() {
+    VoctFunc &f = ui_.settings().voct[input_];
+    tookFrom_ = f;
+    if (f != VoctFunc::Drift) {
+      f = VoctFunc::Drift;
+      ui_.changed();
+    }
+    ui_.host().tunerOpen(input_);
+    sweep_.reset();
+    out_ = NAN;
+    used_ = check_ = false;
+    ref_ = std::min(72, std::max(24, ui_.host().voctZeroNote(input_)));
+  }
+  void close() {
+    wanted_ = false;
+    ui_.host().trimVolts(input_, NAN);
+    ui_.host().tunerClose(input_, 0);
+    VoctFunc &f = ui_.settings().voct[input_];
+    if (tookFrom_ != VoctFunc::Drift && f == VoctFunc::Drift) {
+      f = tookFrom_;
+      ui_.changed();
+    }
+    tookFrom_ = VoctFunc::Drift;
+  }
+  void switchInput(int v) {
+    if (v == input_) return;
+    close();
+    input_ = v;
+    msg_.clear();
+    open();
+  }
+
+  Ui &ui_;
+  VcoSweep sweep_;
+  VoctFunc tookFrom_ = VoctFunc::Drift;
+  int input_ = 0, ref_ = 36;
+  bool wanted_ = false, bipolar_ = true;
+  bool check_ = false;  // sweep with the table on
+  bool used_ = false;   // the table was made from this sweep
+  float out_ = NAN;  // the voltage on the jack now
+  std::string msg_;
+};
+
+// ---------------------------------------------------------------- oscillator monitor (v3.41)
+// Switch it on and it listens to both oscillators, whatever plays them (oscmon.h has the maths). It never
+// changes their voltage. Each half of the picture is one oscillator.
+class MonitorPage : public MenuPage {
+ public:
+  explicit MonitorPage(Ui &ui) : MenuPage("Oscillator monitor"), ui_(ui) {
+    add(std::make_unique<Choice>("Monitor", std::vector<std::string>{"off", "on"}, [this] { return on() ? 1 : 0; },
+                                 [this](int v) { set(v == 1, limit()); }));
+    add(std::make_unique<Number>("Warn above", [this] { return limit(); }, [this](float v) { set(on(), v); }, 0, 50, 1,
+                                 Number::Scale::Linear, "ct (0 = never)", 0));
+    add(std::make_unique<Action>("Start again from 0", [this](Ui &u) {
+      for (int i = 0; i < 2; i++) u.host().monitorRestart(i);
+    }))->showIf([this] { return on(); });
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    for (int i = 0; i < 2; i++) half(c, i, ui_.host().monitor(i), y + i * 64);
+    c.hline(0, y + 130, Canvas::W, col::LINE);
+    return 133;
+  }
+
+ private:
+  // Both oscillators have the same settings: one switch is enough
+  bool on() const { return ui_.host().monitor(0).on(); }
+  float limit() const { return ui_.host().monitor(0).limit(); }
+  void set(bool on, float limit) {
+    for (int i = 0; i < 2; i++) ui_.host().monitorSet(i, on, limit);
+  }
+
+  void half(Canvas &c, int i, const OscMon &m, int y) {
+    if (i) c.hline(0, y, Canvas::W, col::LINE);
+    c.text(8, y + 4, "Osc " + std::to_string(i + 1), col::DIM);
+    if (!m.on()) {
+      c.text(70, y + 4, "off", col::DIM);
+      return;
+    }
+    const bool stable = m.state() == OscMon::State::Stable;
+    if (!stable)
+      c.text(70, y + 4, m.state() == OscMon::State::Waiting ? "waits for 5 s on one note"
+                                                              : std::string("no signal on input ") + (i ? "R" : "L"), col::DIM);
+    if (!m.started()) return;
+    if (stable) {
+      const uint32_t s = m.seconds();
+      c.text(70, y + 4, s < 60 ? fmt("%.0f s", s) : s < 3600 ? fmt("%.0f min", s / 60) : s < 172800 ? fmt("%.1f hours", s / 3600.0f)
+                                                                                        : fmt("%.1f days", s / 86400.0f), col::DIM);
+    }
+    // Dim = the last measurement, not what sounds now
+    c.text(8, y + 24, noteName(m.note()), stable ? col::TEXT : col::DIM, Font::Big);
+    c.text(70, y + 22, fmt("%+.1f ct off", m.deviation()), !stable ? col::DIM : m.warning() ? col::WARN : col::TEXT);
+    c.text(70, y + 42, fmt("drift %+.1f ct", m.drift()), stable ? col::TEXT : col::DIM);
+    if (stable) graph(c, m, 196, y + 24, 116, 34);
+  }
+
+  // The drift since the start. The scale follows the largest one (at least 5 cents).
+  static void graph(Canvas &c, const OscMon &m, int x0, int y, int w, int h) {
+    const float full = std::max(5.0f, std::ceil(std::max(-m.low(), m.high()) / 5) * 5);
+    const int mid = y + h / 2;
+    c.text(Canvas::W - 8, y - 20, fmt("+-%.0f ct", full), col::DIM, Font::Small, Align::Right);
+    c.hline(x0, mid, w, col::LINE);
+    int before = mid;
+    for (int i = 0; i < m.points(); i++) {
+      const int at = mid - (int)std::lround(std::min(full, std::max(-full, m.point(i))) / full * (h / 2));
+      const int x = x0 + i * w / OscMon::POINTS, next = x0 + (i + 1) * w / OscMon::POINTS;
+      if (i) c.vline(x, std::min(before, at), std::abs(at - before) + 1, col::ACCENT);
+      c.hline(x, at, next - x, col::ACCENT);
+      before = at;
+    }
+  }
+
+  Ui &ui_;
+};
+
+// ---------------------------------------------------------------- drift hold
+class DriftPage : public MenuPage {
+ public:
+  explicit DriftPage(Ui &ui) : MenuPage("Pitch hold / quantize") {
+    // What the V/oct jacks do, here too: otherwise the only way back to Drift hold
+    // (or to the sequencer) is through the MIDI page.
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o == 0 ? "V/oct A (with L)" : "V/oct B (with R)", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
+    for (int ch = 0; ch < 2; ch++) {
+      std::string n = ch == 0 ? "Osc 1 " : "Osc 2 ";
+      // The Hold/Free state lives in the drift loop, not in Settings: read it from the live
+      // values the page last saw, write it through the host.
+      add(std::make_unique<Choice>(n + "mode", std::vector<std::string>{"Free", "Hold", "Quantize"},
+                                   [this, ch] { return (int)last_.drift[ch].mode; },
+                                   [this, ch, &ui](int v) {
+                                     last_.drift[ch].mode = v;
+                                     ui.host().driftSetMode(ch, v);
+                                   }));
+      auto hold = [this, ch] { return last_.drift[ch].mode == 1; };
+      auto quant = [this, ch] { return last_.drift[ch].mode == 2; };
+      // Quantizer: how much of the way to the note per 50 ms reading, and how close to the note.
+      add(std::make_unique<Number>(n + "quant. speed", [this, ch] { return last_.drift[ch].qSpeed * 100; },
+                                   [this, ch, &ui](float v) {
+                                     UiLive::Drift &d = last_.drift[ch];
+                                     d.qSpeed = v / 100;
+                                     ui.host().driftSetQuant(ch, d.qSpeed, d.qAmount);
+                                   },
+                                   1, 100, 1, Number::Scale::Linear, "%", 0))->showIf(quant);
+      add(std::make_unique<Number>(n + "quant. amount", [this, ch] { return last_.drift[ch].qAmount * 100; },
+                                   [this, ch, &ui](float v) {
+                                     UiLive::Drift &d = last_.drift[ch];
+                                     d.qAmount = v / 100;
+                                     ui.host().driftSetQuant(ch, d.qSpeed, d.qAmount);
+                                   },
+                                   0, 100, 5, Number::Scale::Linear, "%", 0))->showIf(quant);
+      add(std::make_unique<Action>(n + "hold nearest note", [ch](Ui &u) { u.host().driftSnap(ch); },
+                                   [this, ch] {
+                                     const UiLive::Drift &d = last_.drift[ch];
+                                     if (!d.signal || d.hz <= 0) return std::string("");
+                                     return noteName((int)std::lround(69 + 12 * std::log2(d.hz / 440.0)));
+                                   }))->showIf(hold);
+      add(std::make_unique<Action>(n + "hold this exact Hz", [ch](Ui &u) { u.host().driftLock(ch); }, nullptr))
+          ->showIf(hold);
+      add(std::make_unique<Number>(n + "speed", [this, ch] { return last_.drift[ch].gain * 100; },
+                                   [this, ch, &ui](float v) {
+                                     last_.drift[ch].gain = v / 100;
+                                     ui.host().driftSetGain(ch, v / 100);
+                                   },
+                                   1, 100, 0.25f, Number::Scale::Log, "%/s", 1))->showIf(hold);
+      add(std::make_unique<Action>(n + "reset corr.", [ch](Ui &u) { u.host().driftResetCorr(ch); }, nullptr))
+          ->showIf(hold);      add(std::make_unique<Action>(n + "recenter now", [ch](Ui &u) { u.host().voctRecenter(ch); }, nullptr));
+      add(std::make_unique<Action>(n + "offset to 0", [ch](Ui &u) { u.host().voctResetOffset(ch); }, nullptr));
+    }
+    // Which V/oct jack belongs to which audio input. Patch an oscillator's audio into IN L
+    // and its V/oct from the jack shown here, or the loop steers the wrong oscillator.
+    add(std::make_unique<Choice>("Pairing", std::vector<std::string>{"L>J23 R>J22", "L>J22 R>J23"},
+                                 [this] { return last_.voctSwap ? 1 : 0; },
+                                 [this, &ui](int v) {
+                                   last_.voctSwap = v;
+                                   ui.host().setVoctSwap(v == 1);
+                                 }));
+    add(std::make_unique<Choice>("SW3 range", std::vector<std::string>{"0..10 V", "-5..+5 V"},
+                                 [this] { return last_.bipolar ? 1 : 0; },
+                                 [this, &ui](int v) {
+                                   last_.bipolar = v;
+                                   ui.host().setBipolar(v == 1);
+                                 }));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    last_ = l;
+    // One line per oscillator: which jack it drives, the note it is on, the mode.
+    for (int ch = 0; ch < 2; ch++) {
+      const UiLive::Drift &d = l.drift[ch];
+      int ry = y + 2 + ch * 20;
+      bool to22 = (ch == 0) == l.voctSwap;  // which jack this loop drives
+      c.text(6, ry, std::string(ch == 0 ? "L>" : "R>") + (to22 ? "J22" : "J23"), col::DIM);
+      if (d.signal) {
+        c.text(70, ry, noteName((int)std::lround(69 + 12 * std::log2(d.hz / 440.0))), col::TEXT);
+        if (d.targetHz > 0) c.text(120, ry, fmt("%+.1f ct", d.errCents), col::DIM);
+      } else {
+        c.text(70, ry, "no signal", col::DIM);
+      }
+      static const char *M[3] = {"FREE", "HOLD", "QUANT"};
+      const char *st = d.noResponse ? "NO RESP" : d.paused ? "TUNING" : M[d.mode < 3 ? d.mode : 0];
+      c.text(Canvas::W - 6, ry, st, d.noResponse ? col::BAD : d.mode ? col::GOOD : col::WARN, Font::Small, Align::Right);
+    }
+    c.hline(0, y + 43, Canvas::W, col::LINE);
+    return 46;
+  }
+
+ private:
+  UiLive last_;
+};
+
+// ---------------------------------------------------------------- tuner
+// Pick a note (or Auto), play the oscillator into IN L or IN R, turn its knob until the
+// meter is in the middle and the box turns green.
+class TunerPage : public Page {
+ public:
+  std::string title() const override { return std::string("Tuner  ") + (input_ ? "IN R (J28)" : "IN L (J26)"); }
+
+  void enter(Ui &ui) override {
+    good_ = 0;
+    ui.host().tunerOpen(input_);
+  }
+  bool holdsJack() const override { return true; }
+  void leave(Ui &ui) override {
+    ui.host().tunerLeds(-1);
+    // Tuned to the note? Then the drift loop holds exactly that note from now on.
+    ui.host().tunerClose(input_, inTune() ? lastTargetHz_ : 0);
+  }
+  void turn(int d, Ui &) override {
+    target_ += d;  // -1 = Auto, 0..11 = C..B
+    target_ = target_ < -1 ? -1 : (target_ > 11 ? 11 : target_);
+    good_ = 0;
+  }
+  void press(Ui &ui) override {  // switch input L <-> R
+    leave(ui);
+    input_ ^= 1;
+    enter(ui);
+  }
+
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    const UiLive::Input &in = l.in[input_];
+    static const char *nn[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+
+    // Target choice on the left
+    c.text(16, 44, target_ < 0 ? "Auto" : nn[target_], col::ACCENT, Font::Big);
+
+    if (!in.valid) {
+      c.text(Canvas::W / 2 + 40, 50, "no signal", col::DIM, Font::Big, Align::Center);
+      good_ = 0;
+      ui.host().tunerLeds(0);
+      return;
+    }
+
+    // Which note are we nearest to? midi = 69 + 12 * log2(f / 440)
+    double midi = 69.0 + 12.0 * std::log2(in.hz / 440.0);
+    int note;
+    if (target_ < 0) {
+      note = (int)std::lround(midi);
+    } else {  // the target note's octave that is nearest to what we hear
+      double oct = std::round((midi - target_) / 12.0);
+      note = target_ + 12 * (int)oct;
+    }
+    double targetHz = 440.0 * std::pow(2.0, (note - 69) / 12.0);
+    double cents = 1200.0 * std::log2(in.hz / targetHz);
+    lastTargetHz_ = (float)targetHz;
+
+    // Count good readings in a row (a new reading arrives every 0.25 s)
+    if (in.seq != lastSeq_) {
+      lastSeq_ = in.seq;
+      good_ = std::fabs(cents) < 3.0 ? good_ + 1 : 0;
+    }
+
+    c.text(200, 44, noteName(note), col::TEXT, Font::Big, Align::Center);
+
+    // Meter: -50 .. +50 cents
+    const int mx = 20, mw = Canvas::W - 40, my = 130, mh = 26, mid = mx + mw / 2;
+    c.fillRect(mx, my, mw, mh, col::PANEL);
+    c.fillRect(mid - mw * 3 / 100, my, mw * 6 / 100 + 1, mh, rgb(20, 70, 40));  // +-3 cents zone
+    for (int t : {-50, -25, -10, 0, 10, 25, 50}) {
+      int x = mid + t * mw / 100;
+      c.vline(x, my + mh, t == 0 ? 8 : 5, col::DIM);
+    }
+    double cl = cents < -50 ? -50 : (cents > 50 ? 50 : cents);
+    int nx = mid + (int)(cl * mw / 100);
+    uint16_t nc = std::fabs(cents) < 3 ? col::GOOD : (std::fabs(cents) < 15 ? col::WARN : col::BAD);
+    c.fillRect(nx - 2, my - 6, 5, mh + 12, nc);
+
+    // Big result box
+    const int by = 178, bh = 42;
+    bool ok = inTune();
+    if (ok) {
+      c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
+      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::BLACK, Font::Big, Align::Center);
+    } else {
+      c.rect(20, by, Canvas::W - 40, bh, nc);
+      std::string s = fmt("%+.1f ct", cents) + (cents < 0 ? "  tune UP" : "  tune DOWN");
+      c.text(Canvas::W / 2, by + 13, s, nc, Font::Small, Align::Center);
+    }
+
+    // The 8 mute LEDs show the same: middle two = in tune, left = flat, right = sharp.
+    int mask;
+    if (ok) mask = 0x18;
+    else {
+      int idx = (int)std::lround(3.5 + cl / 10.0);
+      idx = idx < 0 ? 0 : (idx > 7 ? 7 : idx);
+      mask = 1 << idx;
+    }
+    ui.host().tunerLeds(mask);
+  }
+
+ private:
+  bool inTune() const { return good_ >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
+  int input_ = 0;   // 0 = IN L (J26), 1 = IN R (J28)
+  int target_ = 0;  // C
+  int good_ = 0;
+  uint32_t lastSeq_ = 0;
+  float lastTargetHz_ = 0;
+};
+
+// ---------------------------------------------------------------- screen + WiFi
+class ScreenPage : public MenuPage {
+ public:
+  explicit ScreenPage(Ui &ui) : MenuPage("Screen") {
+    ScreenCfg *sc = &ui.settings().screen;
+    add(std::make_unique<Number>("Brightness", [sc] { return (float)sc->brightness; },
+                                 [sc](float v) { sc->brightness = (uint8_t)v; }, 10, 100, 10, Number::Scale::Linear,
+                                 "%", 0));
+    add(std::make_unique<Choice>("Turn off after", names(AUTO_OFF_NAMES), [sc] { return (int)sc->autoOff; },
+                                 [sc](int v) { sc->autoOff = v; }));
+    add(std::make_unique<Choice>("Rotate 180", std::vector<std::string>{"No", "Yes"}, [sc] { return (int)sc->flip; },
+                                 [sc](int v) { sc->flip = v; }));
+    add(std::make_unique<Action>("Turn screen off now", [](Ui &u) { u.host().screenOff(); }, nullptr));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    c.text(6, y + 2, "Any button or turn wakes it up again.", col::DIM);
+    c.text(6, y + 18, "Hold SW13 (lower button) = off / on.", col::DIM);
+    c.hline(0, y + 37, Canvas::W, col::LINE);
+    return 40;
+  }
+};
+
+// ---------------------------------------------------------------- QR code: open the web page with a phone
+// Shows a QR code of http://<ip>/patch. While the setup hotspot is open, a push switches to a
+// second code that JOINS the hotspot (phones understand "WIFI:T:WPA;S:<name>;P:<password>;;").
+class QrPage : public Page {
+ public:
+  std::string title() const override { return "Phone / web page"; }
+  void press(Ui &) override { join_ = !join_; }
+  void enter(Ui &) override { join_ = false; }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    bool on = l.wifi == UiLive::Wifi::Connected;
+    std::string text, line1, line2, line3;
+    if (l.hotspot && (join_ || !on)) {
+      if (join_) {
+        text = "WIFI:T:WPA;S:SynthPatch-Setup;P:synthpatch;;";
+        line1 = "1. join the hotspot";
+        line2 = "SynthPatch-Setup";
+        line3 = "pw synthpatch";
+      } else {
+        text = "http://192.168.4.1/wifi";
+        line1 = "2. then open";
+        line2 = "192.168.4.1/wifi";
+        line3 = "push = join code";
+      }
+    } else if (on) {
+      text = "http://" + l.ip + "/patch";
+      line1 = "scan to open";
+      line2 = l.ip;
+      line3 = l.ssid;
+    } else {
+      c.text(Canvas::W / 2, 110, l.wifi == UiLive::Wifi::Off ? "WiFi is off (Menu > System)" : "connecting...", col::DIM,
+             Font::Small, Align::Center);
+      return;
+    }
+    if (text != cachedText_) {  // only calculate a new code when the text changed
+      cachedText_ = text;
+      if (!ui.host().qr(text, mods_, size_)) size_ = 0;
+    }
+    const int top = Ui::TITLE_H + 6, avail = Canvas::H - top - 6;
+    if (size_ > 0) {
+      int sc = std::min(avail, 170) / (size_ + 4);  // + quiet zone of 2 modules each side; room for text
+      int w = sc * (size_ + 4);
+      c.fillRect(6, top, w, w, col::TEXT);  // light background (white-ish)
+      for (int y = 0; y < size_; y++)
+        for (int x = 0; x < size_; x++)
+          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, col::BLACK);
+      int tx = 6 + w + 10;
+      c.text(tx, top + 10, line1, col::DIM);
+      c.text(tx, top + 32, line2, col::TEXT);
+      c.text(tx, top + 54, line3, col::DIM);
+      if (l.hotspot && on) c.text(tx, top + 90, "push: hotspot", col::DIM);
+    }
+  }
+
+ private:
+  bool join_ = false;
+  std::string cachedText_;
+  std::vector<uint8_t> mods_;
+  int size_ = 0;
+};
+
+// ---------------------------------------------------------------- typing text with the encoder
+// Turn = pick a character, push = type it, hold = done, back = delete the last character
+// (back on an empty line = cancel).
+class TextEntryPage : public Page {
+ public:
+  using Done = std::function<void(Ui &, const std::string &)>;
+  void start(std::string title, std::string text, Done done, bool allowEmpty = true) {
+    title_ = std::move(title);
+    text_ = std::move(text);
+    done_ = std::move(done);
+    allowEmpty_ = allowEmpty;
+    sel_ = 2;
+  }
+  std::string title() const override { return title_; }
+  void turn(int d, Ui &) override {
+    int n = (int)chars().size() + 2;
+    sel_ = ((sel_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    if (sel_ == 0) return finish(ui);
+    if (sel_ == 1) {
+      if (!text_.empty()) text_.pop_back();
+      return;
+    }
+    if (text_.size() < 63) text_ += chars()[sel_ - 2];
+  }
+  bool longPress(Ui &ui) override {
+    finish(ui);
+    return true;
+  }
+  bool back(Ui &ui) override {
+    if (text_.empty()) return false;  // cancel: the page closes
+    text_.pop_back();
+    (void)ui;
+    return true;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title_, l);
+    // the text so far, with a cursor; the end is shown when it is longer than the screen
+    std::string t = text_ + "_";
+    if (t.size() > 36) t = "<" + t.substr(t.size() - 35);
+    c.fillRect(6, 40, Canvas::W - 12, 26, col::PANEL);
+    c.text(12, 45, t, col::TEXT);
+    // the character wheel: 9 entries, the selected one in the middle, big
+    const int n = (int)chars().size() + 2, cx = Canvas::W / 2;
+    for (int k = -4; k <= 4; k++) {
+      int i = ((sel_ + k) % n + n) % n;
+      std::string s = i == 0 ? "OK" : i == 1 ? "DEL" : std::string(1, chars()[i - 2] == ' ' ? '_' : chars()[i - 2]);
+      if (i >= 2 && chars()[i - 2] == ' ') s = "space";
+      bool me = k == 0;
+      int x = cx + k * 34;
+      if (me) {
+        c.fillRect(x - 24, 82, 48, 50, col::ACCENT);
+        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::BLACK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
+      } else {
+        c.text(x, 98, s.size() > 1 ? s.substr(0, 3) : s, i < 2 ? col::ACCENT : col::DIM, Font::Small, Align::Center);
+      }
+    }
+    c.text(6, 150, "turn: pick   push: type", col::DIM);
+    c.text(6, 168, "hold: done   back: delete", col::DIM);
+    c.text(6, 194, std::to_string(text_.size()) + " characters", col::DIM);
+  }
+
+ private:
+  static const std::string &chars() {
+    static const std::string s =
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 !@#$%&*-_.+=?/:;,()[]{}<>'\"~^|`\\";
+    return s;
+  }
+  void finish(Ui &ui) {
+    if (text_.empty() && !allowEmpty_) return;
+    Done d = done_;
+    std::string t = text_;
+    ui.pop();
+    if (d) d(ui, t);
+  }
+  std::string title_, text_;
+  Done done_;
+  bool allowEmpty_ = true;
+  int sel_ = 2;
+};
+static TextEntryPage *gText = nullptr;  // one shared text page (made in Ui::build)
+
+// ---------------------------------------------------------------- WiFi network lists
+// A simple list page whose entries change (saved networks, scan results).
+class ListPage : public Page {
+ public:
+  void turn(int d, Ui &) override {
+    int n = count();
+    if (n) sel_ = std::min(n - 1, std::max(0, sel_ + d));
+    confirm_ = -1;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    refresh(ui);
+    int n = count(), y0 = Ui::TITLE_H + 4, rows = 8;
+    if (sel_ >= n) sel_ = n ? n - 1 : 0;
+    int top = std::max(0, std::min(sel_ - rows / 2, n - rows));
+    for (int k = 0; k < rows && top + k < n; k++) {
+      int i = top + k, y = y0 + k * 22;
+      if (i == sel_) c.fillRect(0, y, Canvas::W, 22, col::PANEL);
+      c.text(10, y + 3, label(i), i == sel_ ? col::ACCENT : col::TEXT);
+      c.text(Canvas::W - 10, y + 3, value(i), col::DIM, Font::Small, Align::Right);
+    }
+    std::string f = footer();
+    if (confirm_ >= 0) f = "push again = forget, turn = keep";
+    if (!f.empty()) c.text(10, Canvas::H - 20, f, confirm_ >= 0 ? col::WARN : col::DIM);
+  }
+
+ protected:
+  virtual void refresh(Ui &) {}
+  virtual int count() const = 0;
+  virtual std::string label(int i) const = 0;
+  virtual std::string value(int) const { return ""; }
+  virtual std::string footer() const { return ""; }
+  int sel_ = 0, confirm_ = -1;
+};
+
+class ScanPage : public ListPage {
+ public:
+  std::string title() const override { return "Add network"; }
+  void enter(Ui &ui) override {
+    ui.host().wifiScan();
+    sel_ = 0;
+  }
+  void press(Ui &ui) override {
+    if (sel_ >= (int)nets_.size()) {  // "other": type the name first
+      gText->start("Network name", "", [](Ui &u, const std::string &name) { askPass(u, name); }, false);
+      ui.push(gText);
+      return;
+    }
+    askPass(ui, nets_[sel_].first);
+  }
+
+ protected:
+  static void askPass(Ui &ui, const std::string &ssid) {
+    gText->start("Password for " + ssid.substr(0, 16), "", [ssid](Ui &u, const std::string &pw) {
+      u.host().wifiAdd(ssid, pw);
+      u.pop();  // back to the WiFi page, which shows the status
+    });
+    ui.push(gText);
+  }
+  void refresh(Ui &ui) override { done_ = ui.host().wifiScanResults(nets_); }
+  int count() const override { return (int)nets_.size() + 1; }
+  std::string label(int i) const override {
+    return i < (int)nets_.size() ? nets_[i].first.substr(0, 26) : std::string("other (type the name)");
+  }
+  std::string value(int i) const override { return i < (int)nets_.size() ? std::to_string(nets_[i].second) + " dBm" : ""; }
+  std::string footer() const override { return done_ ? "push = enter the password" : "scanning..."; }
+  std::vector<std::pair<std::string, int>> nets_;
+  bool done_ = false;
+};
+
+class SavedPage : public ListPage {
+ public:
+  explicit SavedPage(Page *scan) : scan_(scan) {}
+  std::string title() const override { return "Saved networks"; }
+  void enter(Ui &) override { confirm_ = -1; }
+  void press(Ui &ui) override {
+    if (sel_ >= (int)nets_.size()) {
+      ui.push(scan_);
+      return;
+    }
+    if (confirm_ == sel_) {
+      ui.host().wifiForget(nets_[sel_]);
+      confirm_ = -1;
+    } else {
+      confirm_ = sel_;
+    }
+  }
+
+ protected:
+  void refresh(Ui &ui) override { nets_ = ui.host().wifiSaved(); }
+  int count() const override { return (int)nets_.size() + 1; }
+  std::string label(int i) const override { return i < (int)nets_.size() ? nets_[i].substr(0, 28) : std::string("+ add network"); }
+  std::string footer() const override { return "push a network = forget it"; }
+  std::vector<std::string> nets_;
+  Page *scan_;
+};
+
+// ---------------------------------------------------------------- v3.20 patches
+// v3.41: the cables of one patching style (presets.h), to plug them in with the module in front of you.
+class StylePage : public ListPage {
+ public:
+  void setStyle(const presets::Style *s) {
+    s_ = s;
+    sel_ = 0;
+  }
+  std::string title() const override { return s_ ? s_->name : ""; }
+  void press(Ui &ui) override { ui.pop(); }
+
+ protected:
+  int count() const override {
+    int n = 0;
+    if (s_)
+      for (const auto &c : s_->cables) n += c.jack != nullptr;
+    return n;
+  }
+  std::string label(int i) const override { return s_->cables[i].jack; }
+  std::string value(int i) const override { return s_->cables[i].to; }
+  const presets::Style *s_ = nullptr;
+};
+
+// Every saved patch, then the presets with their category. Push = load it (the web task reads
+// the file and applies it a moment later). The one playing now has a dot in front.
+class PatchesPage : public ListPage {
+ public:
+  explicit PatchesPage(StylePage *cables) : cables_(cables) {}
+  std::string title() const override { return title_.empty() ? "Patches" : title_; }
+  // Show only one group (the patch bank uses this). all() = no filter.
+  using Filter = std::function<bool(const UiHost::PatchEntry &)>;
+  void setGroup(const std::string &title, Filter f, const presets::Style *style = nullptr) {
+    title_ = title;
+    filter_ = std::move(f);
+    style_ = style;
+    sel_ = 0;
+  }
+  void enter(Ui &ui) override {
+    load(ui);
+    const std::string a = plain(ui.host().patchActive());
+    for (int i = 0; i < (int)list_.size(); i++)
+      if (list_[i].name == a) sel_ = i + first();  // start on the patch that plays now
+    msg_.clear();
+  }
+  void press(Ui &ui) override {
+    if (onCables()) {
+      cables_->setStyle(style_);
+      return ui.push(cables_);
+    }
+    if (!valid()) return;
+    const auto &e = list_[sel_ - first()];
+    ui.host().patchLoad(e);
+    ui.showOutput(0, e.name.substr(0, 26));  // v3.43: straight to CV 1
+  }
+  // v3.22: hold the encoder = put this patch in the patch list, or take it out. The Next /
+  // Previous patch buttons follow that list (all patches while it is empty).
+  bool longPress(Ui &ui) override {
+    if (!valid()) return true;
+    UiHost::PatchEntry e = list_[sel_ - first()];
+    ui.host().patchToggleInList(e);
+    load(ui);
+    for (int i = 0; i < (int)list_.size(); i++)  // it moved: keep the cursor on it
+      if (list_[i].name == e.name && list_[i].preset == e.preset) sel_ = i + first();
+    msg_ = e.slot >= 0 ? "taken out of the list" : "added to the list";
+    return true;
+  }
+  void turn(int d, Ui &ui) override {
+    msg_.clear();
+    ListPage::turn(d, ui);
+  }
+
+ protected:
+  // " *" at the end of the active name = changed since it was loaded
+  static std::string plain(std::string a) {
+    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    return a;
+  }
+  int first() const { return style_ ? 1 : 0; }  // a style starts with the line "Which cables"
+  bool onCables() const { return style_ && sel_ == 0; }
+  bool valid() const { return sel_ >= first() && sel_ < count(); }
+  void refresh(Ui &ui) override { active_ = plain(ui.host().patchActive()); }
+  int count() const override { return (int)list_.size() + first(); }
+  std::string label(int i) const override {
+    if (i < first()) return "  Which cables";
+    const auto &e = list_[i - first()];
+    std::string nr = e.slot >= 0 ? std::to_string(e.slot + 1) + " " : "";
+    return (e.name == active_ ? "* " : "  ") + nr + e.name.substr(0, 20);
+  }
+  std::string value(int i) const override {
+    if (i < first()) return ">";
+    return filter_ && !style_ ? std::string() : list_[i - first()].cat;
+  }
+  std::string footer() const override {
+    if (!msg_.empty()) return msg_;
+    if (list_.empty()) return "no patches here yet";
+    return onCables() ? "push = open" : "push = load, hold = in / out list";
+  }
+  void load(Ui &ui) {  // the patch list first (1, 2, 3 ...), then the rest
+    list_.clear();
+    for (auto &e : ui.host().patchList())
+      if (!filter_ || filter_(e)) list_.push_back(e);
+    std::stable_sort(list_.begin(), list_.end(), [](const UiHost::PatchEntry &x, const UiHost::PatchEntry &y) {
+      int a = x.slot < 0 ? 1000 : x.slot, b = y.slot < 0 ? 1000 : y.slot;
+      return a < b;
+    });
+  }
+  std::vector<UiHost::PatchEntry> list_;
+  std::string active_, msg_, title_;
+  Filter filter_;
+  const presets::Style *style_ = nullptr;
+  StylePage *cables_;
+};
+
+// v3.43: save the patch that plays, on the module itself. The lines depend on where it came from:
+// one of your own patches can be saved over, a built-in patch only under a new name.
+class SavePage : public ListPage {
+ public:
+  std::string title() const override { return "Save patch"; }
+  void enter(Ui &ui) override {
+    load(ui);
+    ask_.clear();
+    asked_ = false;
+    sel_ = 0;
+  }
+  void turn(int d, Ui &ui) override {
+    asked_ = false;
+    ListPage::turn(d, ui);
+  }
+  void press(Ui &ui) override {
+    if (!ask_.empty()) {  // that name exists already
+      if (sel_ == 0) save(ui, ask_);
+      ask_.clear();
+      sel_ = 0;
+      return;
+    }
+    if (sel_ == 0 && !own_.empty()) return save(ui, own_);
+    gText->start("Name of the patch", newName(), [this](Ui &u, const std::string &typed) {
+      const std::string n = patchio::cleanName(typed);
+      if (n.empty()) return;
+      if (!mine(n)) return save(u, n);
+      ask_ = n;  // ask first
+      sel_ = 1;  // the cursor starts on "No"
+    }, false);
+    ui.push(gText);
+  }
+
+ protected:
+  void refresh(Ui &ui) override { state_ = ui.host().patchSaveState(); }
+  int count() const override { return !ask_.empty() || !own_.empty() ? 2 : 1; }
+  std::string label(int i) const override {
+    if (!ask_.empty()) return i ? "No, keep it" : "Replace " + ask_;
+    return i == 0 && !own_.empty() ? "Save " + own_ : "Save as new patch";
+  }
+  std::string footer() const override {
+    if (!ask_.empty()) return "this name exists already";
+    if (!asked_) return "";
+    return state_ == UiHost::SaveState::Failed ? "could NOT save it (card full?)"
+           : state_ == UiHost::SaveState::Done ? "saved: " + last_ : "saving...";
+  }
+  void save(Ui &ui, const std::string &name) {
+    ui.host().patchSave(name);
+    asked_ = true;
+    last_ = own_ = name;
+    if (!mine(name)) names_.push_back(name);
+    sel_ = 0;
+  }
+  void load(Ui &ui) {  // names_: your own patches first, then the built-in ones
+    std::string a = ui.host().patchActive();
+    if (a.size() > 2 && a.compare(a.size() - 2, 2, " *") == 0) a.resize(a.size() - 2);
+    names_.clear();
+    builtIn_.clear();
+    for (const auto &e : ui.host().patchList()) (e.preset ? builtIn_ : names_).push_back(e.name);
+    own_ = mine(a) ? a : "";
+    base_ = a.empty() ? "My patch" : a;
+  }
+  static bool in(const std::vector<std::string> &v, const std::string &n) { return std::find(v.begin(), v.end(), n) != v.end(); }
+  bool mine(const std::string &n) const { return in(names_, n); }
+  // "Round Bass" -> "Round Bass 2", "Round Bass 2" -> "Round Bass 3": the first free number
+  std::string newName() const {
+    std::string b = own_.empty() ? base_ : own_;
+    const size_t sp = b.find_last_of(' ');
+    if (sp != std::string::npos && sp + 1 < b.size() && b.find_first_not_of("0123456789", sp + 1) == std::string::npos) b.resize(sp);
+    b = b.substr(0, 20);  // a name has 24 characters at most
+    for (int n = 2; n < 1000; n++) {
+      const std::string t = b + " " + std::to_string(n);
+      if (!mine(t) && !in(builtIn_, t)) return t;
+    }
+    return b;
+  }
+  std::vector<std::string> names_, builtIn_;
+  std::string own_, base_, ask_, last_;
+  bool asked_ = false;
+  UiHost::SaveState state_ = UiHost::SaveState::None;
+};
+
+// v3.29: the patch bank, the last page of the home screen. Push a group = what is in there.
+// v3.41: the first line chooses the groups: by type (your saved ones on top) or by patching style.
+class BankPage : public ListPage {
+ public:
+  explicit BankPage(PatchesPage *patches) : patches_(patches) {}
+  std::string title() const override { return "Patch bank"; }
+  void enter(Ui &ui) override { fill(ui); }
+  void press(Ui &ui) override {
+    if (sel_ == 0) {
+      byStyle_ = !byStyle_;
+      return fill(ui);
+    }
+    const Row &r = rows_[sel_ - 1];
+    const std::string name = r.key;
+    if (byStyle_) patches_->setGroup(r.label, [name](const UiHost::PatchEntry &e) { return e.style == name; }, r.style);
+    else patches_->setGroup(r.label, [name](const UiHost::PatchEntry &e) { return e.cat == name; });
+    ui.push(patches_);
+  }
+
+ protected:
+  struct Row {
+    std::string label, key;
+    const presets::Style *style;
+    int n;  // how many patches are in it
+  };
+  void fill(Ui &ui) {
+    rows_.clear();
+    if (byStyle_) {
+      for (const auto &s : presets::STYLES) rows_.push_back({s.name, s.name, &s, 0});
+      rows_.push_back({"No fixed cables", "", nullptr, 0});
+    } else {
+      rows_.push_back({"Saved", "Saved", nullptr, 0});
+      for (const char *c : presets::CATEGORIES) rows_.push_back({c, c, nullptr, 0});
+    }
+    for (const auto &e : ui.host().patchList())
+      for (auto &r : rows_) r.n += (byStyle_ ? e.style : e.cat) == r.key;
+    // Types without a patch are left out; an empty style still shows its cables
+    if (!byStyle_)
+      rows_.erase(std::remove_if(rows_.begin() + 1, rows_.end(), [](const Row &r) { return !r.n; }), rows_.end());
+  }
+  int count() const override { return (int)rows_.size() + 1; }
+  std::string label(int i) const override { return i ? rows_[i - 1].label : "Sorted by"; }
+  std::string value(int i) const override { return i ? std::to_string(rows_[i - 1].n) : byStyle_ ? "patching style" : "type"; }
+  std::string footer() const override { return sel_ ? "" : "push = sort the other way"; }
+  std::vector<Row> rows_;
+  bool byStyle_ = false;
+  PatchesPage *patches_;
+};
+
+// v3.20: what the 8 buttons under the CV jacks do; v3.23: the same list for the 8 gate inputs
+class ControlsPage : public MenuPage {
+ public:
+  ControlsPage(const std::string &title, const std::string &one, ButtonCfg *cfg) : MenuPage(title) {
+    for (int b = 0; b < NUM_OUT; b++) {
+      ButtonCfg *c = &cfg[b];
+      add(std::make_unique<Choice>(one + " " + std::to_string(b + 1), names(BTN_FUNC_NAMES),
+                                   [c] { return (int)c->func; }, [c](int v) { c->func = (BtnFunc)v; }));
+      add(std::make_unique<Number>("  interval", [c] { return (float)c->semis; }, [c](float v) { c->semis = (int8_t)v; },
+                                   -24, 24, 1, Number::Scale::Linear, "st", 0))
+          ->showIf([c] { return c->func == BtnFunc::Transpose || c->func == BtnFunc::TransposeLatch; });
+    }
+  }
+};
+
+// ---------------------------------------------------------------- v3.23 drum samples
+// The files on the SD card, for one pad. Turning the encoder only moves; push = take this one.
+class SampleFilePage : public ListPage {
+ public:
+  std::string title() const override { return "Pad " + std::to_string(pad_ + 1) + " sample"; }
+  void setPad(int p) { pad_ = p; }
+  void enter(Ui &ui) override {
+    files_ = ui.host().sampleFiles();
+    sel_ = 0;
+    for (int i = 0; i < (int)files_.size(); i++)
+      if (files_[i] == ui.settings().pads[pad_].file) sel_ = i + 1;
+  }
+  void press(Ui &ui) override {
+    SampleCfg &p = ui.settings().pads[pad_];
+    snprintf(p.file, sizeof(p.file), "%s", sel_ ? files_[sel_ - 1].c_str() : "");
+    ui.changed();
+    ui.pop();
+  }
+
+ protected:
+  int count() const override { return (int)files_.size() + 1; }
+  std::string label(int i) const override { return i ? files_[i - 1] : std::string("(empty)"); }
+  std::string footer() const override {
+    return files_.empty() ? "no samples: add them on the web page" : "push = put it on this pad";
+  }
+  std::vector<std::string> files_;
+  int pad_ = 0;
+};
+
+class PadPage : public MenuPage {
+ public:
+  PadPage(Ui &ui, int i, SampleFilePage *files) : MenuPage("Pad " + std::to_string(i + 1)) {
+    SampleCfg *p = &ui.settings().pads[i];
+    add(std::make_unique<Action>("Sample", [i, files](Ui &u) {
+      files->setPad(i);
+      u.push(files);
+    }, [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
+    add(std::make_unique<Action>("Play it", [i](Ui &u) { u.host().samplePlay(i); }));
+    add(std::make_unique<Choice>("Trigger", names(TRIG_NAMES), [p] { return (int)p->trigger; },
+                                 [p](int v) { p->trigger = (uint8_t)v; }));
+    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [p] { return (int)p->out; },
+                                 [p](int v) { p->out = (uint8_t)v; }));
+    add(std::make_unique<Number>("Level", [p] { return p->level * 100; }, [p](float v) { p->level = v / 100; }, 0, 100,
+                                 2, Number::Scale::Linear, "%", 0));
+    add(std::make_unique<Number>("Tune", [p] { return (float)p->semis; }, [p](float v) { p->semis = (int8_t)v; }, -24,
+                                 24, 1, Number::Scale::Linear, "st", 0));
+    // v3.27 the sample player
+    PadFxCfg *x = &ui.settings().padFx[i];
+    add(std::make_unique<Choice>("Pitch changes", std::vector<std::string>{"length too", "only pitch"},
+                                 [x] { return (int)x->keep; }, [x](int v) { x->keep = (uint8_t)v; }));
+    add(std::make_unique<Number>("Length", [x] { return x->stretch * 100; }, [x](float v) { x->stretch = v / 100; }, 25,
+                                 400, 0.05f, Number::Scale::Log, "%", 0));
+    add(std::make_unique<Number>("Attack", [x] { return x->attack; }, [x](float v) { x->attack = v; }, 0, 2000, 5,
+                                 Number::Scale::Linear, "ms", 0));
+    add(std::make_unique<Number>("Decay", [x] { return x->decay; }, [x](float v) { x->decay = v; }, 5, PAD_DECAY_MAX,
+                                 0.12f, Number::Scale::Log, "ms", 0));
+    add(std::make_unique<Number>("Drive", [x] { return x->drive * 100; }, [x](float v) { x->drive = v / 100; }, 0, 100,
+                                 2, Number::Scale::Linear, "%", 0));
+    static const char *const IN[] = {"Pitch in", "Length in", "Decay in", "Drive in"};
+    static const char *const UNIT[] = {"st", "x2", "x2", "%"};
+    for (int k = 0; k < PAD_INS; k++) {
+      const float mul = k == PAD_IN_DRIVE ? 100 : 1;
+      add(std::make_unique<Choice>(IN[k], names(MOD_SRC_NAMES), [x, k] { return (int)x->src[k]; },
+                                   [x, k](int v) { x->src[k] = (uint8_t)v; }));
+      add(std::make_unique<Number>("  amount", [x, k, mul] { return x->amt[k] * mul; },
+                                   [x, k, mul](float v) { x->amt[k] = v / mul; }, -PAD_IN_MAX[k] * mul,
+                                   PAD_IN_MAX[k] * mul, k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 1 : 0.1f,
+                                   Number::Scale::Linear, UNIT[k], k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 0 : 1))
+          ->showIf([x, k] { return x->src[k] != 0; });
+    }
+  }
+};
+
+// v3.39 the distortion block: the chosen pads go through it, and it has an out of its own
+class DistPage : public MenuPage {
+ public:
+  explicit DistPage(Ui &ui) : MenuPage("Distortion") {
+    DistCfg *d = &ui.settings().dist;
+    const std::vector<std::string> offOn = {"Off", "On"};
+    auto on = [d] { return d->on != 0; };
+    auto pct = [this, on](const char *name, float *v, float lo) {
+      add(std::make_unique<Number>(name, [v] { return *v * 100; }, [v](float x) { *v = x / 100; }, lo, 100, 2,
+                                   Number::Scale::Linear, "%", 0))->showIf(on);
+    };
+    add(std::make_unique<Choice>("Distortion", offOn, [d] { return (int)d->on; }, [d](int v) {
+      d->on = (uint8_t)v;
+      if (v && d->out == PAD_OUT_NONE) d->out = 0;  // or you would hear nothing
+    }));
+    add(std::make_unique<Choice>("Type", names(distort::TYPE_NAMES), [d] { return (int)d->type; },
+                                 [d](int v) { d->type = (uint8_t)v; }))->showIf(on);
+    pct("Drive", &d->drive, 0);
+    pct("Mix", &d->mix, 0);
+    pct("Level", &d->level, 0);
+    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [d] { return (int)d->out; },
+                                 [d](int v) { d->out = (uint8_t)v; }))->showIf(on);
+    for (int i = 0; i < NUM_PADS; i++)
+      add(std::make_unique<Choice>("Pad " + std::to_string(i + 1) + " into it", std::vector<std::string>{"No", "Yes"},
+                                   [d, i] { return d->pads >> i & 1; },
+                                   [d, i](int v) { d->pads = (uint8_t)((d->pads & ~(1 << i)) | v << i); }))->showIf(on);
+    add(std::make_unique<Choice>("Drive input", names(MOD_SRC_NAMES), [d] { return (int)d->src; },
+                                 [d](int v) { d->src = (uint8_t)v; }))->showIf(on);
+    pct("Input amount", &d->amt, -100);
+  }
+};
+
+class SamplesPage : public MenuPage {
+ public:
+  SamplesPage(Ui &ui, const std::vector<Page *> &pads, Page *dist) : MenuPage("Samples") {
+    for (int o = 0; o < 2; o++) {
+      VoctFunc *f = &ui.settings().voct[o];
+      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
+                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
+    }
+    for (int i = 0; i < NUM_PADS; i++) {
+      const SampleCfg *p = &ui.settings().pads[i];
+      add(std::make_unique<Link>("Pad " + std::to_string(i + 1), pads[i],
+                                 [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
+    }
+    // v3.39: "CV jack" in the out of a pad is this one
+    ExtraCfg *x = ui.settings().extra;
+    std::vector<std::string> jacks = {"None"};
+    for (int i = 1; i <= NUM_OUT; i++) jacks.push_back("CV " + std::to_string(i));
+    add(std::make_unique<Choice>("CV jack for samples", jacks, [&ui] { return audioJack(ui.settings()) + 1; }, [x](int v) {
+      for (int i = 0; i < NUM_OUT; i++) {
+        if (i == v - 1) x[i].jackKind = (uint8_t)JackKind::Samples;
+        else if (x[i].jackKind == (uint8_t)JackKind::Samples) x[i].jackKind = 0;
+      }
+    }));
+    add(std::make_unique<Link>("Distortion", dist, [&ui] { return std::string(ui.settings().dist.on ? distort::TYPE_NAMES[ui.settings().dist.type & 3] : "off"); }));
+  }
+};
+
+class WifiPage : public MenuPage {
+ public:
+  WifiPage(Ui &ui, Page *saved, Page *scan, Page *qr) : MenuPage("WiFi") {
+    WifiMode *w = &ui.settings().wifi;
+    add(std::make_unique<Choice>("WiFi", names(WIFI_MODE_NAMES), [w] { return (int)*w; },
+                                 [w](int v) { *w = (WifiMode)v; }));
+    add(std::make_unique<Link>("QR code for the web page", qr));
+    add(std::make_unique<Link>("Add network", scan));
+    add(std::make_unique<Link>("Saved networks", saved));
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &l, int y) override {
+    if (l.wifi == UiLive::Wifi::Connected) {
+      c.text(6, y + 2, "On " + l.ssid.substr(0, 24), col::GOOD);
+      c.text(6, y + 18, l.ip + "   " + std::to_string(l.rssi) + " dBm", col::DIM);
+    } else {
+      c.text(6, y + 2, l.wifi == UiLive::Wifi::Off ? "WiFi off (the log keeps recording)" : "Looking for a known network", col::TEXT);
+    }
+    if (l.hotspot) {
+      c.text(6, y + 36, "Hotspot open: SynthPatch-Setup", col::WARN);
+      c.text(6, y + 52, "pw synthpatch, 192.168.4.1/wifi", col::DIM);
+    } else if (!l.netInfo.empty()) {
+      c.text(6, y + 36, l.netInfo, col::DIM);  // gateway, channel, router MAC end: to compare with the router
+      c.text(6, y + 52, l.netDiag, col::DIM);  // drops, last reason, begins, free RAM
+      c.text(6, y + 68, l.netDiag2, col::DIM);  // web loop rate + engine time
+      c.text(6, y + 84, l.netDiag3, col::DIM);  // engine time per part: panel midi clock trig cables out jacks voct leds
+      c.text(6, y + 100, l.netDiag4, col::DIM);  // slowest web request + last request
+      c.hline(0, y + 120, Canvas::W, col::LINE);
+      return 123;
+    } else {
+      c.text(6, y + 36, "No known network in range: the module", col::DIM);
+      c.text(6, y + 52, "opens hotspot SynthPatch-Setup.", col::DIM);
+    }
+    c.hline(0, y + 72, Canvas::W, col::LINE);
+    return 75;
+  }
+};
+
+// ---------------------------------------------------------------- info
+class InfoPage : public Page {
+ public:
+  std::string title() const override { return "Info"; }
+  void draw(Canvas &c, const UiLive &l, Ui &) override {
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    int y = Ui::TITLE_H + 6;
+    auto row = [&](const std::string &k, const std::string &v) {
+      c.text(10, y, k, col::DIM);
+      c.text(130, y, v, col::TEXT);
+      y += 19;
+    };
+    row("firmware", l.fw);
+    uint32_t up = l.uptimeS;
+    row("uptime", std::to_string(up / 86400) + "d " + std::to_string(up / 3600 % 24) + "h " + std::to_string(up / 60 % 60) + "m");
+    row("log", std::to_string(l.logRecords) + " records since boot");
+    row("flash", std::to_string(l.flashUsedKB) + " / " + std::to_string(l.flashTotalKB) + " KB");
+    row("SD card", l.sd ? "yes, copy of the log" : "no");
+    row("temperature", l.shtOk ? fmt("%.2f C", l.tempC) : std::string("no sensor"));
+    row("humidity", l.shtOk ? fmt("%.1f %%RH", l.rh) : std::string("-"));
+    row("WiFi", l.wifi == UiLive::Wifi::Connected ? l.ip : std::string("not connected"));
+    row("engine tick", std::to_string(l.tickUs) + " us (of 1000)");
+    row("time", l.clock.empty() ? std::string("not set yet (NTP)") : l.clock);
+  }
+};
+
+// ================================================================ Ui
+Ui::Ui(UiHost &host, Settings &settings) : host_(host), s_(settings) { build(); }
+Ui::~Ui() = default;
+
+void Ui::build() {
+  // make<T>(...) creates a page, hands ownership to pages_, returns a plain pointer to it.
+  auto make = [this](std::unique_ptr<Page> p) {
+    pages_.push_back(std::move(p));
+    return pages_.back().get();
+  };
+  home_ = make(std::make_unique<HomePage>());
+  for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
+  Page *midi = make(std::make_unique<MidiPage>(*this, make(std::make_unique<MidiOutsPage>(*this))));
+  midi_ = midi;
+  Page *clock = make(std::make_unique<ClockPage>(*this));
+  seq_ = make(std::make_unique<SeqPage>(*this));
+  {
+    auto *files = static_cast<SampleFilePage *>(make(std::make_unique<SampleFilePage>()));
+    std::vector<Page *> pads;
+    for (int i = 0; i < NUM_PADS; i++) pads.push_back(make(std::make_unique<PadPage>(*this, i, files)));
+    samples_ = make(std::make_unique<SamplesPage>(*this, pads, make(std::make_unique<DistPage>(*this))));
+  }
+  tuner_ = make(std::make_unique<TunerPage>());
+  Page *drift = make(std::make_unique<DriftPage>(*this));
+  drift_ = drift;
+  Page *screen = make(std::make_unique<ScreenPage>(*this));
+  gText = static_cast<TextEntryPage *>(make(std::make_unique<TextEntryPage>()));
+  Page *qr = make(std::make_unique<QrPage>());
+  Page *scan = make(std::make_unique<ScanPage>());
+  Page *saved = make(std::make_unique<SavedPage>(scan));
+  Page *wifi = make(std::make_unique<WifiPage>(*this, saved, scan, qr));
+  Page *info = make(std::make_unique<InfoPage>());
+
+  // v3.36: the main menu fits on one screen, the rest sits in five folders. A folder is an
+  // ordinary MenuPage; folder() adds the line that opens it and returns it to be filled.
+  auto main = std::make_unique<MenuPage>("Menu");
+  auto folder = [&make](MenuPage &in, const char *name) -> MenuPage & {
+    auto page = std::make_unique<MenuPage>(name);
+    MenuPage &ref = *page;
+    in.add(std::make_unique<Link>(name, make(std::move(page))));
+    return ref;
+  };
+  main->add(std::make_unique<RunItem>(*this));
+  auto cablesPage = std::make_unique<StylePage>();
+  StylePage *cables = cablesPage.get();
+  make(std::move(cablesPage));
+  main->add(std::make_unique<Link>("Patches", make(std::make_unique<PatchesPage>(cables)), [this] {
+    std::string a = host_.patchActive();
+    return a.empty() ? std::string(">") : a.substr(0, 16);
+  }));
+  save_ = make(std::make_unique<SavePage>());
+  main->add(std::make_unique<Link>("Save patch", save_));
+
+  MenuPage &seqs = folder(*main, "Sequencers");
+  record_ = make(std::make_unique<RecordPage>(*this));
+  seqs.add(std::make_unique<Link>("Record MIDI", record_));
+  seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
+  seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
+                                  [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
+  seqs.add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
+                                  [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
+  seqs.add(std::make_unique<Link>("Samples", samples_));
+
+  MenuPage &notes = folder(*main, "MIDI and clock");
+  notes.add(std::make_unique<Link>("MIDI", midi, [this] {
+    return std::string(s_.midi.voices > 3 ? "4" : s_.midi.voices > 1 ? "2" : "1") + (s_.midi.voices > 1 ? " voices" : " voice");
+  }));
+  notes.add(std::make_unique<Link>("Clock", clock, [this] { return fmt("%.0f BPM", s_.clock.bpm); }));
+  notes.add(std::make_unique<Link>("Key / scale", make(std::make_unique<ScalePage>(*this)), [this] {
+    return std::string(scale::KEY_NAMES[s_.scale.key % 12]) + " " + scale::SCALE_NAMES[s_.scale.type % scale::COUNT];
+  }));
+
+  MenuPage &controls = folder(*main, "Controls");
+  controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
+  controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
+
+  cal_ = make(std::make_unique<CalPage>(*this));
+  sweep_ = make(std::make_unique<SweepPage>(*this));
+  monitor_ = make(std::make_unique<MonitorPage>(*this));
+  MenuPage &tuning = folder(*main, "Tuning");
+  tuning.add(std::make_unique<Link>("Tuner", tuner_));
+  tuning.add(std::make_unique<Link>("VCO calibration", cal_));
+  tuning.add(std::make_unique<Link>("Piano sweep", sweep_));
+  tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
+  tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
+  MenuPage &voct = folder(tuning, "V/oct setup");
+  // The switch can't be read by the ESP, so tell the module where it stands
+  voct.add(std::make_unique<Choice>("SW3 switch", std::vector<std::string>{"0..10 V", "-5..+5 V"},
+                                    [this] { return host_.bipolar() ? 1 : 0; },
+                                    [this](int v) { host_.setBipolar(v == 1); }));
+  // v3.33: the note at 0 V, per oscillator. Tune the oscillator to it (Piano sweep shows how far off).
+  {
+    std::vector<std::string> names;
+    for (int n = 24; n <= 72; n++) names.push_back(noteName(n));
+    for (int o = 0; o < 2; o++)
+      voct.add(std::make_unique<Choice>(o ? "V/oct B 0 V note" : "V/oct A 0 V note", names,
+                                        [this, o] { return std::min(72, std::max(24, host_.voctZeroNote(o))) - 24; },
+                                        [this, o](int v) { host_.setVoctZeroNote(o, 24 + v); }))
+          ->showIf([this] { return host_.bipolar(); });
+  }
+  // An oscillator that plays too low or too high: whole octaves, for this jack only
+  for (int o = 0; o < 2; o++)
+    voct.add(std::make_unique<Number>(o ? "V/oct B octave" : "V/oct A octave",
+                                      [this, o] { return (float)host_.voctOctave(o); },
+                                      [this, o](float v) { host_.setVoctOctave(o, (int)std::lround(v)); }, -4, 4, 1,
+                                      Number::Scale::Linear, "", 0));
+
+  MenuPage &system = folder(*main, "System");
+  system.add(std::make_unique<Link>("Screen", screen));
+  system.add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
+  system.add(std::make_unique<Link>("QR code (phone / web)", qr));
+  system.add(std::make_unique<Link>("Info", info));
+
+  {  // the patch bank on the home screen
+    auto some = std::make_unique<PatchesPage>(cables);
+    PatchesPage *p = some.get();
+    make(std::move(some));
+    bank_ = make(std::make_unique<BankPage>(p));
+  }
+  main_ = make(std::move(main));
+
+  stack_.push_back(home_);
+}
+
+void Ui::push(Page *p) {
+  stack_.push_back(p);
+  p->enter(*this);
+}
+
+void Ui::pop() {
+  if (stack_.size() <= 1) return;  // home stays
+  Page *p = stack_.back();
+  stack_.pop_back();
+  p->leave(*this);
+}
+
+// While the monitor's warning is on the screen, the first touch only takes it away.
+bool Ui::dismiss() {
+  const bool was = warn_ != 0;
+  warn_ = 0;
+  return was;
+}
+void Ui::turn(int d) {
+  if (!dismiss()) current()->turn(d, *this);
+}
+void Ui::press() {
+  if (!dismiss()) current()->press(*this);
+}
+bool Ui::longPress() { return dismiss() || current()->longPress(*this); }
+void Ui::back() {
+  if (dismiss()) return;
+  if (!current()->back(*this)) pop();
+}
+void Ui::home() {
+  while (stack_.size() > 1) pop();
+}
+void Ui::showOutput(int cv, const std::string &note) {
+  home();
+  static_cast<HomePage *>(home_)->show(cv, note);
+}
+void Ui::openTool(Tool t) {
+  Page *p = t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  if (current() == p) return;
+  home();
+  push(p);
+}
+void Ui::menu() {
+  bool inMenu = current() == main_;
+  home();
+  if (!inMenu) push(main_);  // pressed in the menu = close it again
+}
+
+void Ui::draw(Canvas &c, const UiLive &l) {
+  current()->draw(c, l, *this);
+  if (!warn_) return;
+  // v3.41: an oscillator is further off than the limit of the monitor. On top of whatever page is open.
+  int lines = 0;
+  for (int i = 0; i < 2; i++) lines += warn_ >> i & 1;
+  const int h = 46 + lines * 22, x = 16, w = Canvas::W - 2 * x;
+  int y = (Canvas::H - h) / 2;
+  c.fillRect(x, y, w, h, col::WARN);
+  c.fillRect(x + 2, y + 2, w - 4, h - 4, col::PANEL);
+  c.text(x + 12, y + 8, "Out of tune", col::WARN);
+  for (int i = 0; i < 2; i++)
+    if (warn_ >> i & 1)
+      c.text(x + 12, y += 22, "Oscillator " + std::to_string(i + 1) + ": " + noteName(l.drift[i].monNote) + fmt(" %+.0f ct", l.drift[i].monDev),
+             col::TEXT);
+  c.text(x + 12, y + 28, "push = close", col::DIM, Font::Small);
+}

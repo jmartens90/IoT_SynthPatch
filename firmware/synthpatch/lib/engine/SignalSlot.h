@@ -1,4 +1,4 @@
-// Signal.h - a tiny version of Qt's signals and slots.
+// SignalSlot.h - a tiny version of Qt's signals and slots.
 //
 // C++ lesson: OBSERVER PATTERN, TEMPLATES, std::function, LAMBDAS
 // ---------------------------------------------------------------

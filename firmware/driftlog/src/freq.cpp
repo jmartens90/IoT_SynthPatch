@@ -3,6 +3,8 @@
 #include <Preferences.h>
 #include <driver/i2s.h>
 
+#include <algorithm>
+
 #include "pins.h"
 
 namespace freq {
@@ -10,26 +12,48 @@ namespace freq {
 static constexpr i2s_port_t PORT = I2S_NUM_0;
 static constexpr float ADC_FS_PEAK_V = 1.5f;  // PCM1808 full scale 3 Vpp at VCC = 5 V
 static constexpr int CHUNK = 256;             // frames per i2s_read
-static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate
+static constexpr uint32_t GATE = SAMPLE_RATE; // 1 s gate (drift log)
+static constexpr uint32_t FAST_GATE = SAMPLE_RATE / 4;  // 0.25 s gate (tuner screen)
+static constexpr uint32_t QUICK_GATE = SAMPLE_RATE / 20; // 50 ms gate (pitch quantizer)
 static constexpr float MIN_PEAK = 0.002f;     // ~ -54 dBFS: below this = no signal
 
 static float feGain = 1.0f;
 static SemaphoreHandle_t mtx;
 static Reading last[CHANNELS]{};
+static Reading lastFast[CHANNELS]{};
+static Reading lastQuick[CHANNELS]{};
 
 // Everything below is only touched by the capture task.
+//
+// How a frequency is found (v3, robust for sine / triangle / saw, not only square):
+//  1. DC blocker, then a low-pass (two 1-pole filters at ~6 kHz) so clicks and digital noise
+//     can't make extra zero crossings.
+//  2. Schmitt trigger: a rising zero crossing only counts after the signal went below -35 % of
+//     its recent peak. Every counted crossing gets a sub-sample time stamp.
+//  3. The time between crossings = one period. The last 1024 periods are kept.
+//  4. At the end of a gate: are the periods about the same? Then f = 1 / average period.
+//     If not, maybe the wave crosses zero twice per cycle (strong harmonics): then sums of
+//     2 or 3 neighbouring periods are tried. Periods that don't fit (a click, a missed edge)
+//     are left out instead of spoiling the average.
+static constexpr int MAXP = 1024;
 struct Counter {
-  uint64_t n = 0;          // sample index since start
+  uint64_t n = 0;              // sample index since start
   float xPrev = 0, yPrev = 0;  // DC blocker state
-  float env = 0;           // decaying peak follower, sets the hysteresis
+  float lp1 = 0, lp2 = 0;      // low-pass state
+  float env = 0;               // decaying peak follower, sets the hysteresis
   bool armed = false;
   float prev = 0;
-  double first = -1, lastCross = -1;
-  uint32_t crossings = 0;
+  double lastCross = -1;
+  float periods[MAXP];         // ring buffer of periods in samples
+  int head = 0, nPer = 0;      // write position, how many valid (max MAXP)
   uint32_t inGate = 0;
   float mn = 0, mx = 0;
+  uint32_t gate = GATE;        // samples per reading
+  Reading *out = nullptr;      // where the readings go
 };
-static Counter counters[CHANNELS];
+// Three counters per input: 1 s for the log, 0.25 s for the tuner screen and 50 ms for the
+// quantizer. They see the same samples but have their own gates.
+static Counter counters[CHANNELS], fastCounters[CHANNELS], quickCounters[CHANNELS];
 
 static void publish(int ch, const Counter &c, bool valid, float hz) {
   Reading r;
@@ -39,9 +63,49 @@ static void publish(int ch, const Counter &c, bool valid, float hz) {
   r.vpp = pp * ADC_FS_PEAK_V / feGain;
   r.dbfs = pp > 1e-7f ? 20.0f * log10f(pp / 2.0f) : -150.0f;
   xSemaphoreTake(mtx, portMAX_DELAY);
-  r.seq = last[ch].seq + 1;
-  last[ch] = r;
+  r.seq = c.out[ch].seq + 1;
+  c.out[ch] = r;
   xSemaphoreGive(mtx);
+}
+
+// Step 4: from the periods of this gate to one frequency. Returns 0 if they make no sense.
+static float analyse(const Counter &c) {
+  static float seq[MAXP], tmp[MAXP];  // static: too big for the task's stack
+  int n = c.nPer;
+  if (n < 3) return 0;
+  for (int i = 0; i < n; i++) seq[i] = c.periods[(c.head - n + i + MAXP) % MAXP];  // oldest first
+  // k = 1: one crossing per cycle (the normal case). Noise moves each crossing a little, so
+  // periods within 25 % of the median count, and 85 % of them must. The average is still exact:
+  // the periods follow each other, so their sum is just "last crossing - first crossing".
+  // A click that splits a period makes two short pieces, which are left out.
+  // k = 2, 3: the wave crosses zero 2 or 3 times per cycle (strong harmonics): then the sums of
+  // k neighbouring periods are the cycles, and those must agree within 5 %.
+  for (int k = 1; k <= 3; k++) {
+    int m = n - k + 1;
+    if (m < 2) break;
+    for (int i = 0; i < m; i++) {
+      float s = 0;
+      for (int j = 0; j < k; j++) s += seq[i + j];
+      tmp[i] = s;
+    }
+    std::nth_element(tmp, tmp + m / 2, tmp + m);  // median, without sorting everything
+    float med = tmp[m / 2];
+    float tol = k == 1 ? 0.25f : 0.05f;
+    float need = k == 1 ? 0.85f : 0.75f;
+    double sum = 0;
+    int ok = 0;
+    for (int i = 0; i < m; i++) {
+      float s = 0;
+      for (int j = 0; j < k; j++) s += seq[i + j];
+      if (fabsf(s - med) < tol * med) {
+        sum += s;
+        ok++;
+      }
+    }
+    if (ok < 2 || ok < need * m) continue;  // doesn't fit: try k + 1
+    return (float)(SAMPLE_RATE * ok / sum);
+  }
+  return 0;
 }
 
 static inline void sample(int ch, Counter &c, float x) {
@@ -49,30 +113,38 @@ static inline void sample(int ch, Counter &c, float x) {
   float y = x - c.xPrev + 0.999f * c.yPrev;
   c.xPrev = x;
   c.yPrev = y;
+  if (y < c.mn) c.mn = y;  // level is measured before the low-pass
+  if (y > c.mx) c.mx = y;
+  // Low-pass ~6 kHz, twice (a = 1 - e^(-2 pi 6000 / 48000)). Delays every crossing by the same
+  // amount, so periods don't change.
+  c.lp1 += 0.544f * (y - c.lp1);
+  c.lp2 += 0.544f * (c.lp1 - c.lp2);
+  y = c.lp2;
   float a = fabsf(y);
   c.env = a > c.env ? a : c.env * 0.99995f;  // ~0.4 s decay
-  if (y < c.mn) c.mn = y;
-  if (y > c.mx) c.mx = y;
 
-  float hyst = c.env * 0.25f;
+  float hyst = c.env * 0.35f;
   if (y < -hyst) c.armed = true;
   if (c.armed && c.prev < 0 && y >= 0) {
     double t = (double)(c.n - 1) + (double)(-c.prev / (y - c.prev));
-    if (c.first < 0) c.first = t;
+    if (c.lastCross >= 0) {
+      double p = t - c.lastCross;
+      if (p < c.gate) {  // longer gaps (signal was gone) are not a period
+        c.periods[c.head] = (float)p;
+        c.head = (c.head + 1) % MAXP;
+        if (c.nPer < MAXP) c.nPer++;
+      }
+    }
     c.lastCross = t;
-    c.crossings++;
     c.armed = false;
   }
   c.prev = y;
   c.n++;
 
-  if (++c.inGate >= GATE) {
-    bool ok = c.crossings >= 3 && (c.mx - c.mn) > 2 * MIN_PEAK && c.lastCross > c.first;
-    float hz = ok ? (float)((c.crossings - 1) * (double)SAMPLE_RATE / (c.lastCross - c.first)) : 0;
-    publish(ch, c, ok, hz);
-    // Next gate starts at the last crossing of this one.
-    c.first = c.lastCross;
-    c.crossings = c.lastCross >= 0 ? 1 : 0;
+  if (++c.inGate >= c.gate) {
+    float hz = (c.mx - c.mn) > 2 * MIN_PEAK ? analyse(c) : 0;
+    publish(ch, c, hz > 0, hz);
+    c.nPer = 0;  // the next gate uses only its own periods
     c.inGate = 0;
     c.mn = c.mx = 0;
   }
@@ -85,12 +157,24 @@ static void captureTask(void *) {
     i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
     for (int i = 0; i < frames; i++)  // interleaved: [L, R, L, R, ...]
-      for (int ch = 0; ch < CHANNELS; ch++) sample(ch, counters[ch], (float)buf[2 * i + ch] / 2147483648.0f);
+      for (int ch = 0; ch < CHANNELS; ch++) {
+        float x = (float)buf[2 * i + ch] / 2147483648.0f;
+        sample(ch, counters[ch], x);
+        sample(ch, fastCounters[ch], x);
+        sample(ch, quickCounters[ch], x);
+      }
   }
 }
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  for (int ch = 0; ch < CHANNELS; ch++) {
+    counters[ch].out = last;
+    fastCounters[ch].out = lastFast;
+    fastCounters[ch].gate = FAST_GATE;
+    quickCounters[ch].out = lastQuick;
+    quickCounters[ch].gate = QUICK_GATE;
+  }
   Preferences p;
   if (p.begin("adc", true)) {  // same key as the bring-up firmware
     feGain = p.getFloat("gain", 1.0f);
@@ -121,6 +205,20 @@ bool begin() {
 Reading latest(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);
   Reading r = last[ch & 1];
+  xSemaphoreGive(mtx);
+  return r;
+}
+
+Reading latestFast(int ch) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Reading r = lastFast[ch & 1];
+  xSemaphoreGive(mtx);
+  return r;
+}
+
+Reading latestQuick(int ch) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Reading r = lastQuick[ch & 1];
   xSemaphoreGive(mtx);
   return r;
 }

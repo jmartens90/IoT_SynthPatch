@@ -1,0 +1,531 @@
+// Renders the TFT pages on a PC, to PPM image files (convert to PNG with any image tool).
+// Uses the very same ui.cpp / canvas.cpp as the firmware, with a dummy UiHost.
+//
+//   g++ -std=c++17 -Iinclude tools/preview.cpp src/ui.cpp src/canvas.cpp -o preview && ./preview out/
+//
+// C++ lesson: here the abstract class UiHost gets a second implementation (the first is in
+// ui_task.cpp). The Ui can't tell the difference - that is what an interface is for.
+#include <cmath>
+#include <cstdio>
+#include <string>
+
+#include "ui.h"
+
+class FakeHost : public UiHost {
+ public:
+  void settingsChanged(const patch::Settings &) override {}
+  void driftSetMode(int, int) override {}
+  void trimVolts(int, float v) override { trimV = v; }
+  float trimV = 0;
+  OscMon mon[2];
+  void monitorSet(int i, bool on, float limit) override { mon[i].setLimit(limit), mon[i].setOn(on); }
+  void monitorRestart(int i) override { mon[i].restart(); }
+  OscMon monitor(int i) override { return mon[i]; }
+  void calMute(bool) override {}
+  void driftSetQuant(int, float, float) override {}
+  void driftLock(int) override {}
+  void driftSnap(int) override {}
+  void driftSetGain(int, float) override {}
+  void driftResetCorr(int) override {}
+  bool voctRecenter(int) override { return true; }
+  void voctResetOffset(int) override {}
+  void setBipolar(bool) override {}
+  void setVoctSwap(bool) override {}
+  void tunerOpen(int) override {}
+  void tunerClose(int, float) override {}
+  void tunerLeds(int) override {}
+  void toggleMute(int) override {}
+  bool muted(int) override { return false; }
+  std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
+  void samplePlay(int) override {}
+  void drumRecord() override {}
+  void noteRecord(int) override {}
+  voctcode::Code voctCode(int, float v) override { return voctcode::toCode(6553.6f, 0, true, v); }
+  int zeroN[2] = {60, 60}, linSt = 0;
+  VcoTable table;
+  int voctZeroNote(int o) override { return zeroN[o]; }
+  void setVoctZeroNote(int o, int n) override { zeroN[o] = n; }
+  int voctLinState(int) override { return linSt; }
+  void setVoctLin(int, bool on) override { linSt = on ? 3 : 2; }
+  float voctLin(int, float v) override { return table.volts(v); }
+  bool saveVoctTable(int, const VcoTable &t) override {
+    table = t;
+    linSt = 3;
+    return true;
+  }
+  bool voctSwapped() override { return true; }
+  float voctMargin() override { return 0.05f; }
+  void setVoctMargin(float) override {}
+  bool saveSweep(int, const std::string &, bool) override { return true; }
+  bool running = true;
+  bool seqRunning() override { return running; }
+  void seqRun(bool on) override { running = on; }
+  void screenOff() override {}
+  // a made-up 29x29 "QR code" (finder squares + noise): only the layout matters here
+  bool qr(const std::string &t, std::vector<uint8_t> &m, int &n) override {
+    n = 29;
+    m.assign(n * n, 0);
+    uint32_t h = 2166136261u;
+    for (char ch : t) h = (h ^ (uint8_t)ch) * 16777619u;
+    for (int y = 0; y < n; y++)
+      for (int x = 0; x < n; x++) {
+        h = h * 1103515245u + 12345u;
+        m[y * n + x] = (h >> 16) & 1;
+      }
+    for (int cx : {0, n - 7})
+      for (int cy : {0, n - 7}) {
+        if (cx && cy) continue;
+        for (int y = 0; y < 7; y++)
+          for (int x = 0; x < 7; x++)
+            m[(cy + y) * n + cx + x] = (x == 0 || y == 0 || x == 6 || y == 6 || (x > 1 && x < 5 && y > 1 && y < 5));
+      }
+    return true;
+  }
+  std::vector<std::string> wifiSaved() override { return {"telenet-home", "studio"}; }
+  std::vector<PatchEntry> patchList() override {
+    return {{"My bass", "Saved", "Two oscillators", false, -1}, {"Live set", "Saved", "", false, -1, 1},
+            {"Round Bass", "Bass", "Two oscillators", true, 0, 0}, {"Clock Hub", "Utilities", "", true, 1},
+            {"Clock Divider", "Utilities", "", true, 2}};
+  }
+  void patchToggleInList(const PatchEntry &) override {}
+  bool bipolar() override { return true; }
+  int voctOctave(int o) override { return oct[o]; }
+  void setVoctOctave(int o, int v) override { oct[o] = v; }
+  int oct[2] = {0, 0};
+  void patchLoad(const PatchEntry &) override {}
+  void patchSave(const std::string &) override {}
+  SaveState patchSaveState() override { return SaveState::Done; }
+  std::string patchActive() override { return "Round Bass *"; }
+  void wifiForget(const std::string &) override {}
+  void wifiAdd(const std::string &, const std::string &) override {}
+  void wifiScan() override {}
+  bool wifiScanResults(std::vector<std::pair<std::string, int>> &o) override {
+    o = {{"telenet-home", -48}, {"Proximus-5G", -63}, {"studio", -71}};
+    return true;
+  }
+};
+
+static void save(const Canvas &c, const std::string &path) {
+  FILE *f = fopen(path.c_str(), "wb");
+  fprintf(f, "P6\n%d %d\n255\n", Canvas::W, Canvas::H);
+  for (int i = 0; i < Canvas::W * Canvas::H; i++) {
+    uint16_t p = c.pixels()[i];
+    unsigned char rgb[3] = {(unsigned char)((p >> 11) << 3), (unsigned char)(((p >> 5) & 63) << 2),
+                            (unsigned char)((p & 31) << 3)};
+    fwrite(rgb, 1, 3, f);
+  }
+  fclose(f);
+}
+
+int main(int argc, char **argv) {
+  std::string dir = argc > 1 ? argv[1] : "./";
+  patch::Settings s;
+  // A patch like Jokke might set up
+  s.out[0].mode = patch::OutMode::Lfo;
+  s.out[1].mode = patch::OutMode::Envelope;
+  s.out[2].mode = patch::OutMode::LfoGated;
+  s.out[2].shape = 1;
+  s.out[2].rate = 4.0f;
+  s.out[3].mode = patch::OutMode::Envelope;
+  s.out[3].trigger = patch::TRIG_SEQ;
+  s.out[4].mode = patch::OutMode::Clock;
+  s.out[4].div = patch::DIV_EIGHTH;
+  s.out[5].mode = patch::OutMode::Gate;
+  s.out[5].trigger = patch::TRIG_MIDI2;
+  s.out[6].mode = patch::OutMode::Velocity;
+  s.out[6].trigger = patch::TRIG_MIDI_ANY;
+  s.voct[1] = patch::VoctFunc::Seq;
+
+  FakeHost host;
+  Ui ui(host, s);
+  Canvas c;
+  UiLive l;
+  l.wifi = UiLive::Wifi::Connected;
+  l.ip = "192.168.129.57";
+  l.rssi = -58;
+  l.clock = "14:05";
+  l.shtOk = true;
+  l.tempC = 22.4f;
+  l.rh = 41.2f;
+  l.fw = "driftlog-3.0";
+  l.trig = 0x32;
+  l.gates = 0x02;
+  l.mutes = 0x80;
+  l.drift[0] = {true, true, false, false, false, false, 1, 261.71f, 261.63f, 0.42f, 0.0031f, 2.003f};
+  l.drift[1].external = true;
+  l.voiceGate[0] = true;
+  l.voiceNote[0] = 60;
+  l.voiceNote[1] = 64;
+  l.voctV[1] = 2.0f;
+  l.logRecords = 1234;
+  l.flashUsedKB = 720;
+  l.flashTotalKB = 3392;
+  l.uptimeS = 200000;
+  l.tickUs = 85;
+  // Some moving values for the scope
+  auto frame = [&](int k) {
+    for (int i = 0; i < 8; i++) l.cv[i] = patch::outCentre(i) + 3.0f * std::sin(k * 0.1f + i);
+    l.cv[7] = 0;
+    for (int i = 0; i < 8; i++) {
+      l.phase[i] = 0.3f;
+      l.hz[i] = s.out[i].rate;
+      l.stage[i] = 2;
+    }
+    l.cv[0] = patch::outCentre(0) + s.out[0].offset + s.out[0].depth * std::sin(6.2831853f * 0.3f);
+    l.cv[1] = 4.0f;
+  };
+  // Home: one output at a time. Draw a few hundred frames so the scope is full.
+  auto run = [&](int frames) {
+    static int k = 0;
+    for (int f = 0; f < frames; f++) {
+      frame(k++);
+      ui.draw(c, l);
+    }
+  };
+  run(200);
+  save(c, dir + "01_home_cv1.ppm");
+  ui.turn(1);  // CV2 (envelope)
+  run(10);
+  save(c, dir + "02_home_cv2.ppm");
+  ui.turn(1);  // CV3
+  run(10);
+  save(c, dir + "03_home_cv3.ppm");
+  ui.press();  // CV3 (LFO): edit the picture, 1st push = rate, 2nd = depth
+  ui.press();
+  ui.turn(3);
+  run(1);
+  save(c, dir + "03b_lfo_edit_depth.ppm");
+  ui.back();  // cancel
+  ui.longPress();  // long push = open CV3's settings
+  ui.draw(c, l);
+  save(c, dir + "04_output_lfo.ppm");
+  ui.press();  // edit Mode
+  ui.draw(c, l);
+  save(c, dir + "05_output_edit.ppm");
+  ui.back();   // stop editing
+  ui.back();   // home
+  ui.turn(-1);  // CV2 (envelope): push = attack, push = decay, push = sustain, push = release
+  ui.press();
+  ui.turn(6);
+  run(1);
+  save(c, dir + "06a_env_edit_attack.ppm");
+  ui.press();
+  ui.press();
+  ui.turn(-5);
+  run(1);
+  save(c, dir + "06b_env_edit_sustain.ppm");
+  ui.back();  // cancel
+  run(1);
+  save(c, dir + "06c_env_cancelled.ppm");
+  ui.longPress();
+  ui.draw(c, l);
+  save(c, dir + "06_output_env.ppm");
+  ui.home();
+  ui.turn(10);  // last = V/oct B (MIDI)
+  ui.draw(c, l);
+  save(c, dir + "08_home_voct_b.ppm");
+  ui.turn(-1);  // V/oct A (drift hold)
+  ui.draw(c, l);
+  save(c, dir + "07_home_voct_a.ppm");
+  // Opens a line of the menu, or a line in one of its folders (v3.36), counted from 0
+  enum { PATCHES = 1, SAVE, SEQUENCERS, NOTES, CONTROLS, TUNING, SYSTEM };
+  auto open = [&](int line, int inFolder = -1) {
+    ui.home();
+    ui.menu();
+    ui.turn(-20);
+    ui.turn(line);
+    ui.press();
+    if (inFolder < 0) return;
+    ui.turn(-20);
+    ui.turn(inFolder);
+    ui.press();
+  };
+  ui.menu();  // top button
+  ui.draw(c, l);
+  save(c, dir + "09_menu.ppm");
+  for (int k = SEQUENCERS; k <= SYSTEM; k++) {
+    open(k);
+    ui.draw(c, l);
+    save(c, dir + "09_menu_" + std::to_string(k) + ".ppm");
+  }
+  open(TUNING, 5);
+  ui.draw(c, l);
+  save(c, dir + "09_menu_voct.ppm");
+  open(PATCHES);
+  ui.turn(1);
+  ui.draw(c, l);
+  save(c, dir + "09b_patches.ppm");
+  open(CONTROLS, 0);  // Buttons
+  ui.draw(c, l);
+  save(c, dir + "09c_buttons.ppm");
+  open(NOTES, 0);  // MIDI
+  ui.draw(c, l);
+  save(c, dir + "10_midi.ppm");
+  l.voices = 4;  // v3.35
+  l.voiceNote[1] = 66, l.voiceNote[2] = 73, l.voiceNote[3] = 106, l.voiceGate[2] = true;
+  ui.draw(c, l);
+  save(c, dir + "10b_midi4.ppm");
+  l.voices = 2;
+  open(NOTES, 1);  // clock
+  l.beat = true;
+  ui.draw(c, l);
+  save(c, dir + "11_clock.ppm");
+  open(SEQUENCERS, 0);  // sequencer 1
+  l.seqStep = 2;
+  ui.draw(c, l);
+  save(c, dir + "12_sequencer.ppm");
+  open(TUNING, 0);  // tuner
+  for (int k = 2; k < 6; k++) {
+    l.in[0] = {true, 130.82f, 2.0f, (uint32_t)k};
+    ui.draw(c, l);
+  }
+  save(c, dir + "13_tuner_in.ppm");
+  open(TUNING, 1);  // VCO calibration: step 1, tuning
+  l.in[0] = {true, 64.9f, 2.0f, 3};
+  ui.draw(c, l);
+  save(c, dir + "14a_vco_cal_tune.ppm");
+  ui.turn(2);
+  ui.press();  // "Start measuring"
+  ui.turn(-2);
+  // A made-up VCO: main scale 1 cent narrow, the top octaves going wide (HF)
+  for (int k = 10; k < 400; k++) {
+    float v = host.trimV;
+    double cents = v * (1200 - 1.0) + 16.0 * (v / 5) * (v / 5) * (v / 5) + 0.2 * std::sin(k * 1.7);
+    l.in[0] = {true, (float)(65.6 * std::pow(2.0, cents / 1200)), 2.0f, (uint32_t)k};
+    ui.draw(c, l);
+  }
+  save(c, dir + "14_vco_cal.ppm");
+  open(TUNING, 4);  // pitch hold / quantize
+  l.drift[0].mode = 2;
+  ui.draw(c, l);
+  ui.draw(c, l);
+  save(c, dir + "14b_pitch.ppm");
+  ui.home();
+  ui.turn(-10);
+  ui.turn(4);  // CV5 = clock
+  run(60);
+  save(c, dir + "15_home_cv5_clock.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "16_output_clock.ppm");
+  // WiFi: QR code page, add network, typing the password
+  l.wifi = UiLive::Wifi::Connected;
+  l.ip = "192.168.129.57";
+  l.ssid = "telenet-home";
+  open(SYSTEM, 2);  // QR code
+  ui.draw(c, l);
+  save(c, dir + "17_qr.ppm");
+  // Key / scale page (3.13), A minor pentatonic
+  ui.settings().scale.key = 9;
+  ui.settings().scale.type = 8;
+  open(NOTES, 2);  // Key / scale
+  ui.draw(c, l);
+  save(c, dir + "21_scale.ppm");
+  open(SYSTEM, 1);  // WiFi
+  l.hotspot = true;
+  ui.draw(c, l);
+  save(c, dir + "18_wifi.ppm");
+  ui.turn(2);  // Add network
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "19_scan.ppm");
+  ui.turn(1);
+  ui.press();  // Proximus-5G: password
+  for (int k : {15, 4, -2}) {
+    ui.turn(k);
+    ui.press();
+  }
+  ui.draw(c, l);
+  save(c, dir + "20_password.ppm");
+  // v3.23: samples on a V/oct jack, a pad, the gate functions, and a "Select its CV" button
+  s.voct[0] = patch::VoctFunc::Samples;
+  const char *kit[] = {"Kick", "Snare", "Hat closed", "Hat open"};
+  for (int i = 0; i < 4; i++) snprintf(s.pads[i].file, sizeof(s.pads[i].file), "%s", kit[i]);
+  l.padsOn = 1;
+  ui.home();
+  ui.turn(-20);
+  ui.turn(8);
+  ui.draw(c, l);
+  save(c, dir + "22_home_samples.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "23_samples.ppm");
+  ui.turn(2);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "24_pad.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "25_pad_file.ppm");
+  ui.showOutput(4);
+  ui.draw(c, l);
+  save(c, dir + "26_select_cv5.ppm");
+  ui.menu();
+  ui.turn(-20);
+  ui.draw(c, l);
+  save(c, dir + "27_menu.ppm");
+  open(CONTROLS, 1);
+  ui.draw(c, l);
+  save(c, dir + "28_gates.ppm");
+  // v3.29: the patch bank, its categories, and Utilities with the calibration
+  ui.home();
+  ui.turn(20);
+  ui.draw(c, l);
+  save(c, dir + "29_bank_home.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "30_bank.ppm");
+  ui.press();  // sort by patching style instead
+  ui.draw(c, l);
+  save(c, dir + "31_bank_style.ppm");
+  ui.turn(1);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "48_style_patches.ppm");
+  ui.turn(-9);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "49_style_cables.ppm");
+  // v3.43: hold on the patch bank = save; back on a CV = its settings, back again = that CV
+  ui.home();
+  ui.turn(20);
+  ui.longPress();
+  ui.draw(c, l);
+  save(c, dir + "50_save.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "51_save_name.ppm");
+  ui.longPress();
+  ui.draw(c, l);
+  save(c, dir + "52_saved.ppm");
+  ui.showOutput(1, "Soft Piano");
+  s.envCurve[1] = 1;
+  ui.draw(c, l);
+  save(c, dir + "53_opened.ppm");
+  ui.back();
+  ui.draw(c, l);
+  save(c, dir + "54_cv_back.ppm");
+  ui.back();
+  ui.draw(c, l);
+  save(c, dir + "55_cv_back2.ppm");
+  ui.openTool(Ui::Tool::Calibration);
+  ui.draw(c, l);
+  save(c, dir + "32_calibration.ppm");
+  // v3.30: the piano sweep, halfway and at the end, on an oscillator that is a little too wide
+  ui.home();
+  l.drift[0].external = false;
+  l.bipolar = true;
+  ui.openTool(Ui::Tool::Sweep);
+  host.trimV = 0;
+  l.in[0] = {true, 263.0f, 2.0f, 999};
+  ui.draw(c, l);
+  save(c, dir + "36_sweep_tune.ppm");
+  ui.press();
+  for (int k = 1; k < 1500; k++) {
+    float v = std::isnan(host.trimV) ? 0 : host.trimV;
+    l.in[0] = {true, (float)(261.6 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
+    ui.draw(c, l);
+    if (k == 350) save(c, dir + "34_sweep.ppm");
+  }
+  save(c, dir + "35_sweep_done.ppm");
+  // v3.33: use it as the correction, then sweep again with it
+  ui.turn(2);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "37_sweep_used.ppm");
+  ui.turn(-2);
+  ui.press();
+  for (int k = 1500; k < 3000; k++) {
+    float v = std::isnan(host.trimV) ? 0 : host.trimV;
+    l.in[0] = {true, (float)(261.6 * std::pow(2.0, v * 1.004 - (v > 3 ? (v - 3) * 0.012 : 0))), 2.0f, (uint32_t)(1000 + k)};
+    ui.draw(c, l);
+  }
+  save(c, dir + "38_sweep_check.ppm");
+  // v3.41: the oscillator monitor: off, one oscillator after nine hours and one that waits, and a warning
+  ui.openTool(Ui::Tool::Monitor);
+  ui.draw(c, l);
+  save(c, dir + "39_monitor_off.ppm");
+  ui.press(), ui.turn(1), ui.press();
+  ui.turn(1), ui.press();
+  for (int k = 0; k < 12; k++) ui.turn(1);  // one by one: a fast turn takes bigger steps
+  ui.press();
+  if (!host.mon[1].on() || host.mon[1].limit() != 12) printf("the monitor is NOT on with a limit of 12 ct\n");
+  for (int k = 0; k < 9 * 3600; k++) {
+    const float d = 14 * (1 - std::exp(-k / 6000.0f)) + 1.5f * std::sin(k / 2500.0f);
+    host.mon[0].add(261.626f * std::pow(2.0f, d / 1200), 0);
+  }
+  for (int k = 0; k < 8; k++) host.mon[1].add(k < 6 ? 131.2f : 160.0f, 0);
+  ui.draw(c, l);
+  save(c, dir + "40_monitor.ppm");
+  ui.home();
+  for (int i = 0; i < 2; i++) l.drift[i].monNote = host.mon[i].note(), l.drift[i].monDev = host.mon[i].deviation();
+  ui.warn(1);
+  ui.draw(c, l);
+  save(c, dir + "47_monitor_warning.ppm");
+  ui.press();  // only closes the warning
+  ui.home();
+  ui.menu();
+  ui.turn(-40);
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "33_menu_stop.ppm");
+  // v3.38: a quantizer on CV3, and a CC straight to jack CV4
+  ui.settings().out[2].mode = patch::OutMode::Quantizer;
+  ui.settings().extra[2].qscale = 3, ui.settings().extra[2].qkey = 2;
+  ui.settings().extra[3].jackKind = (uint8_t)patch::JackKind::Value, ui.settings().extra[3].jackSrc = (uint8_t)patch::ModSrc::CcOut1;
+  ui.home();
+  ui.turn(-40), ui.turn(2);
+  ui.draw(c, l);
+  save(c, dir + "41_quantizer.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "42_quantizer_page.ppm");
+  ui.home();
+  ui.turn(1);
+  ui.draw(c, l);
+  save(c, dir + "43_direct_jack.ppm");
+  // v3.39: samples on CV8, and through the distortion
+  ui.settings().extra[7].jackKind = (uint8_t)patch::JackKind::Samples;
+  ui.settings().dist.on = 1, ui.settings().dist.pads = 3, ui.settings().dist.out = 4;
+  ui.home();
+  ui.turn(40), ui.turn(-3);
+  ui.draw(c, l);
+  save(c, dir + "44_samples_jack.ppm");
+  // v3.40: a wobble on CV3, playing a pitch
+  ui.settings().out[2].mode = patch::OutMode::Wobble;
+  ui.settings().out[2].depth = patch::WOBBLE_DEPTH, ui.settings().out[2].rate = patch::WOBBLE_RATE;
+  ui.home();
+  ui.turn(-40), ui.turn(2);
+  ui.draw(c, l);
+  save(c, dir + "45_wobble.ppm");
+  ui.press();
+  ui.draw(c, l);
+  save(c, dir + "46_wobble_page.ppm");
+  printf("ok\n");
+  {  // v3.44 the Record page: standing still, counting, recording
+    ui.home();
+    ui.showOutput(0);
+    ui.back();
+    for (int i = 0; i < 64; i++) patch::stepNote(s, 0, 0, i) = i % 3 ? 0 : 60;
+    s.seq.steps = 64;
+    s.seqBank[0].bank = 0;
+    s.seqMore[0].recBars = 4;
+    l.seqBank[0] = 0;
+    l.seqStep = 20;
+    ui.draw(c, l);
+    save(c, dir + "90_record.ppm");
+    l.noteRec = 2;
+    l.noteBeat = 3;
+    l.noteBars = 4;
+    s.bar.beats = 4;
+    ui.draw(c, l);
+    save(c, dir + "91_record_count.ppm");
+    l.noteRec = 3;
+    l.noteBar = 2;
+    ui.draw(c, l);
+    save(c, dir + "92_record_rec.ppm");
+    ui.back();
+    ui.draw(c, l);
+    save(c, dir + "93_record_home.ppm");
+  }
+}

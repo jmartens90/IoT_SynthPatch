@@ -1,7 +1,10 @@
-// IoT_SYNTHPATCH driftlog: two-week oscillator stability test.
+// IoT_SYNTHPATCH driftlog 3: two-week oscillator stability test, now with the full front panel:
+// TFT menu, LFOs / envelopes / MIDI on the CV outputs, a tuner, screen and WiFi sleep.
+// The drift log keeps running underneath all of it (also with the screen or WiFi off).
 //
-//   oscillator 1 out -> J26 (audio in L)    J23 (V/oct A) -> oscillator 1 V/oct in
-//   oscillator 2 out -> J28 (audio in R)    J22 (V/oct B) -> oscillator 2 V/oct in
+//   oscillator 1 out -> J26 (audio in L)    J22 -> oscillator 1 V/oct in
+//   oscillator 2 out -> J28 (audio in R)    J23 -> oscillator 2 V/oct in
+//   (default pairing since v3.1; Drift hold -> Pairing switches back to L>J23 R>J22)
 //   SHT45 on J21                             temperature + humidity
 //
 // Every second the frequency counter gives a reading per input and each tuner nudges its
@@ -10,25 +13,37 @@
 // temperature and humidity.
 // Browse to http://synthpatch.local/ (or the IP) for live values, graphs and CSV download.
 //
-// Two FreeRTOS tasks share the work:
+// FreeRTOS tasks share the work:
+//   mod task     (core 1, priority 4, 1 kHz): gates, buttons, MIDI, LFOs/envelopes -> CV DACs  (modengine.cpp)
 //   control task (core 1, priority 3): readings -> tuner -> log, SHT45   (never waits on WiFi)
-//   Arduino loop (core 1, priority 1): web server, OTA, serial commands  (may block on a download)
+//   freq task    (core 0, priority 5): I2S samples -> frequency counter  (freq.cpp)
+//   ui task      (core 0, priority 2, 25 Hz): encoder/buttons -> menu -> screen   (ui_task.cpp)
+//   Arduino loop (core 1, priority 1): web server, OTA, serial commands, WiFi mode  (may block on a download)
 
 #include <Arduino.h>
+#include <esp_heap_caps.h>
+#include <string>
 #include <ArduinoOTA.h>
 #include <WiFi.h>
 #include <time.h>
 
 #include "datalog.h"
+#include "storage.h"
 #include "freq.h"
+#include "modengine.h"
 #include "pins.h"
+#include "webupdate.h"
 #include "secrets.h"
 #include "sht45.h"
 #include "tuner.h"
+#include "sampler.h"
+#include "ui_task.h"
 #include "voct.h"
 #include "web.h"
+#include "wifinet.h"
 
-static const char *FW_VERSION = "driftlog-2.0";
+// Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
+const char *FW_VERSION = "driftlog-3.46";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -40,7 +55,7 @@ struct ChannelStats {
   double refHz = 0;  // first valid reading, cents are taken relative to it
   double sumHz = 0, sumErr = 0, sumC = 0, sumC2 = 0;
   float maxVpp = 0;
-  bool outOfRange = false, clamped = false;
+  bool outOfRange = false, clamped = false, moving = false;
 
   void add(const freq::Reading &r, const tuner::State &s) {
     if (r.valid) {
@@ -54,6 +69,7 @@ struct ChannelStats {
       if (r.vpp > maxVpp) maxVpp = r.vpp;
     }
     outOfRange |= s.outOfRange;
+    moving |= !s.settled;
     clamped |= s.clamped;
   }
 
@@ -65,10 +81,12 @@ struct ChannelStats {
     c.jitC100 = constrain(lround(sqrt(var > 0 ? var : 0) * 100), 0L, 65535L);
     c.corr10k = constrain(lroundf((s.outV - s.baseV) * 10000), -32767L, 32767L);  // applied correction
     c.vpp20 = constrain(lroundf(maxVpp * 20), 0L, 255L);
-    if (s.mode == tuner::Mode::Hold) c.flags |= datalog::flag::HOLD;
+    // HOLD only if the loop really corrected (not while MIDI plays the output or the tuner is open)
+    if (s.mode == tuner::Mode::Hold && !s.external && !s.paused) c.flags |= datalog::flag::HOLD;
     if (nValid) c.flags |= datalog::flag::SIGNAL;
     if (clamped) c.flags |= datalog::flag::CLAMPED;
     if (outOfRange) c.flags |= datalog::flag::OUTRANGE;
+    if (moving) c.flags |= datalog::flag::MOVING;
     return c;
   }
 };
@@ -88,12 +106,24 @@ struct Interval {
 static TaskHandle_t controlHandle = nullptr;
 
 static void controlTask(void *) {
-  uint32_t lastSeq[2] = {0, 0}, lastShtMs = 0, lastSlot = 0;
+  uint32_t lastSeq[2] = {0, 0}, lastQuickSeq[2] = {0, 0}, lastShtMs = 0, lastSlot = 0;
   bool firstRecord = true;
   Interval iv;
   web::Env env{};
+  stall::Heart heart("control", 1000);
   for (;;) {
-    vTaskDelay(pdMS_TO_TICKS(20));
+    heart.beat();
+    vTaskDelay(pdMS_TO_TICKS(5));  // 5 ms: the quantizer reacts soon after each 50 ms reading
+
+    // Quantizer: every new 50 ms reading (does nothing unless that loop is in Quantize mode)
+    for (int ch = 0; ch < 2; ch++) {
+      freq::Reading q = freq::latestQuick(ch);
+      if (q.seq == lastQuickSeq[ch]) continue;
+      lastQuickSeq[ch] = q.seq;
+      tuner::tuners[ch].quickUpdate(q);
+    }
+
+    datalog::poll();
 
     for (int ch = 0; ch < 2; ch++) {
       freq::Reading r = freq::latest(ch);
@@ -154,8 +184,8 @@ static void printStatus() {
   for (int ch = 0; ch < 2; ch++) {
     auto s = tuner::tuners[ch].state();
     auto r = freq::latest(ch);
-    Serial.printf(" [%d] %s -> %s  %s %s\n", ch, ch ? "J28" : "J26", ch ? "J22" : "J23",
-                  s.mode == tuner::Mode::Hold ? "HOLD" : "FREE", r.valid ? "" : "(no signal)");
+    Serial.printf(" [%d] %s -> %s  %s %s\n", ch, ch ? "J28" : "J26", voct::jack(ch),
+                  s.mode == tuner::Mode::Hold ? "HOLD" : s.mode == tuner::Mode::Quantize ? "QUANT" : "FREE", r.valid ? "" : "(no signal)");
     Serial.printf("     freq %.4f Hz  target %.4f Hz  error %+.2f ct  Vpp %.2f\n", s.lastHz, s.targetHz,
                   s.errCents, r.vpp);
     Serial.printf("     out %.4f V = base %.4f + corr %+.5f V (%+.1f ct)%s  gain %.2f\n", s.outV, s.baseV, s.corrV,
@@ -179,6 +209,12 @@ static void command(String line) {
   if (c == "bipolar" && ch >= 0) return tuner::setBipolar(ch != 0);
   if (c == "fegain") return freq::setFrontEndGain(line.substring(7).toFloat());
   if (c == "flush") return datalog::flush();
+  if (c == "tft") {
+    auto si = ui_task::info();
+    Serial.printf("screen: task %d, picture %d, on %d, frames %u, strips %u, PSRAM %u KB -> test pattern\n",
+                  si.started, si.canvasOk, si.on, si.frames, si.strips, si.psramKB);
+    return ui_task::testPattern();
+  }
   if (c == "days")
     return datalog::listDays([](uint32_t d, size_t b) { Serial.printf("  %u  %u bytes\n", d, (unsigned)b); });
   if (c == "reboot") {
@@ -190,6 +226,7 @@ static void command(String line) {
     bool v = isfinite(arg);
     if (c == "hold") return t.setMode(tuner::Mode::Hold);
     if (c == "free") return t.setMode(tuner::Mode::Free);
+    if (c == "quant") return t.setMode(tuner::Mode::Quantize);
     if (c == "lock") return (void)Serial.println(t.lockNow() ? "locked" : "no signal");
     if (c == "resetcorr") return t.resetCorrection();
     if (c == "target" && v) return t.setTarget(arg);
@@ -198,57 +235,204 @@ static void command(String line) {
     if (c == "maxcorr" && v) return t.setMaxCorr(arg);
   }
   Serial.println("per oscillator (ch 0 = J26->J23, 1 = J28->J22):\n"
-                 "  hold <ch>, free <ch>, lock <ch>, resetcorr <ch>, target <ch> <Hz>, base <ch> <V>,\n"
+                 "  hold <ch>, free <ch>, quant <ch>, lock <ch>, resetcorr <ch>, target <ch> <Hz>, base <ch> <V>,\n"
                  "  gain <ch> <0..1>, maxcorr <ch> <V>\n"
-                 "global: status, bipolar 0|1 (SW3), fegain <1|0.27>, flush, days, reboot");
+                 "global: status, bipolar 0|1 (SW3), fegain <1|0.27>, flush, days, tft, reboot");
 }
 
 // ---------------------------------------------------------------- setup / loop
+static bool otaRestart = false;
+
+// v3.17.5: a firmware update gets the whole module to itself. The samples, the engine (CV
+// outs, sequencer), the screen, the frequency counter and the drift loop all stop; the jacks keep
+// their last voltage. The module restarts after the update, and also when it fails.
+void freezeForUpdate() {
+  datalog::flush();  // nothing in RAM gets lost
+  voct::audioHalt();
+  if (controlHandle) vTaskSuspend(controlHandle);
+  for (const char *name : {"mod", "ui", "freq"}) {
+    TaskHandle_t t = xTaskGetHandle(name);
+    if (t) vTaskSuspend(t);
+  }
+}
+
+// ---------------------------------------------------------------- rescue mode (v3.15.4)
+// A way to flash that can't be broken by the rest of the firmware: hold the ENCODER pushed
+// while powering on (until the status LED blinks fast). Then the module does nothing but:
+//   - open its own hotspot SynthPatch-Setup (password synthpatch), address 192.168.4.1
+//   - also try the saved home network the plain 3.9 way
+//   - wait for an OTA upload (on both addresses)
+// No screen, no CV, no web page: very little code that can go wrong.
+// Flash from a PC on the hotspot with:  ... -e ota -t upload --upload-port 192.168.4.1
+//
+// v3.35.1: the upload script asks for it over WiFi too (POST /api/rescue, tools/rescue_flash.py), so
+// the encoder is only needed when the normal firmware doesn't answer. This word is in RTC memory:
+// it survives a restart, but not a power cut. Asked that way, the module goes back to normal by
+// itself when no upload came within 3 minutes.
+RTC_NOINIT_ATTR static uint32_t rescueWord;
+static constexpr uint32_t RESCUE_WORD = 0x5E5C0E01;
+
+void restartToRescue() {
+  datalog::flush();  // nothing in RAM gets lost
+  rescueWord = RESCUE_WORD;
+  ESP.restart();
+}
+
+static void rescueMode(bool asked) {
+  Serial.println("RESCUE MODE: hotspot SynthPatch-Setup, OTA on 192.168.4.1");
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.softAP("SynthPatch-Setup", "synthpatch");
+  WiFi.setSleep(false);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  ArduinoOTA.setHostname("synthpatch");
+  ArduinoOTA.setPassword(OTA_PASS);
+  ArduinoOTA.begin();
+  static WebServer rescueWeb(80);  // only the firmware upload page: http://192.168.4.1/update
+  webupdate::addRoutes(rescueWeb);
+  rescueWeb.on("/api/rescue", [] { rescueWeb.send(200, "text/plain", "rescue"); });
+  rescueWeb.onNotFound([] { rescueWeb.sendHeader("Location", "/update"); rescueWeb.send(302, "text/plain", ""); });
+  rescueWeb.begin();
+  for (;;) {
+    ArduinoOTA.handle();
+    rescueWeb.handleClient();
+    if (asked && millis() > 180000) ESP.restart();  // nobody came (an upload that runs blocks this loop)
+    digitalWrite(PIN_STATUS_LED, (millis() / 100) & 1);  // fast blink = rescue mode
+    delay(5);
+  }
+}
+
+// Free internal RAM (KB) after each start-up step, so we can see which step uses it.
+// Shown in /api/status as "boot_heap".
+std::string bootHeap;
+static void heapMark(const char *what) {
+  char b[24];
+  snprintf(b, sizeof(b), "%s %u ", what, (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024));
+  bootHeap += b;
+}
+
 void setup() {
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
   delay(300);
   Serial.printf("\n%s\n", FW_VERSION);
 
+  // Encoder held at power-on (pin low for 0.3 s) -> rescue mode, nothing else starts
+  pinMode(PIN_ENC_SW, INPUT_PULLUP);
+  bool held = true;
+  for (int i = 0; i < 30 && held; i++) {
+    held = digitalRead(PIN_ENC_SW) == LOW;
+    delay(10);
+  }
+  const bool asked = rescueWord == RESCUE_WORD;
+  rescueWord = 0;  // only once: the next start is a normal one
+  if (held || asked) rescueMode(asked && !held);
+
+  heapMark("start");
   voct::begin();  // DACs to a known state first (CV outs 0 V)
   sht45::begin();
+  // Screen before the SD card (they share a bus): the display starts on a clean bus, like in maintest.
+  const patch::Settings &cfg = ui_task::begin();
+  heapMark("ui");
   datalog::begin();
+  heapMark("log");
+  storage::begin();  // patches + songs: SD card if there is one
+  ui_task::recover();
+  heapMark("storage");
   tuner::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
+  heapMark("freq");
 
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // power save makes OTA stall
-  WiFi.setHostname("synthpatch");
-  WiFi.setAutoReconnect(true);
-  WiFi.begin(WIFI_SSID, WIFI_PASS);
-  uint32_t t0 = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - t0 < 15000) delay(200);
-  Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "FAILED (keeps retrying)",
+  // Front panel: settings from flash (loaded above) -> engine (CV outs, MIDI) -> screen task
+  sampler::begin();  // drum samples on the V/oct jacks
+  modengine::begin(cfg);
+  heapMark("engine");
+  ui_task::start();
+  delay(300);  // let the screen task allocate its buffers
+  heapMark("screen");
+
+  // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
+  wifinet::begin();
+  heapMark("wifi");
+  Serial.printf("WiFi %s, IP %s\n", WiFi.isConnected() ? "ok" : "no known network (hotspot SynthPatch-Setup)",
                 WiFi.localIP().toString().c_str());
 
-  // UTC on the device; the web page shows local time. NTP re-syncs every hour by default.
-  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  // The clock counts UTC (the log uses UTC); TZ = Belgian time, only for the clock on the screen.
+  // NTP re-syncs every hour while WiFi is on. With WiFi off the ESP keeps counting on its
+  // crystal (a second or two per day off).
+  configTzTime("CET-1CEST,M3.5.0,M10.5.0/3", "pool.ntp.org", "time.google.com");
 
   ArduinoOTA.setHostname("synthpatch");
   ArduinoOTA.setPassword(OTA_PASS);
   ArduinoOTA.onStart([] {
-    datalog::flush();  // nothing in RAM gets lost
-    if (controlHandle) vTaskSuspend(controlHandle);  // J22/J23 keep their last voltage meanwhile
+    freezeForUpdate();
     Serial.println("OTA start");
   });
   ArduinoOTA.onError([](ota_error_t e) {
     Serial.printf("OTA error %u\n", e);
-    if (controlHandle) vTaskResume(controlHandle);
+    delay(200);
+    ESP.restart();  // everything was stopped for the update: start fresh
   });
   ArduinoOTA.begin();
 
+  heapMark("ota");
   web::begin();
+  heapMark("web");
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+  delay(200);
+  heapMark("control");
   printStatus();
   Serial.println("type help for commands");
 }
 
+// ---------------------------------------------------------------- WiFi mode from the menu
+// On: normal. Power save: the radio sleeps between beacons (less current, slower replies, OTA
+// may stall). Off: radio off, nothing reachable, logging carries on. At boot WiFi always comes
+// up first so NTP can set the clock (without a clock nothing gets logged), then goes off.
+static void wifiManage() {
+  static patch::WifiMode applied = patch::WifiMode::On;  // what setup() did
+  patch::WifiMode want = ui_task::wifiRequest();
+  if (want == applied) return;
+  if (want == patch::WifiMode::Off) {
+    if (!timeValid() && millis() < 120000) return;  // wait for NTP (max 2 min after boot)
+    Serial.println("WiFi off (logging continues)");
+    ArduinoOTA.end();
+    wifinet::radioOff();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+  } else {
+    if (applied == patch::WifiMode::Off) {
+      Serial.println("WiFi on");
+      wifinet::radioOn();
+      otaRestart = true;  // ArduinoOTA + mDNS again once connected
+    }
+    WiFi.setSleep(want == patch::WifiMode::PowerSave);
+  }
+  applied = want;
+}
+
+// How many times loop() ran in the last second (v3.15.5 diagnostics, shown on Menu > System > WiFi).
+// Normally thousands: when it drops to a few, something keeps the web server / OTA from running.
+volatile uint32_t loopsPerSec = 0;
+
 void loop() {
+  static stall::Heart heart("web", 1000);
+  heart.beat();
+  {
+    static uint32_t n = 0, t = 0;
+    n++;
+    if (millis() - t >= 1000) {
+      loopsPerSec = n;
+      n = 0;
+      t = millis();
+    }
+  }
+  wifiManage();
+  wifinet::loop();
+  if (otaRestart && WiFi.isConnected()) {
+    otaRestart = false;
+    ArduinoOTA.begin();
+    web::restartMdns();
+  }
   ArduinoOTA.handle();
   web::loop();
   static String line;

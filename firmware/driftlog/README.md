@@ -1,4 +1,8 @@
-# driftlog: two-week oscillator stability test
+# driftlog: two-week oscillator stability test (+ front panel since v3)
+
+v3 adds the whole front panel on top of the drift log: a TFT menu, LFOs / envelopes / MIDI on
+the 8 CV outputs, a tuner, and screen + WiFi sleep. The drift loops and the log keep running
+underneath all of it, also with the screen or WiFi off. See [Front panel (v3)](#front-panel-v3).
 
 Counts the frequency of two oscillators (one per audio input), keeps each on pitch with a
 correction voltage on its own V/oct output, and logs both plus temperature and humidity
@@ -9,9 +13,11 @@ every 15 s. Web page with live values, graphs and a CSV download button.
 | From | To |
 |---|---|
 | oscillator 1 audio out (sine/triangle is best, saw/square work) | **J26** (audio in L) |
-| **J23** (V/oct A) | oscillator 1 V/oct (pitch) input |
+| **J22** (V/oct A) | oscillator 1 V/oct (pitch) input |
 | oscillator 2 audio out | **J28** (audio in R) |
-| **J22** (V/oct B) | oscillator 2 V/oct (pitch) input |
+| **J23** (V/oct B) | oscillator 2 V/oct (pitch) input |
+
+That is the default pairing since v3.1 (L with J22, R with J23). Menu → Drift hold → Pairing switches it back to L>J23 R>J22. A crossed patch makes the hold loop stop with NO RESP.
 
 The two loops are independent (own target, mode, base voltage, gain), so the oscillators can be
 on any two frequencies. With only one oscillator, just leave the other input empty.
@@ -40,12 +46,13 @@ Doing a few days of each gives you the "before/after" for the report.
 
 `unix_time, utc, temp_c, rh_pct`, then for osc1 and osc2: `freq_hz, error_cents, jitter_cents,
 correction_v, correction_cents, vpp, flags`. Flags are bits: 1 hold, 2 signal, 4 setting changed,
-8 correction clamped, 16 first row after boot, 32 out of range.
+8 correction clamped, 16 first row after boot, 32 out of range, 64 moving (the pitch was played or
+retuned in this row: not drift; the drift-vs-temperature chart leaves these rows out).
 
 - `correction_cents` with the opposite sign is the oscillator's drift (in Hold).
 - `error_cents` is what is left after correction (in Free: the drift itself).
 - `jitter_cents` is the spread of the 1 s readings in that row.
-- `out_of_range` = error over 300 cents, the loop pauses (you retuned or repatched).
+- `out_of_range` = error over 100 cents (a semitone), the loop pauses (you retuned or repatched). Closing the tuner page always resets the correction to 0, so the jack is back at the base voltage you tuned at.
 
 The last graph plots drift against temperature with a straight-line fit, so it gives you
 each oscillator's temperature coefficient in cents per degree.
@@ -65,19 +72,404 @@ then with the download button or `python tools/backup.py 192.168.129.57`.
 
 ## Serial commands (115200)
 
-Per oscillator (ch 0 = J26 -> J23, ch 1 = J28 -> J22): `hold <ch>, free <ch>, lock <ch>,
+Per oscillator (ch 0 = J26 in L, ch 1 = J28 in R): `hold <ch>, free <ch>, lock <ch>,
 resetcorr <ch>, target <ch> <Hz>, base <ch> <V>, gain <ch> <0..1>, maxcorr <ch> <V>`.
 Global: `status, bipolar 0|1, fegain <1|0.27>, flush, days, reboot`.
 
 ## How it works
 
-- `freq.cpp`: I2S at 48 kHz, both channels, DC blocker, rising zero crossings with hysteresis and
-  sub-sample interpolation, counted over 1 s gates with no gaps between gates.
+- `freq.cpp`: I2S at 48 kHz, both channels, DC blocker, 6 kHz low-pass, rising zero crossings with
+  hysteresis (35 % of the peak) and sub-sample interpolation. v3: the periods are checked against their
+  median, so clicks are left out and sine / triangle / saw work as well as square; waves that cross
+  zero 2 or 3 times per cycle are recognised too.
   The time reference is the ESP's crystal (+-10..20 ppm = about 0.03 cent).
 - `tuner.cpp`: class `Tuner`, one object per oscillator, integral controller, `correction -= gain * error / 1200` once a second
-  (1 V = 1200 cents). Gain 0.3 settles in ~10 s and is stable even if the oscillator's
-  V/oct scaling is far off.
+  (1 V = 1200 cents). v3: gain 0.05 (5 %/s, settles in about a minute, "speed" in the Drift hold menu),
+  at most 1 cent of change per second, 0.3 cent dead band, median of the last 3 readings.
+  v3.4 settle gate: a reading more than 6 cents from the one before = the pitch is being played or
+  retuned, so the loop stops correcting (the learned correction stays on the jack; the screen shows
+  HOLD WAIT). After 5 s of a still pitch it corrects again. Settled on another note (>50 cents from
+  the target)? The target moves by whole semitones, so it holds the new note and only removes drift.
+  Quantize is not affected.
 - `datalog.cpp`: 32-byte records, RAM buffer of 4, per-day files.
 - `web.cpp`: page + REST API (`/api/status`, `/api/live`, `/api/hist`, `/log.csv`, `/api/set`).
 - `main.cpp`: a control task (measure, correct, log) separate from the web/OTA loop, so a long
   CSV download never stops the correction.
+
+## Front panel (v3)
+
+### Get it onto the board
+
+This version uses the LFO/envelope classes in `firmware/synthpatch/lib/engine`, so check out both folders:
+
+```
+git fetch origin
+git checkout origin/claude/project-thread-v95200 -- firmware/driftlog firmware/synthpatch
+platformio run -d firmware/driftlog -e ota -t upload
+```
+
+No new libraries are needed: the screen driver (`st7789.cpp`) and the fonts (`fonts.h`) are in this folder.
+The log, the drift settings and the WiFi stay as they were.
+
+### Controls
+
+| Control | Does |
+|---|---|
+| encoder turn | home: next output; menus: move the cursor, or change the value being edited (turn fast = 4x steps) |
+| encoder push | select: open the output / item, or start / stop editing a value (the value turns blue while editing) |
+| SW12 (top) | menu (press again = close it); **hold 1 s = screen off / on** |
+| SW13 (bottom) | back (stops editing first) |
+| mute buttons | toggle mute of the CV output below them (LED on = muted, the jack holds 0 V); remembered after a reboot |
+
+With the screen off, the first turn or push only wakes it, so nothing changes blind.
+
+### Pages
+
+- **Home**: one output at a time, big: CV1..CV8 (left to right on the panel: J10 J14 J12 J16 J11 J15 J13 J17), then V/oct A and B. CV outputs show their mode,
+  a ~7 s scope, their gate (lit while high) and the voltage now; V/oct shows the note and HOLD/FREE.
+  Turn = next output, push = its settings.
+- **Oscillator monitor**: see v3.41 below.
+- **Menu** (v3.36, 7 lines): Start / Stop, Patches, and five folders:
+  *Sequencers* (sequencer 1 and 2, drum sequencer, samples), *MIDI and clock* (MIDI, clock, key / scale),
+  *Controls* (buttons, gate inputs), *Tuning* (tuner, VCO calibration, piano sweep, pitch hold, and
+  *V/oct setup*: SW3 switch, 0 V notes, octaves) and *System* (screen, WiFi, QR code, info).
+- **CVn** (push on home): mode and its settings, the gate first:
+  - *LFO*: shape (sine, triangle, saw, square), rate 0.01..50 Hz, depth (peak volts), offset
+  - *LFO gated*: the same, but it restarts at every trigger and only runs while the trigger is high
+  - *Envelope*: attack, decay, sustain, release, peak volts, started by the trigger
+  - *Gate*, *Velocity*, *Mod wheel*, *Fixed V*, *Off*
+  - *Gate*: the gate jack above the output by default (GATE n -> CVn); it can be any gate, MIDI voice 1, voice 2, or "any note".
+  - Unipolar outputs (CV1, 2, 5, 6) swing an LFO around 5 V, bipolar ones (CV3, 4, 7, 8) around 0 V.
+- **Clock**: source *Internal* or *MIDI, else int.* (follows MIDI clock 0xF8 and Start/Stop/Continue; with no
+  clock for 0.5 s it carries on internally at the last tempo), tempo 20..300 BPM. Note lengths everywhere:
+  4 bars .. 1/32, with dotted (.) and triplet (T) values. CV modes *Clock* (pulses) and *Seq pitch*;
+  the Gate of an output can be *Clock* (at its note length) or *Sequencer*; LFOs have *Sync to clock*.
+- **Sequencer**: 1..16 steps, step length, gate length, a note or rest per step. V/oct A or B plays it when set
+  to *Sequencer* (MIDI page); envelopes on CV outs fire on every step with Gate = *Sequencer*.
+- **VCO calibration**: for the oscillator's own trimmers, before any digital correction. While open: that
+  input's pitch loop is off (correction 0 V), and all CV outputs are held at 0 V ("Mute CV outs", so an LFO on
+  FM can't spoil it).
+  - *Scale*: step 1, tune the VCO to "Low note" with the jack at exactly 0 V; step 2, "Start measuring": the V/oct steps 0..5 V up (always upwards, settling after each step, median of 4-10 readings).
+    A point with too few readings is *no signal*, one that spreads more than *Max jitter* is *unstable*; neither
+    is ever used. Per octave: its error (width - 1200 ct) with ok / wide / narrow, and the cumulative error.
+    *MAIN SCALE* = slope of a straight line through the lower octaves - 1200 (ct/oct); *HF* = how far the top
+    point is off that line. Advice: SCALE TOO WIDE/NARROW (with CW/CCW once "SCALE CW makes" is set),
+    TOP SHARP/FLAT -> HF trim (R50 on the Erica VCO3), NONLINEAR, UNSTABLE (results flip between sweeps),
+    INVALID (which octave and why), TRACKING OK (+ TUNE offset vs "Low note"). A new verdict needs two sweeps in a
+    row (hysteresis). Run continuously, or one sweep + "Measure again".
+  - *Octave switch*: holds the V/oct still; flip the VCO's octave switch and it shows each jump's error from a
+    whole number of octaves -> OCTAVE trimmer.
+  - Maths: include/vcocal.h, tested by tools/test_vcocal.cpp.
+- **Pitch hold / quantize**: per oscillator *Free*, *Hold* (slow drift hold) or *Quantize*: 20 times a second
+  the pitch is pulled to the nearest semitone; *speed* = how much of the way per 50 ms, *amount* = how close
+  (100 % = on the note). Also works while MIDI or the sequencer plays the V/oct.
+- **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (with in L) and B (with in R) do (drift hold, MIDI voice 1, voice 2),
+  which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
+  Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.
+- **Tuner**: pick a note (C .. B, or Auto), play the oscillator into IN L (J26) or IN R (J28) (push switches),
+  and turn the oscillator's knob until the needle is in the middle. Within 3 cents for 3 readings in a row (~0.75 s)
+  the box turns green **IN TUNE** and the middle two mute LEDs light (left LEDs = flat, right = sharp).
+  While the tuner is open the drift loop of that input is paused (output = base voltage). If you leave the
+  tuner while it shows IN TUNE, the drift loop then holds exactly that note.
+- **Drift hold**: Hold/Free, hold nearest note (snaps the target to the closest C, C#, ...), hold this exact Hz,
+  speed (default 5 %/s), reset correction, SW3 range.
+  Workflow: tune the oscillator with the Tuner (or by ear) close to a note, then "hold nearest note" and leave it in Hold.
+- **Screen**: brightness, turn off after 1/5/15/60 min (never while the tuner is open), rotate 180, turn off now.
+- **WiFi**: On, Power save (radio sleeps between beacons: less current, slower, OTA may stall), Off (no web, no OTA).
+  **The log keeps recording in every mode.** At boot WiFi always connects first to get the time (NTP), then goes off.
+  With WiFi off the clock runs on the ESP's crystal (a second or two per day).
+- **Info**: firmware, uptime, log size, SD, sensor, engine load.
+
+All settings are saved in flash 3 s after the last change (NVS "app").
+
+### How it is built
+
+| File | What |
+|---|---|
+| `modengine.cpp` | 1 kHz task: reads gates/buttons, MIDI, runs `synth::Lfo` / `synth::Envelope` per output, writes the DACs |
+| `voices.h` | MIDI note -> 2 voices (test: `g++ -std=c++17 -Iinclude tools/test_voices.cpp && ./a.out`) |
+| `patch.h` | all settings in one struct |
+| `ui.h / ui.cpp` | the menu: Composite pattern (pages hold items, a Link item opens a page), UiHost interface |
+| `ui_task.cpp` | encoder/buttons -> menu, screen on/off, saving settings; implements UiHost |
+| `canvas.cpp`, `st7789.cpp`, `fonts.h` | draw in RAM (PSRAM), send only the strips that changed |
+| `panel.cpp` | 74HC165 chain, encoder interrupt, debouncing |
+| `tools/preview.cpp` | renders the pages on a PC (same ui.cpp), to check layouts without the board |
+
+The screen and the SD card share one SPI bus (`tftbus.cpp` lock); the DACs and LEDs share the other (lock in `voct.cpp`).
+Not tested on the board yet: the screen on V2 (headers), MIDI on V2, the mute LED order (DS4 assumed above CV1).
+
+## Web: Sequencer, Outputs, Patches (v3.5)
+
+`http://<ip>/patch` (links at the top of the drift log page) has three tabs:
+
+- **Sequencer**: steps, step length, gate %, clock source + BPM, V/oct A/B function, a note per step,
+  shift / transpose / random / clear. The step that plays now is highlighted.
+- **Outputs**: every CV output (mode, gate, LFO, envelope in ms, ...) and the MIDI settings.
+- **Patches**: save the current setup under a name, load, overwrite, delete, start a new one,
+  download all patches to your PC and upload patch files again.
+
+Every change on these pages is sent to the module at once. A patch = CV outputs + gates, V/oct
+functions, MIDI, clock and sequencer (not screen, WiFi or the VCO calibration). Patch files are
+text (`/patches/<name>.txt` on the flash, `name=value` per line, see `include/patchio.h`), so old
+patches still load after an update that adds settings. REST API: see the top of `src/webpatch.cpp`.
+Envelope times are in ms (screen and web), sustain is a %.
+
+## Songs: long sequences from MIDI files (v3.6)
+
+Web page `/patch` → **Song** tab. Pick a `.mid` file; the browser reads it (nothing is sent until
+you press the button) and shows a piano roll of the result:
+
+- **Track / channel**: which part of the file. "all tracks" merges them.
+- **Polyphony**: chords can't all play on one V/oct. *mono: highest / lowest / last played* keeps one
+  note, *2 voices* puts the highest (or lowest) on V/oct A and the next one on V/oct B.
+- **Grid** 1/32 ... 1/8 (triplets too), **start bar**, **length** (up to 2048 steps: 256 beats = 64 bars
+  at 1/32, 128 bars at 1/16), **transpose**.
+- Held notes become ties (the gate stays high, no retrigger), repeated notes retrigger.
+
+"Send to module and play" stores the song on the SD card (`/songs/<name>.txt`, text, see `include/song.h`)
+and loads it into RAM; set the V/oct jack(s) to *Sequencer* and the sequencer to *Song*
+(menu → Sequencer → Plays, or the tab). Gate "Sequencer" = voice 1, "Seq voice 2" = voice 2.
+Without an SD card songs and patches go to the flash. A saved patch remembers its song.
+Patches are on the SD card too since v3.6 (older ones on the flash are copied over at boot).
+
+Engine timing: `/api/status` → `engine` shows the longest gap between two 1 ms engine ticks
+(`gap_us`) and how many came >3 ms late. Since 3.6 the clock, sequencer and LFOs use the real time,
+so a pause (the ESP32 halts both cores for a moment while writing the flash) no longer makes them late.
+
+## Playing it live (v3.7)
+
+- **Recenter (one-shot tuning)**: on the home screen, scroll to V/OCT A or B and push the encoder. It
+  measures the note that sounds now (0.25 s) and shifts that jack so it sits exactly on the nearest
+  semitone, then keeps that offset; it is added to Drift hold, MIDI and the sequencer alike. Unlike
+  Quantize it doesn't keep correcting, so you don't hear adjustments. Push again later to catch new
+  drift. Pitch hold menu: "recenter now" / "offset to 0". Settings of a V/oct are in the menu now.
+- **Sequencer envelopes**: switching V/oct A (B) to Sequencer puts a VCA envelope on CV1 (CV2),
+  gate Sequencer (Seq voice 2), but only if that CV was Off.
+- **Live sequence controls** (Sequencer page / web tab): transpose -24..+24, direction (forward,
+  backward, ping-pong, random), MIDI key transposes (C4 = as written). The stored notes don't change.
+- **Presets** (web → Patches): Acid Run, Two-Voice Song, Ping-Pong Arp, Slow Drone, MIDI Duo,
+  Clock Hub, each with a suggested wiring (include/presets.h).
+
+## v3.8
+
+- **Default voice** (a fresh start, or Patches -> "New (default voice)"): CV1 = envelope of V/oct A,
+  CV2 = envelope of V/oct B (gate "V/oct A/B" = whatever plays that jack: sequencer voice, MIDI voice,
+  or GATE 1/2 on Drift hold), CV3 = 1 Hz sine LFO, CV4 = 0.25 Hz triangle LFO. Envelopes peak at 5 V.
+- **Home CV view**: a still picture of the output (one LFO cycle / the ADSR shape) with a dot where
+  it is now, plus the rate in Hz (LFO) or what triggers it (envelope).
+- **V/oct on the home screen**: short push = its settings, hold 0.6 s = recenter.
+- 12 presets (6 new: Wobble Bass, Random Pentatonic, Octave Bounce, Pad Swell, Drum Triggers, Tape Wow).
+  A loaded patch file or preset starts from all outputs off.
+
+## v3.9
+
+- The moving dot on the CV picture is gone (it didn't follow the line well).
+- **Edit the picture** (home screen, CV in Envelope or LFO mode): push = start editing. The part being
+  changed lights up and its value is shown big; turn to change it, push for the next part, back = cancel
+  (everything returns to how it was before the first push).
+  - Envelope: attack -> decay -> sustain -> release -> done. Times step 12 % per detent (1..10000 ms),
+    sustain 2 % per detent.
+  - LFO: rate (note length when synced) -> depth -> shape -> done.
+- Hold the encoder on a CV (0.6 s) = all its settings (mode, gate, ...). Other modes open the settings
+  on a short push, as before.
+
+## v3.10
+
+- **New /patch page**, made to look like a rack instead of a spreadsheet:
+  - **Rack**: one module panel per CV jack, colour = mode, knobs (drag up/down, Shift = fine, wheel,
+    double-click = type), shape buttons, a scope of the shape with the live level, LEDs and a meter
+    for the jack. MIDI IN and CLOCK panels.
+  - **Patch cables**: blocks for GATE IN, MIDI IN, CLOCK, SEQUENCER, PITCH HOLD and the V/oct note
+    gates on the left, the 8 modules in the middle, the jacks on the right. Drag from an output to an
+    input: yellow = trigger (sets the module's gate source, and switches Off/LFO/... to a mode that
+    uses a trigger), blue = pitch (what a V/oct jack plays), purple = modulation. Click a cable to
+    edit or remove it, click a module to turn its knobs.
+  - **Sequencer**: piano roll (click = note, click again = rest, drag = pitch / paint), knobs for tempo,
+    length, gate and transpose.
+  - **Patches** and presets as cards with a mini picture of the 8 modules.
+- **Internal cables** (engine): up to 8. Source = a MIDI CC (with "learn"), another CV output, mod
+  wheel, velocity or pitch bend. Target = rate, depth, offset, attack, decay, sustain, release, peak or
+  fixed V of one module. value = knob + amount x source. Saved in patches as mod1..mod8.*.
+- /api/status adds cv[] (volts per jack), trig, gates and midi.cc / cc_val.
+- **WiFi networks** (wifinet.h): up to 8 saved networks; at boot the module scans and joins the
+  strongest one it knows. None in range: it opens the hotspot **SynthPatch-Setup** (password
+  `synthpatch`), web page http://192.168.4.1/wifi (phones usually open it by themselves). While the
+  hotspot is open it looks for a known network every minute. Add/forget networks on /wifi or on the
+  module: Menu -> System -> WiFi -> Add network (scan, then type the password with the encoder: turn = pick,
+  push = type, hold = done, back = delete). The network from secrets.h is saved the first time.
+- **QR code** page (Menu -> System -> QR code): scan it with a phone to open http://<ip>/patch. With the
+  hotspot open, push for a code that joins the hotspot.
+
+## v3.11
+
+- /patch restyled: flat greys like a DAW, colour only for the module type, sliders instead of knobs
+  (click or drag, Shift = fine, wheel, double-click the value to type).
+- Sequencer: a cell grid like a DAW piano roll, with key (C..B) and scale (chromatic, major, minor,
+  dorian, phrygian, lydian, mixolydian, locrian, minor pentatonic) choosing the rows; the tempo slider
+  on top; random notes stay in the chosen key.
+- Patch categories: Bass, Lead, Pad, Rhythmic, Drone, Experimental, Drums, Utilities. Chosen when
+  saving (or on a card later), stored as "meta.category=..." in the patch file; cards are grouped and
+  can be filtered. Presets have one too.
+
+## v3.12: hardware panels in the rack
+
+The Rack tab now also shows the module's own jacks and buttons:
+
+- **GATE IN**: a live LED per gate input and which CV it triggers.
+- **MUTE**: the 8 mute buttons; click = the same as pressing the button (`POST /api/mute?i=1..8`). `/api/status` has `"mutes"` (bit n = output n+1 muted).
+- **V/OCT A / B**: what plays the jack (Hold, MIDI 1, MIDI 2, Seq), the live output voltage and the note its VCO plays.
+- **AUDIO IN L / R**: measured frequency, note + cents and input level. The input is AC-coupled, so it reads audio, not slow CV. `/api/status` has `"swap"` (the L/R pairing).
+
+## v3.13: own look, light mode, key and scale
+
+- **Web page style:** dark graphite panels with a coloured edge per module type, rounded chips,
+  LED-segment sliders (lit segments in the module colour, a thin bar as the handle).
+  **Light mode:** the button top right (remembered in the browser; first visit follows the OS setting).
+- **Key / scale on the module** (Menu > MIDI and clock > Key / scale, also the key and scale rows on the web Sequencer tab):
+  - the pitch quantizer (Pitch hold / quantize, mode Quantize) pulls the VCO to the nearest note
+    **of the scale** (20 ct hysteresis), not just the nearest semitone;
+  - "MIDI notes: in key" and "Sequencer: in key" move notes to the nearest scale note before they
+    reach the V/oct jacks (ties go down). Chromatic = nothing changes.
+  - 12 scales: chromatic, major, minor, dorian, phrygian, lydian, mixolydian, locrian, minor and
+    major pentatonic, blues, harmonic minor (`include/scale.h`, test: `tools/test_scale.cpp`).
+  - Saved in patches as `scale.key`, `scale.type`, `scale.midi`, `scale.seq`.
+
+## v3.14: module ports and free jack routing (free patching, step 1)
+
+Every module now has the ports of a function generator (modelled on Make Noise Maths and the
+Doepfer A-140):
+
+| port | what it does |
+|---|---|
+| **trig** in | the gate / trigger (as before) |
+| **retrig** in | its rising edge restarts the module now: envelope from the current level, LFO phase to 0 (`outN.retrig`) |
+| **mod** in | the internal cables (CC, mod wheel, velocity, bend, a CV jack, or **another module**) |
+| **cycle** | an envelope starts again when it ends: an LFO with an ADSR shape (`outN.cycle`) |
+| **level** | a VCA in the module, 0..100 %; also a modulation target (`outN.level`) |
+| **out** | the main output |
+| **inv** | inverted: mirrored around an LFO's centre, upside down for an envelope |
+| **EOR** | end of rise: high from the top of the attack until the next rise (LFO: 2nd half of the cycle) |
+| **EOC** | end of cycle: high when the envelope is back at rest (LFO: 5 ms pulse per cycle) |
+
+EOR and EOC are also trigger sources ("CV n end of rise / end of cycle"): EOC into the next
+module's trig makes a chain, into its own trig a loop.
+
+**Jacks:** each CV jack plays one output of any module (`outN.jack` = module, `outN.jackout` =
+Main / Inverted / End of rise / End of cycle). Default: jack n = module n, main. EOR/EOC on a jack
+is a gate (10 V on 0..10 V jacks, +5 V on ±5 V jacks). Mute buttons work per jack.
+On the module: CV page > Retrigger, Cycle, Level, Jack plays, Jack output. On the web: drag
+cables on the Patch cables tab, or use the selects in each rack panel. `/api/status` has `eor` and
+`eoc` bit masks.
+
+## v3.15: calmer web style
+
+Warm off-white "paper" with black ink by default (dark mode = warm near-black), one accent colour
+(cable red) for what is active, muted colours only for the module types, 1 px borders and 3 px
+corners, no glows or shadows, a serif for headings. The Rack tab puts the 8 modules in the main
+workspace and the module's own hardware (clock, MIDI, V/oct jacks, gates, mutes, audio in) in a
+narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing one red.
+
+## v3.38: menus on the blocks
+
+- **MIDI IN** has a menu for the channel and four CC outputs, each with a menu for the CC. The block
+  **MIDI CC** adds eight more. **MIDI keys + program** turns four single keys and two program changes into
+  triggers; "program loads patch" lets a program change choose the patch.
+- **CLOCK** has four outputs with a menu for the note length. The fixed list of before is only drawn while
+  an older patch uses it.
+- **One output per module**, with a menu for what it gives (normal, inverted, end of rise, end of cycle).
+  Inputs without a use are gone, the others have a name.
+- **Noise** is white, pink, brown or blue (`include/noise.h`).
+- **Quantizer**: the voltage in its input goes to the nearest note of a scale. Its output also fits a V/oct jack.
+- A CC, gate, clock or pitch can go **straight to a CV jack**, without using one of the 8 modules. In the
+  rack a CV jack can also copy a V/oct jack.
+- The modules are in five groups: Sources, Modulation, Rhythm, Sound, Utilities.
+
+## v3.39: samples on a CV jack, and a distortion
+
+- The samples and the sample players can go to V/oct A, V/oct B and **one CV jack** (12 bit, around 0 V, or
+  around 5 V on the 0..10 V jacks 1, 2, 5 and 6). Drag their out to the jack; on the module: Samples >
+  CV jack for samples. One CV jack at a time: every 50 us slot on the SPI bus has room for one extra frame
+  (`include/dacstream.h`).
+- **Distortion** (`include/distort.h`, group Sound): Soft, Hard, Fold or Crush, with drive, mix and level and an
+  input for the drive. The pads you patch into it go out through it. It works on the samples only, not on
+  the audio inputs.
+
+## v3.40: Wobble
+
+- **Wobble** (group Utilities, `include/wobble.h`): the voltage patched into it comes out moving a little up and
+  down at random. Depth in cents (1 V = 1200 cents), speed in Hz, and three types: Random, Vinyl (one slow wave
+  per turn of the record) and Tape (random plus a fast shake). It has inputs for the signal and the depth.
+- Patch **Vinyl Pad**: two MIDI voices, each through its own Wobble to V/oct; the mod wheel makes it deeper.
+- A module that passes on a pitch (Quantizer, Wobble) can go below 0 V in every slot, not only in 3, 4, 7 and 8.
+
+## v3.41: a clean patch bank, patching styles, a new oscillator monitor
+
+- The built-in patches are gone, except **Clock Hub** and **Clock Divider** (the old ones are in git: 3.40,
+  `include/presets.h`). New ones are added one at a time. The first is **Round Bass**. Your own saved patches stay.
+- **Patching styles** (`STYLES` in `include/presets.h`): a fixed way to plug the cables in, so you can change
+  patches without touching a cable. Patches can be sorted by type or by style, on the web page and on the module
+  (Patch bank > Sorted by); "Which cables" shows the list. A saved patch has its style in the file: `meta.style=`.
+
+  | | Two oscillators | Mono + drums | Tuning |
+  |---|---|---|---|
+  | V/oct A | oscillator 1 | oscillator | oscillator 1 |
+  | V/oct B | oscillator 2 | mixer (samples) | oscillator 2 |
+  | CV 1, 2 | VCA 1, 2 | CV 1: VCA | |
+  | CV 3, 4 | FM of oscillator 1, 2 | | |
+  | CV 5 | filter cutoff | | |
+  | Gates | open | drums 1-8 | |
+  | IN L, R | | | sound of oscillator 1, 2 |
+
+- VCO calibration, piano sweep and oscillator monitor are functions, not patches: Menu > Tuning, or the **Tools** tab.
+- **Oscillator monitor** (`include/oscmon.h`): on or off, for both oscillators. It only listens. When a pitch has been
+  stable for 5 s it shows the closest note, how far off it is, and the drift from then on. "Warn above" gives a
+  message on the module's screen and the web page when a note is further off than that many cents.
+  REST: `GET /api/monitor`, `POST /api/monitor?on=1&limit=10`.
+
+## v3.42: Flute, and glide
+
+- Patch **Flute** (Lead, Two oscillators): vibrato that comes in on held notes, breath noise on the filter, tied notes glide.
+- **Vinyl Pad** is back, now for the cables of Two oscillators: its slow filter movement is on CV5.
+- **Glide** (`include/glide.h`) for MIDI voices on the V/oct jacks: 0 to 2000 ms, between tied notes only or between all
+  notes. Module: MIDI and clock > MIDI. Web page: Rack > two sequencers, clock and MIDI.
+
+**v3.42.1:** an envelope can start every new trigger at 0 V ("New trigger: starts at 0", on the web page "from 0"). Vinyl Pad
+uses it on CV5: every new key starts with the filter closed, then it opens in 7 seconds.
+
+**v3.43:** save a patch on the module (Menu > Save patch, or hold the encoder on the PATCHES page). Opening a patch goes
+straight to CV1. Back on a CV or V/oct page opens its settings, back again returns. New patch "Soft Piano", envelopes with a
+natural decay ("Decay curve") and the MIDI sustain pedal (CC 64) for every patch that plays MIDI notes.
+
+**v3.44:** record a MIDI melody into a sequencer (`include/noterec.h`). Back on a CV page opens the Record page: choose the
+sequencer, bank, bars, beats per bar and quantize, press Record, it counts one bar and records by itself, then plays it
+back. A bank now holds up to 64 steps, with held notes and how hard each was played. When no jack follows the sequencer, it
+plays through the MIDI voices, so any MIDI patch plays the recording. New patch "Key Runner"; Soft Piano opens the VCA and
+the filter less when played hard.
+
+**v3.44.1:** web page: a sequence longer than 16 steps fits in its block in the patch cables, and steps 17-64 are drawn there,
+in the rack and in the patch details. Recording: the first note may be up to an eighth note early and still lands on step 1.
+
+**v3.45:** while you record the screen shows a big dot per beat, the panel LEDs show the beat, and a click comes out of a CV
+jack (CV 8 when the patch leaves it free, see Record > Click): patch it to your mixer. New patch "Cello and Bells".
+
+**v3.45.1:** fewer clicks: an envelope's voltage no longer jumps when a harder or softer note comes while the last one still
+sounds, and the VCA attacks of the built-in patches are 4 to 6 ms (they were 1 to 3 ms: two or three big steps).
+
+**v3.45.2:** while the Tuner page is open, a Wobble module on that oscillator's V/oct (Vinyl Pad) stops wobbling, so the pitch
+stands still while you turn the knob. Notes still come through.
+
+**v3.45.3:** "Cello and Bells" is now two patches, "Cello" and "Bells". Bells uses both oscillators for one bell: the note, and
+the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus 1.46 V).
+
+**v3.45.4:** "Key Runner" plays only while you hold a key (Run input = any MIDI key), always from step 1.
+
+**v3.45.5:** a sequencer with "MIDI any" on Run in follows the keys you really hold: the sustain pedal no longer keeps it going,
+and every new key starts it again. `/api/status` shows run_in, keys and pedal under seq.
+
+**v3.45.6:** web page: the "plays" and trigger lists show only what the patch uses. "more..." at the end shows everything, in groups.
+
+**v3.45.7:** one LFO instead of "LFO" and "LFO gated". Trigger None = it always runs, with a trigger it runs while that is high.
+Old patches keep their sound: a free LFO gets trigger None when it is loaded.
+
+**v3.46:** a Noise module on a V/oct or CV jack now plays at 20 kHz (sound up to 10 kHz) instead of 1000 values per second.
+One CV jack at a time, and not while another CV jack plays samples. Into another module it is still a random voltage.

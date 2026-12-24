@@ -1,5 +1,5 @@
 // Long-term log: one 32-byte record every 15 s (both oscillators + climate),
-// one file per UTC day (/log/YYYYMMDD.bin).
+// one file per UTC day (/log/YYYYMMDD.r32; older firmware used .bin, still read back).
 //
 // Where it lives:
 //  - LittleFS on the ESP's own flash, the 3.4 MB "spiffs" data partition of default_16MB.csv.
@@ -23,7 +23,9 @@ constexpr uint8_t SIGNAL = 2;     // at least one valid frequency reading in the
 constexpr uint8_t CHANGED = 4;    // a setting (target, mode, base...) changed in the interval
 constexpr uint8_t CLAMPED = 8;    // correction hit its limit
 constexpr uint8_t BOOT = 16;      // first record after a (re)boot
-constexpr uint8_t OUTRANGE = 32;  // error > 300 cents, loop paused
+constexpr uint8_t OUTRANGE = 32;  // error > 100 cents (300 before v3), loop paused
+constexpr uint8_t MOVING = 64;    // v3.4: the pitch changed in this interval (played, retuned,
+                                  // modulated), so this record is not drift
 }  // namespace flag
 
 #pragma pack(push, 1)
@@ -46,6 +48,7 @@ static_assert(sizeof(Record) == 32, "record layout changed: old logs would not r
 
 bool begin();                       // mount LittleFS (formats it on first use) + try SD
 void add(const Record &r);
+void poll();  // call often: writes the records to the flash at a good moment
 void flush();                       // write the RAM buffer now (before OTA / reboot)
 bool sdPresent();
 uint32_t recordCount();             // records written since boot

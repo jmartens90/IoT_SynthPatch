@@ -10,6 +10,7 @@
 //   POST /api/set?bipolar=0|1 SW3 position (both outputs)
 //   POST /api/erase?confirm=yes   delete the flash log (SD copy is kept)
 #pragma once
+#include <string>
 #include <Arduino.h>
 
 namespace web {
@@ -22,7 +23,11 @@ struct Env {          // latest sensor values, filled in by the control task
 
 void begin();
 void loop();
+// v3.15.8 diagnostics: "web max <ms> <uri> last <uri>"
+std::string handlerInfo();
+void restartMdns();   // after WiFi was off
 void pushLive(int ch, uint32_t t, float hz, float errCents, float corrV);
 void setEnv(const Env &e);
+Env getEnv();         // for the screen
 
 }  // namespace web
