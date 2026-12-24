@@ -460,3 +460,5 @@ stands still while you turn the knob. Notes still come through.
 
 **v3.45.3:** "Cello and Bells" is now two patches, "Cello" and "Bells". Bells uses both oscillators for one bell: the note, and
 the metal tone of the strike 17.55 semitones higher (V/oct B plays the note plus 1.46 V).
+
+**v3.45.4:** "Key Runner" plays only while you hold a key (Run input = any MIDI key), always from step 1.

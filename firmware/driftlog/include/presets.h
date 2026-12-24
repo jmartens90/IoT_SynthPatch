@@ -129,13 +129,14 @@ constexpr Preset LIST[] = {
      "mod2.src=11\nmod2.to=0\nmod2.param=7\nmod2.amount=3\nmod3.src=11\nmod3.to=1\nmod3.param=7\nmod3.amount=2.6\n"
      "mod4.src=42\nmod4.to=0\nmod4.param=4\nmod4.amount=-3000\nmod5.src=42\nmod5.to=1\nmod5.param=4\nmod5.amount=-600\n"},
     {"Key Runner", "Generative", "Two oscillators",
-     "A rhythmic melody of one bar that plays by itself and moves with the key you press: C4 = as written, another key = the "
-     "whole melody from there, and it stays there. Some notes are louder: they open the filter (CV5) further, and a slow LFO "
-     "makes it a bit brighter and darker over time. Start / Stop sequencers is at the top of the menu.",
+     "A rhythmic melody of one bar that plays while you hold a key, from its first step. C4 = as written, another key = the "
+     "whole melody from there. Press the next key before you let go and it moves along without starting again. Some notes are "
+     "louder: they open the filter (CV5) further, and a slow LFO makes it a bit brighter and darker over time. Should it play "
+     "by itself? Set the sequencer's Run input to None.",
      "Oscillator 1: saw or pulse. Oscillator 2: the same note or one octave higher. Low-pass filter quite closed with some "
      "resonance, its CV attenuator about halfway. FM attenuators closed.",
      "voct.a=3\nvoct.b=3\nclock.bpm=112\nmidi.driftcorr=1\n"
-     "seq.notes=48,0,48,60,0,55,0,58,48,0,51,0,53,55,0,46\nseq.steps=16\nseq.div=14\nseq.gate=45\nseq.keytranspose=1\n"
+     "seq.notes=48,0,48,60,0,55,0,58,48,0,51,0,53,55,0,46\nseq.steps=16\nseq.div=14\nseq.gate=45\nseq.keytranspose=1\nseq.run=10\nseq.start=0\n"
      "seq.v1=0eb7c0800d08ca70\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=6\nout1.decay_ms=260\nout1.sustain=0.3\nout1.release_ms=140\nout1.peak=4.5\n"
      "out2.mode=3\nout2.gate=13\nout2.attack_ms=6\nout2.decay_ms=130\nout2.sustain=0.1\nout2.release_ms=90\nout2.peak=4\n"
