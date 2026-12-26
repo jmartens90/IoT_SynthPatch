@@ -473,6 +473,15 @@ int main(int argc, char **argv) {
     }
     s.last.step[6].osc[1].hz = NAN, s.last.step[6].osc[1].flags = octdrift::flag::NO_SIGNAL, s.drift[1][6] = NAN;
   }
+  ui.home(), ui.menu();
+  for (int k = 0; k < 12 && ui.current()->title() != "Tuning"; k++) {  // find the folder
+    ui.press();
+    if (ui.current()->title() == "Tuning") break;
+    ui.home(), ui.menu(), ui.turn(-40);
+    for (int n = 0; n <= k; n++) ui.turn(1);
+  }
+  ui.draw(c, l);
+  save(c, dir + "55_tuning_busy.ppm");
   ui.home(), ui.openTool(Ui::Tool::OctDrift);
   ui.draw(c, l);
   save(c, dir + "52_oct_run.ppm");

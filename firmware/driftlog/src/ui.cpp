@@ -3180,11 +3180,15 @@ void Ui::build() {
   monitor_ = make(std::make_unique<MonitorPage>(*this));
   oct_ = make(std::make_unique<OctDriftPage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
-  // While the drift test has the V/oct jacks, the pages that need them too are not offered
+  // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
+  // menu, say so, and lead to the page that has the jacks (Stop is there).
   auto jacksFree = [this] { return host_.octStatus().state == octdrift::State::Off; };
-  tuning.add(std::make_unique<Link>("Tuner", tuner_))->showIf(jacksFree);
-  tuning.add(std::make_unique<Link>("VCO calibration", cal_))->showIf(jacksFree);
-  tuning.add(std::make_unique<Link>("Piano sweep", sweep_))->showIf(jacksFree);
+  for (auto &[name, page] : std::initializer_list<std::pair<const char *, Page *>>{
+           {"Tuner", tuner_}, {"VCO calibration", cal_}, {"Piano sweep", sweep_}}) {
+    tuning.add(std::make_unique<Link>(name, page))->showIf(jacksFree);
+    tuning.add(std::make_unique<Action>(name, [this](Ui &u) { u.push(oct_); }, [] { return std::string("drift test is on"); }))
+        ->showIf([jacksFree] { return !jacksFree(); });
+  }
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));

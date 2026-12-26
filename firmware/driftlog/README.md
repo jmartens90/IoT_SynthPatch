@@ -481,3 +481,6 @@ C4 C2 C3 C4 C5 C6 C7 C4 with raw voltages (C4 = 0 V, SW3 at -5..+5 V), to see if
   - `/multioctave.csv` (all measurements) and `/multioctave.csv?summary=1`; `session=` picks a test, `session=all` gives all.
   - relative_error_cents has the C4 of that moment taken off: the line between the first and the last C4 of the sweep.
   - In /log.csv the records during a sweep have flag 128; the drift graph leaves them out.
+
+**v3.47.1:** V/oct set to Drift hold while the drift page held the jacks was not noticed, and calibration then stayed blocked. Tuner,
+calibration and piano sweep stay visible during the test. `/api/status` engine.parts = the slowest time of each part of a tick (us).

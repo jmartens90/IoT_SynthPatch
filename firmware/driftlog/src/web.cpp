@@ -396,7 +396,11 @@ static void handleStatus() {
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
     // Engine timing: is anything holding up the 1 kHz engine (sequencer "hangs")?
     j += ",\"engine\":{\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
-         ",\"late\":" + String(ml.lateTicks) + "}";
+         ",\"late\":" + String(ml.lateTicks) + ",\"parts\":[";
+    uint32_t parts[10];  // the slowest time of each part of a tick in the last second (secMark)
+    modengine::sectionUs(parts);
+    for (int k = 0; k < 10; k++) j += String(k ? "," : "") + String(parts[k]);
+    j += "]}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"step2\":" + String(ml.seqStep2) + ",\"bank\":" + String(ml.seqBank[0] + 1) +

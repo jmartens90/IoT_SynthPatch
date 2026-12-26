@@ -214,7 +214,7 @@ State Tuner::state() {
   s.targetHz = 261.625565f;
   s.baseV = s.outV;
   s.qCorrV = 0;  // (corrV stays: the engine remembers it for afterwards)
-  s.external = s.clamped = false;
+  s.clamped = false;  // (external stays true to life: modengine::apply() looks at it)
   s.settled = heldSteady_;
   s.outOfRange = heldSteady_ && fabsf(s.errCents) > OUT_OF_RANGE_CENTS;
   return s;

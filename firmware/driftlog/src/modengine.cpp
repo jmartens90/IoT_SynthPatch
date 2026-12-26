@@ -1474,6 +1474,7 @@ void apply(const patch::Settings &s) {
     pendingVersion++;  // ... then the engine starts writing at its next tick
   }
   for (int o = 0; o < 2; o++) {
+    // (also during the drift test: the loop then takes over when the test lets go)
     if (s.voct[o] == patch::VoctFunc::Drift && tuner::tuners[o].state().external) {
       vTaskDelay(pdMS_TO_TICKS(5));          // let the engine see the new settings first
       tuner::tuners[o].setExternal(false);   // the loop's voltage goes back on the jack
