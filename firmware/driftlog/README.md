@@ -484,3 +484,6 @@ C4 C2 C3 C4 C5 C6 C7 C4 with raw voltages (C4 = 0 V, SW3 at -5..+5 V), to see if
 
 **v3.47.1:** V/oct set to Drift hold while the drift page held the jacks was not noticed, and calibration then stayed blocked. Tuner,
 calibration and piano sweep stay visible during the test. `/api/status` engine.parts = the slowest time of each part of a tick (us).
+
+**v3.47.2:** VCO calibration measures C2..C7 (-2..+3 V) when 0 V = C4. One bad note keeps the rest, and the screen names
+the note and the reason. A wave that is too low to measure is no longer called "no signal".

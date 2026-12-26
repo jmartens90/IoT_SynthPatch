@@ -452,6 +452,18 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "38_sweep_check.ppm");
+  // v3.47.2: calibration with C4 at 0 V, on an oscillator that is too low, and with one bad note
+  ui.home(), ui.openTool(Ui::Tool::Calibration);
+  l.in[0] = {false, 0, 1.2f, 5000};
+  ui.draw(c, l);
+  save(c, dir + "56_cal_low.ppm");
+  for (int k = 5001; k < 5400; k++) {
+    float v = std::isnan(host.trimV) ? 0 : host.trimV;
+    l.in[0] = {v > -1.5f, (float)(261.6 * std::pow(2.0, v)), 2.0f, (uint32_t)k};
+    ui.draw(c, l);
+  }
+  save(c, dir + "57_cal_badnote.ppm");
+  l.in[0] = {true, 263.0f, 2.0f, 6000};
   // v3.47: the multi-octave drift test: before, tuning, and running with its three tables
   ui.openTool(Ui::Tool::OctDrift);
   ui.draw(c, l);

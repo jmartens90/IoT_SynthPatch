@@ -1313,6 +1313,12 @@ class DrumPage : public MenuPage {
   Settings *set_;
 };
 
+// v3.47.2: there is no pitch to show: is nothing plugged in, or is there a wave that is too low to
+// measure? (In 0.25 s you need a few whole waves, so below about 16 Hz it doesn't work.)
+static const char *whyNoPitch(const UiLive::Input &in) {
+  return in.vpp > 0.05f ? "too low to measure: turn it up" : "no signal on the input";
+}
+
 // ---------------------------------------------------------------- VCO calibration
 // Measures how one oscillator tracks 1 V/oct and says which trimmer to turn (maths and
 // diagnosis in vcocal.h). While this page is open:
@@ -1426,7 +1432,7 @@ class CalPage : public MenuPage {
     c.text(8, y + 2, "1. Tune the VCO to " + noteName(tuneNote()) + " with its knob", col::TEXT);
     c.text(8, y + 20, fmt("   V/oct out %.2f V, SW3 menu: ", voctcode::tuneVolts(bipolar_)) + (l.bipolar ? "-5..+5" : "0..10"), col::DIM);
     if (!in.valid) {
-      c.text(8, y + 44, "no signal on the input", col::DIM);
+      c.text(8, y + 44, whyNoPitch(in), col::WARN);
     } else {
       double midi = 69 + 12 * std::log2(in.hz / 440.0);
       double off = (midi - tuneNote()) * 100;  // cents from the note to tune to
@@ -1466,7 +1472,7 @@ class CalPage : public MenuPage {
       c.text(8, ry, lbl, k == pt_ && running_ ? col::ACCENT : col::DIM);
       if (cal_.sweeps() == 0 || cal_.state(k) != VcoCal::PointState::Ok || cal_.state(k - 1) != VcoCal::PointState::Ok) {
         c.text(120, ry, cal_.sweeps() ? cal_.pointProblem(cal_.state(k) != VcoCal::PointState::Ok ? k : k - 1) : "-",
-               col::LINE);
+               cal_.sweeps() ? col::WARN : col::LINE);
         continue;
       }
       double e = cal_.octErr(k);
@@ -1474,11 +1480,12 @@ class CalPage : public MenuPage {
       c.text(170, ry, fmt("%+.1f ct", e), cc, Font::Small, Align::Right);
       const char *w = std::fabs(e) <= cal_.config().tol ? "ok" : e > 0 ? "wide" : "narrow";
       c.text(184, ry, w, cc);
-      c.text(Canvas::W - 6, ry, fmt("%+.0f", cal_.cumulative(k)), col::LINE, Font::Small, Align::Right);  // cumulative
+      if (cal_.state(0) == VcoCal::PointState::Ok)  // counted from the lowest note
+        c.text(Canvas::W - 6, ry, fmt("%+.0f", cal_.cumulative(k)), col::LINE, Font::Small, Align::Right);  // cumulative
     }
     int yy = y + 4 + cal_.span() * rowH;
     if (cal_.sweeps() == 0) {
-      c.text(8, yy, l.in[input_].valid ? "measuring octave " + std::to_string(pt_) + " ..." : "no signal on the input",
+      c.text(8, yy, l.in[input_].valid ? "measuring " + noteName(lowNote() + 12 * pt_) + " ..." : whyNoPitch(l.in[input_]),
              col::DIM);
       c.hline(0, yy + 38, Canvas::W, col::LINE);
       return yy + 41 - y;
@@ -1496,6 +1503,11 @@ class CalPage : public MenuPage {
     return yy + 41 - y;
   }
 
+  // "C2 (-2 V): unstable, 4.1 ct": which note went wrong, and how
+  std::string problem(int k) const {
+    std::string s = noteName(lowNote() + 12 * k) + fmt(" (%+.0f V): ", low() + k) + cal_.pointProblem(k);
+    return cal_.state(k) == VcoCal::PointState::Unstable ? s + fmt(", %.1f ct", cal_.spread(k)) : s;
+  }
   std::string advice(VcoCal::Verdict v) const {
     using V = VcoCal::Verdict;
     uint8_t dir = ui_.settings().trimDir[input_];
@@ -1504,7 +1516,7 @@ class CalPage : public MenuPage {
       return cw ? " CW" : " CCW";
     };
     switch (v) {
-      case V::Invalid: return "INVALID: octave " + std::to_string(cal_.badPoint()) + " " + cal_.pointProblem(cal_.badPoint());
+      case V::Invalid: return problem(cal_.badPoint());
       case V::Unstable: return "UNSTABLE: results flip, check FM/warm-up";
       case V::ScaleWide: return "SCALE TOO WIDE: turn SCALE" + turn(false);
       case V::ScaleNarrow: return "SCALE TOO NARROW: turn SCALE" + turn(true);
@@ -1549,12 +1561,16 @@ class CalPage : public MenuPage {
     }
     cal_.analyse();
     {
-      double lowOff = 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0)));
-      if (cal_.badPoint() >= 0) {
-        backToTuning("last sweep failed (octave " + std::to_string(cal_.badPoint()) + " " +
-                     cal_.pointProblem(cal_.badPoint()) + "): retune");
+      // v3.47.2: one bad note keeps the rest: the octaves that did work stay on the screen, and the
+      // next sweep tries again. Only when nothing was measured is there something to tune first.
+      int good = 0;
+      for (int k = 0; k <= cal_.span(); k++) good += cal_.state(k) == VcoCal::PointState::Ok;
+      if (!good) {
+        backToTuning("nothing measured: " + problem(0));
         return;
       }
+      const bool haveLow = cal_.state(0) == VcoCal::PointState::Ok;
+      double lowOff = haveLow ? 1200.0 * std::log2(cal_.hz(0) / (440.0 * std::pow(2.0, (lowNote() - 69) / 12.0))) : 0;
       if (std::fabs(lowOff) > 100) {  // the scale trimmer moved the low note far away
         backToTuning(fmt("low note %+.0f ct off: retune to ", lowOff) + noteName(tuneNote()));
         return;
@@ -1575,11 +1591,11 @@ class CalPage : public MenuPage {
     waitSeq_ = seqNow + 1 + settle;  // +1: the reading running now is mixed
   }
   // The voltage of the lowest point. v3.32: never use the ends of the range, the DAC runs out of
-  // codes there. At -5..+5 V it starts at C1 if that is possible (0 V = C4: from -3 V up), at 0..10 V
+  // codes there. At -5..+5 V it starts at C2 if that is possible (0 V = C4: from -2 V up), at 0..10 V
   // it starts at 1 V.
   float low() const {
     if (!bipolar_) return 1.0f;
-    return (float)std::min(4 - span_, std::max(-4, (int)std::ceil((24 - ref_) / 12.0f)));
+    return (float)std::min(4 - span_, std::max(-4, (int)std::ceil((36 - ref_) / 12.0f)));
   }
   int lowNote() const { return ref_ + 12 * (int)low(); }  // ref_ = the note at 0 V
   int tuneNote() const { return ref_ + 12 * (int)voctcode::tuneVolts(bipolar_); }
@@ -1889,7 +1905,7 @@ class SweepPage : public MenuPage {
       case S::Failed: c.text(8, y, "no steady signal: check the cables", col::BAD); break;
       default:
         if (!in.valid) {
-          c.text(8, y, "no signal on input " + std::string(input_ ? "R" : "L"), col::WARN);
+          c.text(8, y, whyNoPitch(in), col::WARN);
         } else {
           const int z = (int)std::lround(69 + 12 * std::log2(in.hz / 440.0f)) - 12 * (int)voctcode::tuneVolts(l.bipolar);
           const int lo = std::max<int>(VcoSweep::KEY_LO, z - (l.bipolar ? 60 : 0));
@@ -2059,7 +2075,7 @@ class OctDriftPage : public MenuPage {
   }
 
  protected:
-  int header(Canvas &c, const UiLive &, int y) override {
+  int header(Canvas &c, const UiLive &l, int y) override {
     using octdrift::State;
     st_ = ui_.host().octStatus();
     const octdrift::Status &s = st_;
@@ -2083,7 +2099,7 @@ class OctDriftPage : public MenuPage {
       for (int o = 0; o < 2; o++) {
         const float ct = s.nowCt[o];
         const bool near = std::fabs(ct) < 100;
-        const std::string how = std::isnan(ct) ? "no signal" : near ? fmt("%+.1f ct", ct) : fmt("%+.2f oct", ct / 1200);
+        const std::string how = std::isnan(ct) ? (l.in[o].vpp > 0.05f ? "too low" : "no signal") : near ? fmt("%+.1f ct", ct) : fmt("%+.2f oct", ct / 1200);
         c.text(8, ry + 8, "VCO " + std::to_string(o + 1), col::DIM);
         c.text(80, ry, how, near && std::fabs(ct) < 3 ? col::ACCENT : col::TEXT, Font::Big);
         ry += 38;
