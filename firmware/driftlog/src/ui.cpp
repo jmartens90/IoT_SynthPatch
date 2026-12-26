@@ -2024,6 +2024,147 @@ class MonitorPage : public MenuPage {
   Ui &ui_;
 };
 
+// ---------------------------------------------------------------- multi-octave drift (v3.47)
+// The 24-hour test of octdrift.h. This page only shows it and starts or stops it: the test itself runs
+// in the control task, so you can leave this page and the screen may go off.
+class OctDriftPage : public MenuPage {
+ public:
+  explicit OctDriftPage(Ui &ui) : MenuPage("Multi-octave drift"), ui_(ui) {
+    using octdrift::State;
+    add(std::make_unique<Action>("Tune both to C4 at 0 V", [this](Ui &u) { msg_ = u.host().octTune(); }))
+        ->showIf([this] { return st_.state == State::Off; });
+    add(std::make_unique<Action>("Start the test", [this](Ui &u) { msg_ = u.host().octStart(cfg_); }))
+        ->showIf([this] { return st_.state != State::Running; });
+    add(std::make_unique<Choice>("Show", std::vector<std::string>{"overview", "notes", "octaves"}, [this] { return view_; },
+                                 [this](int v) { view_ = v; }))->showIf([this] { return st_.have; });
+    add(std::make_unique<Number>("Every", [this] { return cfg_.intervalS / 60.0f; },
+                                 [this](float v) { cfg_.intervalS = (uint32_t)std::lround(v) * 60; }, 1, 60, 1,
+                                 Number::Scale::Linear, "min", 0))->showIf([this] { return st_.state != State::Running; });
+    add(std::make_unique<Number>("For", [this] { return cfg_.durationS / 3600.0f; },
+                                 [this](float v) { cfg_.durationS = (uint32_t)std::lround(v) * 3600; }, 0, 336, 1,
+                                 Number::Scale::Linear, "h (0 = no end)", 0))->showIf([this] { return st_.state != State::Running; });
+    add(std::make_unique<Number>("Settle", [this] { return (float)cfg_.settleMs; },
+                                 [this](float v) { cfg_.settleMs = (uint32_t)std::lround(v / 250) * 250; }, 250, 5000, 250,
+                                 Number::Scale::Linear, "ms per note", 0))->showIf([this] { return st_.state != State::Running; });
+    // At the end of the list and behind a question: one wrong push would end a day of measuring
+    add(std::make_unique<Choice>("Stop", std::vector<std::string>{"no", "yes, stop"}, [] { return 0; }, [this](int v) {
+      if (v == 1) ui_.host().octStop();
+    }))->showIf([this] { return st_.state != State::Off; });
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    st_ = ui.host().octStatus();
+    cfg_ = st_.cfg;
+    msg_.clear();
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    using octdrift::State;
+    st_ = ui_.host().octStatus();
+    const octdrift::Status &s = st_;
+    int ry = y + 2;
+    auto row = [&](const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, a, colour);
+      c.text(Canvas::W - 8, ry, b, colour, Font::Small, Align::Right);
+      ry += 17;
+    };
+    const std::string note = !msg_.empty() ? msg_ : s.note;
+    if (s.state == State::Running) {
+      msg_.clear();
+      row("Running " + clock(s.elapsedS / 60) + (s.cfg.durationS ? " / " + clock(s.cfg.durationS / 60) : ""),
+          s.climateOk ? fmt("%.2f C", s.tempC) : std::string("no temperature"), col::TEXT);
+      const uint32_t all = octdrift::planned(s.cfg);
+      row("Sweeps " + std::to_string(s.done) + (all ? " / " + std::to_string(all) : "") +
+              (s.failed ? ", " + std::to_string(s.failed) + " bad" : ""),
+          s.step >= 0 ? std::string("measures ") + octdrift::NOTE_NAMES[s.step] : "next " + clock(s.nextS), s.failed ? col::WARN : col::DIM);
+    } else if (s.state == State::Tuning) {
+      row("Turn both oscillators to C4", "0 V", col::TEXT);
+      for (int o = 0; o < 2; o++) {
+        const float ct = s.nowCt[o];
+        const bool near = std::fabs(ct) < 100;
+        const std::string how = std::isnan(ct) ? "no signal" : near ? fmt("%+.1f ct", ct) : fmt("%+.2f oct", ct / 1200);
+        c.text(8, ry + 8, "VCO " + std::to_string(o + 1), col::DIM);
+        c.text(80, ry, how, near && std::fabs(ct) < 3 ? col::ACCENT : col::TEXT, Font::Big);
+        ry += 38;
+      }
+      return end(c, note, ry, y);
+    } else {
+      row(s.have ? "Last test" : "Not started yet", s.have ? std::to_string(s.done) + " sweeps" : "", col::DIM);
+    }
+    if (s.have) table(c, s, ry);
+    else if (s.state == State::Off) {
+      row("C2 to C7 on both oscillators, with raw", "", col::DIM);
+      row("voltages. V/oct to the VCOs, their", "", col::DIM);
+      row("sound to IN L and R. SW3 at -5..+5 V.", "", col::DIM);
+    }
+    return end(c, note, ry, y);
+  }
+
+ private:
+  static std::string clock(uint32_t v) {
+    char b[16];
+    snprintf(b, sizeof b, "%02u:%02u", (unsigned)(v / 60), (unsigned)(v % 60));
+    return b;
+  }
+  static int end(Canvas &c, const std::string &note, int ry, int y) {
+    if (!note.empty()) {
+      c.text(8, ry, note.substr(0, 38), col::WARN);
+      ry += 17;
+    }
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+  static std::string ct(double v) { return std::isnan(v) ? "--" : fmt("%+.1f", (float)v); }
+
+  void table(Canvas &c, const octdrift::Status &s, int &ry) const {
+    ry += 3;
+    auto cell = [&](int x, const std::string &t, uint16_t colour) { c.text(x, ry, t, colour, Font::Small, Align::Right); };
+    auto line = [&](const std::string &name, double a, double b, bool fine = false) {
+      c.text(8, ry, name, col::DIM);
+      int x = 200;
+      for (double v : {a, b}) {
+        cell(x, std::isnan(v) ? "--" : fine ? fmt("%+.2f", (float)v) : ct(v), col::TEXT);
+        x += 100;
+      }
+      ry += 16;
+    };
+    if (view_ == 1) {  // every note: how far off, and how much of that came since the first sweep
+      c.text(8, ry, "ct", col::DIM);
+      cell(120, "VCO1", col::DIM), cell(180, "drift", col::DIM), cell(252, "VCO2", col::DIM), cell(312, "drift", col::DIM);
+      ry += 16;
+      for (int i : octdrift::LADDER) {
+        c.text(8, ry, octdrift::NOTE_NAMES[i], col::DIM);
+        for (int o = 0; o < 2; o++) {
+          const bool ok = s.last.step[i].osc[o].valid();
+          cell(o ? 252 : 120, ct(octdrift::errorCents(s.last, o, i)), ok ? col::TEXT : col::WARN);
+          cell(o ? 312 : 180, ct(s.drift[o][i]), ok ? col::TEXT : col::WARN);
+        }
+        ry += 16;
+      }
+      return;
+    }
+    c.text(8, ry, "ct", col::DIM);
+    cell(200, "VCO1", col::DIM), cell(300, "VCO2", col::DIM);
+    ry += 16;
+    if (view_ == 2) {
+      for (int k = 0; k < octdrift::OCTAVES; k++)
+        line(std::string(octdrift::NOTE_NAMES[k + 1]) + "-" + octdrift::NOTE_NAMES[k + 2], octdrift::octaveError(s.last, 0, k),
+             octdrift::octaveError(s.last, 1, k), true);
+      return;
+    }
+    line("C4 drift", s.drift[0][0], s.drift[1][0]);
+    line("Span drift", s.spanDrift[0], s.spanDrift[1]);
+    line("ct / octave", octdrift::spanError(s.last, 0) / octdrift::OCTAVES, octdrift::spanError(s.last, 1) / octdrift::OCTAVES, true);
+  }
+
+  Ui &ui_;
+  octdrift::Status st_;
+  octdrift::Config cfg_;
+  int view_ = 0;
+  std::string msg_;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
@@ -3037,10 +3178,14 @@ void Ui::build() {
   cal_ = make(std::make_unique<CalPage>(*this));
   sweep_ = make(std::make_unique<SweepPage>(*this));
   monitor_ = make(std::make_unique<MonitorPage>(*this));
+  oct_ = make(std::make_unique<OctDriftPage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
-  tuning.add(std::make_unique<Link>("Tuner", tuner_));
-  tuning.add(std::make_unique<Link>("VCO calibration", cal_));
-  tuning.add(std::make_unique<Link>("Piano sweep", sweep_));
+  // While the drift test has the V/oct jacks, the pages that need them too are not offered
+  auto jacksFree = [this] { return host_.octStatus().state == octdrift::State::Off; };
+  tuning.add(std::make_unique<Link>("Tuner", tuner_))->showIf(jacksFree);
+  tuning.add(std::make_unique<Link>("VCO calibration", cal_))->showIf(jacksFree);
+  tuning.add(std::make_unique<Link>("Piano sweep", sweep_))->showIf(jacksFree);
+  tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3119,7 +3264,7 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);

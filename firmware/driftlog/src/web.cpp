@@ -500,7 +500,7 @@ static void handleHist() {
     records++;
     for (int c = 0; c < 2; c++) {
       b.corr[c] += r.ch[c].corr10k / 10000.0f;
-      if (r.ch[c].hz > 0) {
+      if (r.ch[c].hz > 0 && !(r.ch[c].flags & datalog::flag::SWEEP)) {  // not the notes of the multi-octave test
         b.cntHz[c]++;
         b.hz[c] += r.ch[c].hz;
         b.err[c] += r.ch[c].errC100 / 100.0f;

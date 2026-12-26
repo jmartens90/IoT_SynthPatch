@@ -31,7 +31,11 @@
 
 #include <Preferences.h>
 
+#include <algorithm>
+#include <cmath>
+
 #include "modengine.h"
+#include "octdrift_task.h"
 #include "patchio.h"
 #include "patchpage.h"
 #include "presets.h"
@@ -289,6 +293,98 @@ static void setMonitor() {  // on=0/1, limit=cents, restart=1: only what changes
     if (srv->arg("restart") == "1") t.restartMonitor();
   }
   sendMonitor();
+}
+
+// v3.47 the multi-octave drift test (octdrift.h), for the Tools tab. A number that is not there = null
+static String jnum(double v, int digits) { return std::isnan(v) ? String("null") : String(v, digits); }
+static void sendOct() {
+  const octdrift::Status s = octdrift::status();
+  String j;
+  j.reserve(2400);
+  j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
+      ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
+      ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
+      ",\"planned\":" + String(octdrift::planned(s.cfg)) + ",\"step\":" + String(s.step) +
+      ",\"temp\":" + jnum(s.climateOk ? s.tempC : NAN, 2) + ",\"rh\":" + jnum(s.climateOk ? s.rh : NAN, 1) +
+      ",\"now\":[" + jnum(s.nowCt[0], 1) + "," + jnum(s.nowCt[1], 1) + "],\"note\":\"" + s.note + "\",\"sessions\":[";
+  bool first = true;
+  for (uint32_t id : octdrift::sessions()) j += (first ? "" : ",") + String(id), first = false;
+  j += "],\"osc\":[";
+  for (int o = 0; s.have && o < octdrift::OSCS; o++) {
+    j += o ? ",{\"notes\":[" : "{\"notes\":[";
+    for (int i = 0; i < octdrift::STEPS; i++) {  // [Hz, error, drift, tracking drift, jitter, valid]
+      const octdrift::Point &p = s.last.step[i].osc[o];
+      j += String(i ? ",[" : "[") + jnum(p.hz, 3) + "," + jnum(octdrift::errorCents(s.last, o, i), 2) + "," + jnum(s.drift[o][i], 2) + "," +
+           jnum(s.tracking[o][i], 2) + "," + String(p.jitC100 / 100.0, 2) + "," + (p.valid() ? "1]" : "0]");
+    }
+    j += "],\"octaves\":[";
+    for (int k = 0; k < octdrift::OCTAVES; k++) j += String(k ? "," : "") + jnum(octdrift::octaveError(s.last, o, k), 2);
+    j += "],\"span\":" + jnum(octdrift::spanError(s.last, o), 2) + ",\"spandrift\":" + jnum(s.spanDrift[o], 2) + "}";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+static void setOct() {  // do=start (interval = min, hours, settle = ms) | tune | stop | delete (session)
+  const String what = srv->arg("do");
+  const char *err = "";
+  if (what == "start") {
+    octdrift::Config c;
+    if (srv->hasArg("interval")) c.intervalS = lroundf(srv->arg("interval").toFloat() * 60);
+    if (srv->hasArg("hours")) c.durationS = lroundf(srv->arg("hours").toFloat() * 3600);
+    if (srv->hasArg("settle")) c.settleMs = srv->arg("settle").toInt();
+    err = octdrift::start(c);
+  } else if (what == "tune") {
+    err = octdrift::tune();
+  } else if (what == "stop") {
+    octdrift::stop();
+  } else if (what == "delete") {
+    if (!octdrift::erase(strtoul(srv->arg("session").c_str(), nullptr, 10))) err = "That test is running, or it is gone already";
+  } else {
+    err = "do = start, tune, stop or delete";
+  }
+  if (*err) return srv->send(409, "text/plain", err);
+  delay(60);  // the control task does it: then the answer shows it
+  sendOct();
+}
+// The whole test as text, made line by line from the small file on the flash. summary=1: one line per
+// oscillator per sweep. session=all: every test, one after the other. Works while a test runs.
+static void octCsv() {
+  const bool sum = srv->arg("summary") == "1", all = srv->arg("session") == "all";
+  auto list = octdrift::sessions();
+  const uint32_t want = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : list.empty() ? 0 : list.back();
+  if (!all && std::find(list.begin(), list.end(), want) == list.end()) return srv->send(404, "text/plain", "no such drift test");
+  char name[96], when[20] = "all";
+  if (!all) {  // the local time it began
+    const time_t t = want;
+    struct tm g;
+    localtime_r(&t, &g);
+    strftime(when, sizeof when, "%Y%m%d_%H%M", &g);
+  }
+  snprintf(name, sizeof name, "attachment; filename=\"multioctave_%s_%s.csv\"", sum ? "summary" : "drift", when);
+  srv->sendHeader("Content-Disposition", name);
+  srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  srv->send(200, "text/csv", "");
+  String chunk;
+  chunk.reserve(4096);
+  chunk = sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
+  static octdrift::Baseline &base = inPsram<octdrift::Baseline>();
+  for (uint32_t id : list) {
+    if (!all && id != want) continue;
+    base = octdrift::Baseline();
+    octdrift::FileHead h;
+    octdrift::read(id, h, [&](const octdrift::Sweep &w) {
+      base.add(w);
+      char line[320];
+      auto put = [&](int n) {
+        chunk.concat(line, n);
+        if (chunk.length() > 3700) srv->sendContent(chunk), chunk = "";
+      };
+      for (int s = 0; s < (sum ? 1 : octdrift::STEPS); s++)
+        for (int o = 0; o < octdrift::OSCS; o++)
+          put(sum ? octdrift::summaryLine(line, sizeof line, id, w, base, o) : octdrift::rawLine(line, sizeof line, id, w, base, s, o));
+    });
+  }
+  if (chunk.length()) srv->sendContent(chunk);
+  srv->sendContent("");
 }
 
 static void presetLoad() {
@@ -704,6 +800,9 @@ void begin(WebServer &server) {
   server.on("/api/styles", styleList);
   server.on("/api/monitor", HTTP_GET, sendMonitor);
   server.on("/api/monitor", HTTP_POST, setMonitor);
+  server.on("/api/octdrift", HTTP_GET, sendOct);
+  server.on("/api/octdrift", HTTP_POST, setOct);
+  server.on("/multioctave.csv", octCsv);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
   server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button
@@ -717,7 +816,9 @@ void begin(WebServer &server) {
   // v3.25 drum recording. POST = the Record button. GET = "state beat takes": state 0 = no, 1 = waits
   // for the downbeat, 2 = records; takes counts up when a new pattern is ready. Tiny on purpose.
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
-    ui_task::requestTool(srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    if (octdrift::active() && srv->arg("monitor") != "1" && srv->arg("octdrift") != "1")
+      return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
+    ui_task::requestTool(srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

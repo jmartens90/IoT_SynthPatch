@@ -15,6 +15,7 @@
 #include "datalog.h"
 #include "freq.h"
 #include "modengine.h"
+#include "octdrift_task.h"
 #include "panel.h"
 #include "sampler.h"
 #include "storage.h"
@@ -171,6 +172,10 @@ class FirmwareHost : public UiHost {
   void monitorSet(int input, bool on, float limit) override { tuner::tuners[input].setMonitor(on, limit); }
   void monitorRestart(int input) override { tuner::tuners[input].restartMonitor(); }
   OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
+  octdrift::Status octStatus() override { return octdrift::status(); }
+  std::string octStart(const octdrift::Config &c) override { return octdrift::start(c); }
+  std::string octTune() override { return octdrift::tune(); }
+  void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }
   void tunerLeds(int mask) override {
     if (mask == leds_) return;

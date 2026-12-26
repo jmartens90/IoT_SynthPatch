@@ -67,6 +67,11 @@ void Tuner::save() {
 void Tuner::apply() {
   s_.external = external_;
   s_.paused = paused_;
+  if (!isnan(held_)) {  // the drift test: raw volts, nothing added
+    voct::setVolts(ch_, held_);
+    s_.outV = voct::volts(ch_);
+    return;
+  }
   if (external_) return;  // MIDI owns the DAC now
   // v3.33: the table belongs to the base voltage. So the loop only learns what the table leaves
   // over, and nothing is corrected twice when MIDI adds both.
@@ -108,6 +113,13 @@ void Tuner::begin() {
 
 void Tuner::update(const freq::Reading &r) {
   Guard lk;
+  if (!isnan(held_)) {  // only listen. The error in the log is against C4, the note at 0 V
+    if (heldSteady_) mon_.add(r.valid ? r.hz : 0, 0);
+    s_.signal = r.valid;
+    s_.lastHz = r.valid ? r.hz : 0;
+    s_.errCents = r.valid ? 1200.0f * log2f(r.hz / 261.625565f) : 0;
+    return;
+  }
   // The monitor hears every reading, whoever plays the oscillator, but not what the tuner or a
   // calibration does with it. A hold that MIDI took over is a fixed voltage now: no correction.
   mon_.add(r.valid && !paused_ ? r.hz : 0, s_.mode == Mode::Quantize ? s_.qCorrV : s_.mode == Mode::Hold && !external_ ? s_.corrV : 0.0f);
@@ -196,7 +208,16 @@ void Tuner::update(const freq::Reading &r) {
 
 State Tuner::state() {
   Guard lk;
-  return s_;
+  if (isnan(held_)) return s_;
+  State s = s_;  // what is true during the drift test, for the log and the screens
+  s.mode = Mode::Free;
+  s.targetHz = 261.625565f;
+  s.baseV = s.outV;
+  s.qCorrV = 0;  // (corrV stays: the engine remembers it for afterwards)
+  s.external = s.clamped = false;
+  s.settled = heldSteady_;
+  s.outOfRange = heldSteady_ && fabsf(s.errCents) > OUT_OF_RANGE_CENTS;
+  return s;
 }
 
 void Tuner::restartCheck() { chkN_ = 0; }
@@ -213,6 +234,7 @@ static volatile int qKey = 0, qScale = 0;
 
 void Tuner::quickUpdate(const freq::Reading &r) {
   Guard lk;
+  if (!isnan(held_)) return;
   if (s_.mode != Mode::Quantize || paused_) {
     s_.qCorrV = 0;
     qNote_ = INT32_MIN;
@@ -278,7 +300,7 @@ bool Tuner::lockNow() {
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
   nHist_ = 0;
-  if (!s_.signal || s_.lastHz <= 0) return false;
+  if (!isnan(held_) || !s_.signal || s_.lastHz <= 0) return false;
   // Measured with the current output, so keep the correction as it is.
   s_.targetHz = s_.lastHz;
   settingChanged();
@@ -314,7 +336,7 @@ void Tuner::resetCorrection() {
 
 bool Tuner::recenter(const freq::Reading &r) {
   Guard lk;
-  if (!r.valid || r.hz <= 0) return false;
+  if (!isnan(held_) || !r.valid || r.hz <= 0) return false;
   // How far the note that sounds now is from the nearest semitone (+ = sharp) ...
   float cents = 1200.0f * log2f(r.hz / 440.0f);
   float err = cents - 100.0f * roundf(cents / 100.0f);
@@ -425,12 +447,26 @@ void Tuner::setOverride(float volts) {
   apply();
 }
 
+void Tuner::hold(float volts, bool steady) {
+  Guard lk;
+  if (isnan(volts) != isnan(held_)) {
+    mon_.restart();
+    notSettled();
+    prevCents_ = NAN;
+    changed_ = true;
+  }
+  held_ = volts;
+  heldSteady_ = steady;
+  apply();
+}
+
 void Tuner::resume(float targetHz) {
   Guard lk;
   override_ = NAN;
+  paused_ = false;
+  if (!isnan(held_)) return apply();  // the drift test has the jack: nothing was tuned on that page
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
-  paused_ = false;
   nHist_ = 0;
   // The oscillator was just tuned while the jack sat at the base voltage, so
   // that is the voltage it is now in tune at. Any old correction would shift
@@ -462,7 +498,7 @@ bool Tuner::snapToNote() {
   Guard lk;
   s_.noResponse = false;  // a fresh start: check the response again
   restartCheck();
-  if (!s_.signal || s_.lastHz <= 0) return false;
+  if (!isnan(held_) || !s_.signal || s_.lastHz <= 0) return false;
   // Nearest equal-tempered note: midi = 69 + 12 * log2(f / 440), rounded.
   float note = roundf(69.0f + 12.0f * log2f(s_.lastHz / 440.0f));
   s_.targetHz = 440.0f * powf(2.0f, (note - 69.0f) / 12.0f);

@@ -125,6 +125,10 @@ class Tuner {
   void resume(float targetHz);
   // Octave trim guide: while paused, put exactly this voltage on the jack (NAN = base again).
   void setOverride(float volts);
+  // v3.47 the multi-octave drift test: exactly this voltage, stronger than everything else (MIDI, the
+  // tuner page, corrections). NAN = off. Nothing that is saved changes, so afterwards all is as before.
+  // steady = false while the test plays other notes: the readings are not drift then.
+  void hold(float volts, bool steady);
   // Oscillator monitor (oscmon.h): only listens. On/off and the limit are saved. limit = cents, 0 = no warning
   void setMonitor(bool on, float limit);
   void restartMonitor();
@@ -148,6 +152,8 @@ class Tuner {
   bool external_ = false;
   volatile bool paused_ = false;
   float override_ = NAN;
+  float held_ = NAN;
+  bool heldSteady_ = false;
   volatile int8_t octave_ = 0;
   float hist_[3] = {0, 0, 0};  // last 3 errors, for the median
   float prevCents_ = NAN;      // last reading, in cents from A4 (for the "moving" check)

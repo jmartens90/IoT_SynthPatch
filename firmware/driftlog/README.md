@@ -473,3 +473,11 @@ Old patches keep their sound: a free LFO gets trigger None when it is loaded.
 
 **v3.46:** a Noise module on a V/oct or CV jack now plays at 20 kHz (sound up to 10 kHz) instead of 1000 values per second.
 One CV jack at a time, and not while another CV jack plays samples. Into another module it is still a random voltage.
+
+**v3.47:** multi-octave drift test (Menu > Tuning, or the Tools tab of the web page). Every 5 minutes both oscillators play
+C4 C2 C3 C4 C5 C6 C7 C4 with raw voltages (C4 = 0 V, SW3 at -5..+5 V), to see if temperature also changes the octave width.
+  - Maths and state machine: include/octdrift.h, tested by tools/test_octdrift.cpp. Jacks, schedule and files: src/octdrift.cpp.
+  - Every sweep goes to the flash at once (/multi, 83 KB per day). After a power cut or an update the test goes on by itself.
+  - `/multioctave.csv` (all measurements) and `/multioctave.csv?summary=1`; `session=` picks a test, `session=all` gives all.
+  - relative_error_cents has the C4 of that moment taken off: the line between the first and the last C4 of the sweep.
+  - In /log.csv the records during a sweep have flag 128; the drift graph leaves them out.

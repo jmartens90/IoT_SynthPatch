@@ -372,6 +372,8 @@ static int takeSeq = 0, takeBank = 0;
 static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch, -1 = none
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
+static volatile bool testHold = false;  // v3.47 the drift test: the same, and it has both V/oct jacks
+static bool cvQuiet() { return calMute || testHold; }
 static Glide glides[2];              // v3.42, per V/oct jack
 static uint32_t glideTrig[2];        // the note count of its voice, and if its key was down: tied or not?
 static bool glideGate[2];
@@ -1195,7 +1197,7 @@ static void task(void *) {
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
     clickTick++;
     const float beatMs = noteRec.inBeat(clk) * 60000.0f / 24 / (clk.bpm() < 20 ? 20 : clk.bpm());
-    const int clickCv = recNow && clk.running() && !calMute ? patch::clickJack(cfg) : -1;
+    const int clickCv = recNow && clk.running() && !cvQuiet() ? patch::clickJack(cfg) : -1;
     int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
     int hissCv = -1;  // v3.46 or noise at the speed of sound, when no jack plays samples
     for (int n = 0; audioCv < 0 && hissCv < 0 && n < patch::NUM_OUT; n++) {
@@ -1205,7 +1207,7 @@ static void task(void *) {
         hissCv = n;
     }
     if (hissCv >= 0) audioCv = hissCv;
-    if (audioCv >= 0 && ((muted >> audioCv & 1) || calMute)) audioCv = -1;
+    if (audioCv >= 0 && ((muted >> audioCv & 1) || cvQuiet())) audioCv = -1;
     if (clickCv >= 0 && clickCv == audioCv) audioCv = -1;
     voct::audioCv(audioCv);
     if (hissCv >= 0 && hissCv == audioCv) outputs[cfg.port[hissCv].jackMod].hiss(2);
@@ -1242,7 +1244,7 @@ static void task(void *) {
           patch::swings(cfg.out[m].mode))
         v += patch::outCentre(n) - patch::outCentre(m);
       v = v < patch::outMin(n) ? patch::outMin(n) : v > patch::outMax(n) ? patch::outMax(n) : v;  // the jack's range
-      if ((muted & (1 << n)) || calMute) v = 0;  // the module keeps running, the jack stays at 0 V
+      if ((muted & (1 << n)) || cvQuiet()) v = 0;  // the module keeps running, the jack stays at 0 V
       if (n == clickCv) {
         // v3.45 the click: a short beep, high and loud on beat 1. A square wave that turns around every
         // tick is 500 Hz, every second tick 250 Hz
@@ -1274,10 +1276,10 @@ static void task(void *) {
     for (int o = 0; o < 2; o++) {
       patch::VoctFunc f = cfg.voct[o];
       const int hissMod = patch::voctModule(f);  // v3.46: a Noise module here is sound too
-      const bool hiss = hissMod >= 0 && cfg.out[hissMod].mode == patch::OutMode::Noise && !calMute && !voct::audioFailed();
+      const bool hiss = hissMod >= 0 && cfg.out[hissMod].mode == patch::OutMode::Noise && !cvQuiet() && !voct::audioFailed();
       if (hiss) outputs[hissMod].hiss(o);
       else sampler::hiss(o, noise::Type::White, 0, 0);
-      if (f == patch::VoctFunc::Samples || hiss) {  // v3.23: sampler.cpp writes this jack
+      if ((f == patch::VoctFunc::Samples || hiss) && !testHold) {  // v3.23: sampler.cpp writes this jack
         if (!voct::audioIsOn(o)) voct::audioOn(o, true);
         l.voctV[o] = 0;
         continue;
@@ -1286,6 +1288,11 @@ static void task(void *) {
         voct::audioOn(o, false);
         voct::setVolts(o, voct::volts(o));  // the last voltage the drift loop / MIDI asked for
         lastVoct[o] = NAN;
+      }
+      if (testHold) {  // octdrift.cpp owns both
+        lastVoct[o] = NAN;  // write again afterwards
+        l.voctV[o] = voct::volts(o);
+        continue;
       }
       if (f == patch::VoctFunc::Drift) continue;  // the drift loop (tuner.cpp) owns this one
       // v3.33  jack = pitch + tuning corrections + correction table, each exactly once
@@ -1564,6 +1571,7 @@ void toggleMute(int out) {
 }
 
 void setCalMute(bool on) { calMute = on; }
+void setTestHold(bool on) { testHold = on; }
 
 int takeSelect(bool &byButton) {
   Lock lk;

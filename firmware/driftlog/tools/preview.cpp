@@ -21,6 +21,17 @@ class FakeHost : public UiHost {
   void monitorSet(int i, bool on, float limit) override { mon[i].setLimit(limit), mon[i].setOn(on); }
   void monitorRestart(int i) override { mon[i].restart(); }
   OscMon monitor(int i) override { return mon[i]; }
+  octdrift::Status octS;
+  octdrift::Status octStatus() override { return octS; }
+  std::string octStart(const octdrift::Config &c) override {
+    octS.cfg = c, octS.state = octdrift::State::Running;
+    return "";
+  }
+  std::string octTune() override {
+    octS.state = octdrift::State::Tuning;
+    return "";
+  }
+  void octStop() override { octS.state = octdrift::State::Off; }
   void calMute(bool) override {}
   void driftSetQuant(int, float, float) override {}
   void driftLock(int) override {}
@@ -441,6 +452,40 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "38_sweep_check.ppm");
+  // v3.47: the multi-octave drift test: before, tuning, and running with its three tables
+  ui.openTool(Ui::Tool::OctDrift);
+  ui.draw(c, l);
+  save(c, dir + "50_oct_off.ppm");
+  ui.press();
+  host.octS.nowCt[0] = 1.4f, host.octS.nowCt[1] = -1450;
+  ui.draw(c, l);
+  save(c, dir + "51_oct_tune.ppm");
+  {
+    octdrift::Status &s = host.octS;
+    s.state = octdrift::State::Running;
+    s.elapsedS = 8 * 3600 + 35 * 60, s.nextS = 222, s.done = 104, s.failed = 1, s.climateOk = true, s.tempC = 22.45f, s.have = true;
+    for (int o = 0; o < 2; o++) {
+      for (int i = 0; i < octdrift::STEPS; i++) {
+        s.drift[o][i] = 8.2f - o * 0.3f + 0.2f * octdrift::voltsOf(i);
+        s.last.step[i].osc[o].hz = octdrift::targetHz(i) * std::pow(2.0, (9 - o + (o ? -0.1 : 0.26) * octdrift::voltsOf(i)) / 1200);
+      }
+      s.spanDrift[o] = o ? -0.5f : 1.3f;
+    }
+    s.last.step[6].osc[1].hz = NAN, s.last.step[6].osc[1].flags = octdrift::flag::NO_SIGNAL, s.drift[1][6] = NAN;
+  }
+  ui.home(), ui.openTool(Ui::Tool::OctDrift);
+  ui.draw(c, l);
+  save(c, dir + "52_oct_run.ppm");
+  ui.press(), ui.turn(1), ui.press(), ui.draw(c, l);
+  save(c, dir + "53_oct_notes.ppm");
+  ui.press(), ui.turn(1), ui.press(), ui.draw(c, l);
+  save(c, dir + "54_oct_octaves.ppm");
+  ui.home();
+  ui.openTool(Ui::Tool::OctDrift);
+  ui.turn(1), ui.press(), ui.turn(1), ui.press();
+  if (host.octS.state != octdrift::State::Off) printf("the drift test did NOT stop\n");
+  host.octS = octdrift::Status();
+  ui.home();
   // v3.41: the oscillator monitor: off, one oscillator after nine hours and one that waits, and a warning
   ui.openTool(Ui::Tool::Monitor);
   ui.draw(c, l);

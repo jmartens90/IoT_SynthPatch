@@ -82,6 +82,7 @@ void keepMutes(uint8_t mask); // a new patch: unmute every output that is not in
 void setLedOverride(int mask);
 // VCO calibration: hold all CV outputs at 0 V (the modulators keep running silently).
 void setCalMute(bool on);
+void setTestHold(bool on);  // v3.47 the multi-octave drift test: CV outs at 0 V, and the V/oct jacks are its own
 // v3.23: the CV (0-7) whose "Select its CV" button or gate was pressed since the last call, else -1
 int takeSelect(bool &byButton);
 // v3.25 drum recording. The pattern is recorded inside the engine; when it is done, the ui task

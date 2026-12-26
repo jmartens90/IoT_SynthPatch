@@ -1246,7 +1246,32 @@ function drawCards(){if(!PL)return;const by={},put=(it,h)=>{const g=groupOf(it);
  $('plist').innerHTML=groupsOf().filter(g=>catFilter=='All'?by[g]||(sortBy=='style'&&g!=NOSTY):g==catFilter).map(g=>{const s=sortBy=='style'&&STY.find(x=>x.name==g);
   return `<div class="grp-h">${g}</div>${s?cableList(s):''}${by[g]?`<div class="cards">${by[g].join('')}</div>`:`<p class="hint">${g=='Tuning'?'No patches: these cables are for the <a href="#tools">Tools</a> tab.':'no patches here yet'}</p>`}`;}).join('');}
 // ---------------------------------------------------------------- v3.41 the Tools tab
-function drawTools(){$('toolcards').innerHTML=monCard()+calCard()+sweepCard();drawMon();}
+function drawTools(){$('toolcards').innerHTML=monCard()+octCard()+calCard()+sweepCard();drawMon();drawDrift();}
+// v3.47 the multi-octave drift test
+let OD=null;
+const OCTN=['C4','C2','C3','C4','C5','C6','C7','C4'];
+function octCard(){return `<div class="card" style="grid-column:1/-1"><h3>Multi-octave drift test</h3><p>Every few minutes both oscillators play C4 C2 C3 C4 C5 C6 C7 C4 with exact, uncorrected voltages, and each note is measured. It shows if temperature only shifts the pitch, or also changes the width of the octaves. Between the sweeps they stay on C4 and the drift log goes on.</p><p class="hint"><b>Patch it:</b> V/oct to the oscillators, their sound straight to IN L and R (not through a VCA). SW3 at &minus;5..+5 V. While it runs the CV outs are at 0 V and MIDI and sequencers don't reach V/oct. After a power cut or an update it goes on by itself.</p>
+  <div id="octOut"></div></div>`;}
+const hm=s=>String(Math.floor(s/3600)).padStart(2,'0')+':'+String(Math.floor(s/60)%60).padStart(2,'0'),ct2=v=>v==null?'&ndash;':(v>0?'+':'')+v.toFixed(2);
+let octForm='';
+function drawDrift(){if(!OD||!$('octOut'))return;const o=OD,run=o.state==2;
+ // The settings are only drawn again when the state changes, so typing isn't disturbed
+ if(octForm!==''+o.state||!$('octHead')){octForm=''+o.state;$('octOut').innerHTML=(run?'':`<div class="row">Every <input id="octI" type="number" min="1" max="60" value="${o.interval/60}" style="width:64px"> min &nbsp; for <input id="octH" type="number" min="0" max="336" value="${o.duration/3600}" style="width:64px"> hours <span class="hint">0 = until you stop it</span> &nbsp; settle <input id="octS" type="number" min="250" max="5000" step="250" value="${o.settle}" style="width:76px"> ms</div>`)+
+  `<div id="octHead"></div><div class="btns">${o.state==0?'<button onclick="octDo(\'tune\')">Tune both to C4 at 0 V</button>':''}${run?'':'<button class="pri" onclick="octStart()">Start the test</button>'}${o.state?`<button class="bad" onclick="octStop()">Stop</button>`:''}<button onclick="openOct()">Open on the module</button></div><div id="octTab"></div>
+  <div class="row"><select id="octSes" onchange="octLinks()"></select><a id="octRaw"><button>&#8595; All measurements</button></a><a id="octSum"><button>&#8595; Summary</button></a><button class="bad" onclick="octDel()">Delete this test</button></div>`;}
+ const now=o.now.map((c,i)=>`VCO ${i+1} <b>${c==null?'no signal':Math.abs(c)<100?ct2(c)+' ct':(c/1200).toFixed(2)+' octaves'}</b>`).join(' &nbsp; ');
+ $('octHead').innerHTML=(run?`<p><b>${hm(o.elapsed)}${o.duration?' / '+hm(o.duration):''}</b> ${o.duration?'('+hm(Math.max(0,o.duration-o.elapsed))+' to go)':''} &nbsp; ${o.done}${o.planned?' / '+o.planned:''} sweeps${o.failed?`, <span class="bad">${o.failed} with a bad measurement</span>`:''} &nbsp; ${o.step>=0?'measures '+OCTN[o.step]:'next in '+Math.floor(o.next/60)+':'+String(o.next%60).padStart(2,'0')}</p>`:o.state==1?`<p>Both jacks give 0 V: turn the oscillators to C4. &nbsp; ${now}</p>`:'')+
+  `<p class="hint">${o.temp==null?'no temperature sensor':o.temp.toFixed(2)+' &deg;C, '+o.rh+' %'}${run&&o.step<0?' &nbsp; at C4 now: '+now:''}</p>${o.note?`<p class="bad">${o.note}</p>`:''}`;
+ $('octTab').innerHTML=o.osc.length?`<p class="hint">Last sweep, in cents. Drift = since the first good sweep, tracking = the same without the shift of C4.</p><div style="overflow-x:auto"><table><tr class="hint"><td></td>${[1,2].map(n=>`<td>VCO ${n} Hz</td><td>error</td><td>drift</td><td>tracking</td>`).join('')}</tr>${[1,2,3,4,5,6].map(i=>`<tr><td><b>${OCTN[i]}</b></td>${o.osc.map(v=>{const m=v.notes[i],c=m[5]?'':' class="bad"';return `<td${c}>${m[0]==null?'no signal':m[0].toFixed(3)}</td><td${c}>${ct2(m[1])}</td><td${c}>${ct2(m[2])}</td><td${c}>${ct2(m[3])}</td>`;}).join('')}</tr>`).join('')}</table>
+  <table><tr class="hint"><td>octave is off by</td><td>C2-C3</td><td>C3-C4</td><td>C4-C5</td><td>C5-C6</td><td>C6-C7</td><td>all five</td><td>drift of that</td></tr>${o.osc.map((v,i)=>`<tr><td>VCO ${i+1}</td>${v.octaves.map(x=>`<td>${ct2(x)}</td>`).join('')}<td>${ct2(v.span)}</td><td>${ct2(v.spandrift)}</td></tr>`).join('')}</table></div>`:'';
+ const sel=$('octSes'),ids=o.sessions.join();if(sel.dataset.ids!==ids){sel.dataset.ids=ids;sel.innerHTML=[...o.sessions].reverse().map(s=>`<option value="${s}">Test of ${new Date(s*1000).toLocaleString()}</option>`).join('')+(o.sessions.length>1?'<option value="all">all tests</option>':'');}
+ sel.parentNode.style.display=o.sessions.length?'':'none';octLinks();}
+function octLinks(){const s=$('octSes').value;$('octRaw').href='/multioctave.csv?session='+s;$('octSum').href='/multioctave.csv?summary=1&session='+s;}
+async function octDo(q){const r=await fetch('/api/octdrift?do='+q,{method:'POST'});if(!r.ok)return toast(await r.text());OD=await r.json();drawDrift();}
+const octStart=()=>octDo(`start&interval=${+$('octI').value||5}&hours=${+$('octH').value||0}&settle=${+$('octS').value||500}`);
+function octStop(){if(OD.state!=2||confirm('Stop the drift test? What is measured stays.'))octDo('stop');}
+function octDel(){const s=$('octSes').value;if(s=='all')return toast('Choose one test');if(confirm('Delete this drift test from the module? Download it first if you want to keep it.'))octDo('delete&session='+s);}
+async function openOct(){if(await post('/api/calibrate?octdrift=1'))toast('Look at the module: the drift test is open on its screen');}
 function calCard(){return `<div class="card"><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
   <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
 async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
@@ -1262,7 +1287,7 @@ function drawMon(){if(!MO||!$('monOn'))return;$('monOn').innerHTML=['Off','On'].
  $('monOut').innerHTML=MO.on?`<table><tr class="hint"><td></td><td>note</td><td>off</td><td>drift</td><td>lowest / highest</td><td>stable for</td></tr>${MO.osc.map((m,i)=>`<tr${m.state==3?'':' class="hint"'}><td>Oscillator ${i+1}</td>`+(m.started?`<td><b>${note(m.note)}</b></td><td class="${m.warn?'bad':''}">${ctS(m.dev)} ct</td><td>${ctS(m.drift)} ct</td><td>${ctS(m.low)} / ${ctS(m.high)}</td><td>${m.state==3?durS(m.seconds):m.state==2?'waits for 5 s on one note':'no signal'}</td></tr>`:`<td colspan="5">${m.state==1?'no signal':'waits for 5 s on one note'}</td></tr>`)).join('')}</table>`:'';}
 async function setMon(q){const r=await fetch('/api/monitor?'+q,{method:'POST'});if(!r.ok)return toast(await r.text());MO=await r.json();drawMon();}
 // Only while this tab is open, and slowly: every request costs WiFi traffic
-async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();}catch(e){}}monT=setTimeout(monPoll,5000);}
+async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();OD=await (await fetch('/api/octdrift')).json();drawDrift();}catch(e){}}monT=setTimeout(monPoll,5000);}
 let monWas=[0,0];
 function monWarn(l){if(!l)return;l.forEach(([w,n,d],i)=>{if(w&&!monWas[i])toast(`Oscillator ${i+1} is out of tune: ${note(n)} ${ctS(d)} ct`);monWas[i]=w;});}
 async function openMon(){if(await post('/api/calibrate?monitor=1'))toast('Look at the module: the oscillator monitor is open on its screen');}

@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "canvas.h"
+#include "octdrift.h"
 #include "oscmon.h"
 #include "patch.h"
 #include "vcotable.h"
@@ -121,6 +122,11 @@ class UiHost {
   virtual void monitorSet(int input, bool on, float limit) = 0;
   virtual void monitorRestart(int input) = 0;
   virtual OscMon monitor(int input) = 0;
+  // v3.47 the multi-octave drift test (octdrift.h). start and tune: "" = ok, else why not
+  virtual octdrift::Status octStatus() = 0;
+  virtual std::string octStart(const octdrift::Config &c) = 0;
+  virtual std::string octTune() = 0;
+  virtual void octStop() = 0;
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
   virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
@@ -319,7 +325,7 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor };
+  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift };
   void openTool(Tool t);  // from the web page
   // v3.23: straight to the home page of CV 1..8 (0..7). note = shown at the top for two seconds
   void showOutput(int cv, const std::string &note = "");
@@ -343,6 +349,7 @@ class Ui {
   Page *calPage() const { return cal_; }
   Page *sweepPage() const { return sweep_; }
   Page *monitorPage() const { return monitor_; }
+  Page *octPage() const { return oct_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
   Page *samplesPage() const { return samples_; }
@@ -362,7 +369,7 @@ class Ui {
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
        *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
-       *monitor_ = nullptr;
+       *monitor_ = nullptr, *oct_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

@@ -31,6 +31,7 @@
 #include "storage.h"
 #include "freq.h"
 #include "modengine.h"
+#include "octdrift_task.h"
 #include "pins.h"
 #include "webupdate.h"
 #include "secrets.h"
@@ -43,7 +44,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.46";
+const char *FW_VERSION = "driftlog-3.47";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -95,6 +96,7 @@ struct Interval {
   ChannelStats ch[2];
   uint32_t nT = 0;
   double sumT = 0, sumRh = 0;
+  bool sweep = false;  // the multi-octave test played other notes
   void addSht(float t, float rh) {
     nT++;
     sumT += t;
@@ -140,6 +142,8 @@ static void controlTask(void *) {
       if (ch == 0) digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));  // 0.5 Hz blink = alive
     }
 
+    if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
+
     if (millis() - lastShtMs >= 2000) {
       lastShtMs = millis();
       auto t = sht45::read();
@@ -169,6 +173,7 @@ static void controlTask(void *) {
       for (int ch = 0; ch < 2; ch++) {
         rec.ch[ch] = iv.ch[ch].result(tuner::tuners[ch].state());
         if (tuner::tuners[ch].consumeChanged()) rec.ch[ch].flags |= datalog::flag::CHANGED;
+        if (iv.sweep) rec.ch[ch].flags |= datalog::flag::SWEEP;
         if (firstRecord) rec.ch[ch].flags |= datalog::flag::BOOT;
       }
       firstRecord = false;
@@ -339,6 +344,7 @@ void setup() {
   ui_task::recover();
   heapMark("storage");
   tuner::begin();
+  octdrift::begin();  // goes on with a test that was running
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");
 
