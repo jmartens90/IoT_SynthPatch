@@ -37,7 +37,7 @@ static Sweep play(Osc a, Osc b, uint32_t id = 0, int blip = -1, bool dead = fals
         // The reading in which the voltage changed holds both notes; one more is still sliding
         const double at = since == 1 ? (v + before) / 2 : since == 2 ? v + 0.01 : v;
         double ct = osc[o].shift + osc[o].perOct * at + osc[o].noise * (since & 1 ? 1 : -1);
-        if (r.step() == blip && o == 0 && since == 6 && !blipped) ct += 40, blipped = 1;
+        if (r.step() == blip && o == 0 && since == 11 && !blipped) ct += 40, blipped = 1;
         r.add(o, ++seq[o], osc[o].on, 261.625565 * std::pow(2.0, at + ct / 1200), 2.0f, ms);
       }
     }
@@ -54,7 +54,7 @@ int main() {
 
   uint32_t took;
   Sweep a = play({8.2, 0.26}, {-3, -0.1}, 0, -1, false, &took);
-  CHECK(took < 20000);  // about 2 s per note
+  CHECK(took > 25000 && took < 32000);  // under 4 s per note: 2 s settling, 1 s measuring
   CHECK(a.valid(0) && a.valid(1));
   for (int s = 0; s < STEPS; s++) CHECK(near(errorCents(a, 0, s), 8.2 + 0.26 * voltsOf(s)));  // nothing of the note before
   for (int k = 0; k < OCTAVES; k++) CHECK(near(octaveError(a, 0, k), 0.26) && near(octaveError(a, 1, k), -0.1));

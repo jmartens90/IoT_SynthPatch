@@ -1334,6 +1334,9 @@ static const char *whyNoPitch(const UiLive::Input &in) {
 class CalPage : public MenuPage {
  public:
   explicit CalPage(Ui &ui) : MenuPage("VCO calibration"), ui_(ui) {
+    // v3.47.3, from Jokke's module: the notes below 0 V vary a bit more than 3 ct from reading to
+    // reading. The middle one of 10 readings (Speed = slow) is still good then.
+    cal_.config().jitterMax = 10;
     using S = Number::Scale;
     add(std::make_unique<Choice>("Input", std::vector<std::string>{"L", "R"}, [this] { return input_; },
                                  [this](int v) { switchInput(v); }));
@@ -1694,7 +1697,7 @@ class CalPage : public MenuPage {
 
   Ui &ui_;
   VcoCal cal_;
-  int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 1, ref_ = 36, pt_ = 0, got_ = 0;
+  int input_ = 0, mode_ = 0, single_ = 0, span_ = 5, speed_ = 2, ref_ = 36, pt_ = 0, got_ = 0;
   bool mute_ = true, running_ = false, bipolar_ = false, tuning_ = true;
   int near_ = 0;          // tuning step: readings in a row within 50 ct
   std::string retune_;    // why we went back to tuning

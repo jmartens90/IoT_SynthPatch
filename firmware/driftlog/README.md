@@ -487,3 +487,5 @@ calibration and piano sweep stay visible during the test. `/api/status` engine.p
 
 **v3.47.2:** VCO calibration measures C2..C7 (-2..+3 V) when 0 V = C4. One bad note keeps the rest, and the screen names
 the note and the reason. A wave that is too low to measure is no longer called "no signal".
+
+**v3.47.3:** new defaults: calibration Speed slow and Max jitter 10 ct, drift test Settle 2000 ms and "unstable" from 10 ct.

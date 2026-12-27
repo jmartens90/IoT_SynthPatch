@@ -1268,7 +1268,7 @@ function drawDrift(){if(!OD||!$('octOut'))return;const o=OD,run=o.state==2;
  sel.parentNode.style.display=o.sessions.length?'':'none';octLinks();}
 function octLinks(){const s=$('octSes').value;$('octRaw').href='/multioctave.csv?session='+s;$('octSum').href='/multioctave.csv?summary=1&session='+s;}
 async function octDo(q){const r=await fetch('/api/octdrift?do='+q,{method:'POST'});if(!r.ok)return toast(await r.text());OD=await r.json();drawDrift();}
-const octStart=()=>octDo(`start&interval=${+$('octI').value||5}&hours=${+$('octH').value||0}&settle=${+$('octS').value||500}`);
+const octStart=()=>octDo(`start&interval=${+$('octI').value||5}&hours=${+$('octH').value||0}&settle=${+$('octS').value||2000}`);
 function octStop(){if(OD.state!=2||confirm('Stop the drift test? What is measured stays.'))octDo('stop');}
 function octDel(){const s=$('octSes').value;if(s=='all')return toast('Choose one test');if(confirm('Delete this drift test from the module? Download it first if you want to keep it.'))octDo('delete&session='+s);}
 async function openOct(){if(await post('/api/calibrate?octdrift=1'))toast('Look at the module: the drift test is open on its screen');}

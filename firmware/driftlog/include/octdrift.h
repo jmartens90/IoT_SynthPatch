@@ -28,7 +28,7 @@ inline double targetHz(int step) { return 440.0 * std::pow(2.0, (NOTES[step] - 6
 struct Config {
   uint32_t intervalS = 300;
   uint32_t durationS = 86400;  // 0 = until you stop it
-  uint32_t settleMs = 500;
+  uint32_t settleMs = 2000;
 };
 inline Config checked(Config c) {
   c.intervalS = std::min<uint32_t>(3600, std::max<uint32_t>(60, c.intervalS));
@@ -209,7 +209,7 @@ class Runner {
  public:
   static constexpr int READINGS = 4;          // of 0.25 s: about 1 second per note
   static constexpr int TRIES = 3;
-  static constexpr float MAX_SPREAD = 5.0f;   // cents, the same as the piano sweep
+  static constexpr float MAX_SPREAD = 10.0f;  // cents, the same as the VCO calibration (the CSV has the spread itself)
   static constexpr uint32_t TIMEOUT_MS = 4000;  // no readings at all: go on without them
 
   void start(uint32_t t, uint32_t id, uint32_t ms, const Config &c, uint8_t flags) {
