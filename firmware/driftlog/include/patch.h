@@ -539,6 +539,13 @@ struct IoCfg {
   uint8_t pad = 0;
 };
 
+// v3.58 a second, third ... cable into a trigger input (joins.h)
+constexpr int NUM_JOINS = 12;
+struct JoinCfg {
+  uint8_t to = 0;  // 0 = no cable, else 1 + the input (joins::IN_...)
+  uint8_t src = 0; // a trigger source
+};
+
 struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
@@ -575,7 +582,8 @@ struct Settings {
   GlideCfg glide;             // v3.42
   uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural
   SeqMoreCfg seqMore[2];      // v3.44
-  uint8_t light;              // v3.55 the screen: 0 = dark, 1 = light. New settings go below, at the END.
+  uint8_t light;              // v3.55 the screen: 0 = dark, 1 = light
+  JoinCfg join[NUM_JOINS];    // v3.58. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -605,6 +613,7 @@ struct Settings {
     for (auto &e : extra) e = ExtraCfg{};
     io = IoCfg{};
     dist = DistCfg{};
+    for (auto &j : join) j = JoinCfg{};
     glide = GlideCfg{};
     for (auto &b : button) b = ButtonCfg{};
     seq2 = Seq2Cfg{};
@@ -662,6 +671,7 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   to.midi = from.midi;
   to.io = from.io;
   to.dist = from.dist;
+  for (int i = 0; i < NUM_JOINS; i++) to.join[i] = from.join[i];
   to.glide = from.glide;
   to.clock = from.clock;
   to.seq = from.seq;

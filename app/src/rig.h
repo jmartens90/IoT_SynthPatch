@@ -208,6 +208,11 @@ class Rig {
   bool findCable(const std::string &port, Cable &c);
   int trigOf(const std::string &key) const;
   void putTrig(const std::string &key, int trig);
+  // More than one cable into a trigger input (joins.h). Those extra cables are called "join1.src" ... "join12.src"
+  std::string inputOf(const std::string &cable) const;  // the setting of the input it goes into
+  bool addTrig(const std::string &key, int trig);       // next to the cables that are there
+  void settle();                                        // after a change: joins::tidy()
+  Edits choose1(const std::string &id, int value);
   std::vector<Choice> inChoices(const Cable &c), outChoices(const Cable &c), portChoices(const std::string &id);
   void chooseIn(const Cable &c, int v);
   void chooseOut(const Cable &c, int v);
@@ -227,6 +232,7 @@ class Rig {
   std::unordered_map<std::string, patchio::Field> index_;  // name -> where it is in s_
   Edits edits_;
   std::string problem_;
+  bool manyCables_ = false;  // the module can do that (firmware 3.58 or newer)
   switcher::Rule rules_[switcher::RULES];
   std::vector<std::string> bay_;
   std::vector<Step> clip_;  // the copied bank

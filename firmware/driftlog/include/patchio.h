@@ -26,6 +26,7 @@
 #include <cstring>
 #include <string>
 
+#include "joins.h"
 #include "patch.h"
 #include "rhythm.h"
 #include "scale.h"
@@ -223,6 +224,7 @@ void forEachField(patch::Settings &s, F f) {
       f(key, Field{Field::Steps, bk.hit[p - 1][i], 0, 1});
     }
   }
+  f("joins", Field{Field::Hex, (uint8_t *)s.join, 0, (float)sizeof(s.join)});  // v3.58 pairs: 1 + input, source
   f("clock.beats", Field{Field::U8, &s.bar.beats, 1, 16});
   f("scale.key", Field{Field::U8, &s.scale.key, 0, 11, scale::KEY_NAMES});
   f("scale.type", Field{Field::U8, &s.scale.type, 0, scale::COUNT - 1, scale::SCALE_NAMES});
@@ -408,6 +410,7 @@ inline int fromText(patch::Settings &s, const std::string &text) {
     if (set(s, line.substr(0, eq), line.substr(eq + 1))) n++;
   }
   patch::mergeLfo(s);  // at the end: the old trigger comes after the mode
+  joins::tidy(s);
   return n;
 }
 
@@ -448,7 +451,7 @@ inline int applyControls(patch::Settings &s, const std::string &text) {
 inline std::string toJson(patch::Settings &s, bool shortOne = false, const char *part = "") {
   std::string out = "{";
   forEachField(s, [&](const char *name, const Field &fd) {
-    if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex)) return;
+    if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex) && std::strcmp(name, "joins")) return;
     if (std::strncmp(name, part, std::strlen(part)) != 0) return;
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);

@@ -133,6 +133,7 @@ static void handleSet() {
     if (!patchio::set(s, srv->argName(i).c_str(), srv->arg(i).c_str())) bad += " " + srv->argName(i);
   }
   patch::mergeLfo(s);
+  joins::tidy(s);
   ui_task::requestPatch(s);
   modified = true;
   if (bad.length()) {

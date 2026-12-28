@@ -15,6 +15,7 @@ namespace rig {
 static std::string outKey(int m, const char *part) { return "out" + std::to_string(m + 1) + "." + part; }
 static std::string modKey(int c, const char *part) { return "mod" + std::to_string(c + 1) + "." + part; }
 static std::string padKey(int p, const char *part) { return "pad" + std::to_string(p + 1) + "." + part; }
+static int joinOf(const std::string &id) { return id.rfind("join", 0) == 0 && id.size() > 4 && id[4] != 's' ? std::atoi(id.c_str() + 4) - 1 : -1; }
 static int numOf(const std::string &id) { return std::atoi(id.c_str() + 1); }
 
 static constexpr int VOICE_TRIG[] = {TRIG_MIDI1, TRIG_MIDI2, TRIG_MIDI3, TRIG_MIDI4};
@@ -182,6 +183,15 @@ std::vector<Cable> Rig::cables() {
     add(padKey(p, "trig"), trigNode(s_.pads[p].trigger), "sm", "clk");
     for (int n = 0; n < PAD_INS; n++)
       add(padKey(p, PAD_IN_KEYS[n]) + "_in", srcNode(s_.padFx[p].src[n]), "sm", "mod");
+  }
+  for (int k = 0; k < NUM_JOINS; k++) {  // the second, third... cable into the same input
+    const int in = s_.join[k].to - 1;
+    std::string to;
+    if (in < 0 || in >= joins::IN_DRUM || !joins::takes(s_, in, s_.join[k].src)) continue;
+    if (in < joins::IN_PAD) to = mid('m', in & 7);
+    else if (in >= joins::IN_SEQ) to = mid('q', (in - joins::IN_SEQ) / 5);
+    else if (s_.pads[in - joins::IN_PAD].file[0]) to = "sm";
+    if (!to.empty()) add("join" + std::to_string(k + 1) + ".src", trigNode(s_.join[k].src), to, "clk");
   }
   return r;
 }
@@ -369,6 +379,11 @@ Edits Rig::add(const std::string &what) {
 // Pull out one cable
 void Rig::drop(const std::string &id) {
   const Id d = parse(id);
+  const int join = joinOf(id);
+  if (join >= 0) {
+    s_.join[join] = JoinCfg{};
+    return putText("joins");
+  }
   if (d.kind == 'v') put(d.n ? "voct.b" : "voct.a", (int)VoctFunc::Drift);
   else if (d.kind == 'j') put(outKey(d.n, "jackkind"), 0), put(outKey(d.n, "jackout"), 0), put(outKey(d.n, "jack"), JACK_NOTHING);
   else if (d.kind == 'c') {
@@ -379,6 +394,38 @@ void Rig::drop(const std::string &id) {
   } else if (id.size() > 7 && (id.substr(id.size() - 7) == ".retrig" || id.substr(id.size() - 3) == "_in") && id.substr(id.size() - 6) != "dir_in") put(id, 0);
   else if (index_.count(id)) put(id, TRIG_NONE);
 }
+std::string Rig::inputOf(const std::string &id) const {
+  const int join = joinOf(id);
+  return join < 0 ? id : s_.join[join].to ? joins::keyOf(s_.join[join].to - 1) : "";
+}
+bool Rig::addTrig(const std::string &key, int t) {
+  const int in = joins::inOf(key);
+  const int now = in < 0 ? (int)TRIG_NONE : joins::first(s_, in);
+  if (!manyCables_ || trigNode(now).empty() || !joins::takes(s_, in, t)) return putTrig(key, t), true;
+  bool there = now == t;
+  int slot = -1;
+  for (int k = NUM_JOINS - 1; k >= 0; k--) {
+    if (!s_.join[k].to) slot = k;
+    else there = there || (s_.join[k].to == in + 1 && s_.join[k].src == t);
+  }
+  if (there) return problem_ = "There is a cable that does that already", false;
+  if (slot < 0) return problem_ = "12 extra cables is the most. Remove one first", false;
+  s_.join[slot].to = in + 1, s_.join[slot].src = t;
+  putText("joins");
+  return true;
+}
+// An input that lost its first cable gets the next one, and cables of a block that is gone go too
+void Rig::settle() {
+  uint8_t was[joins::IN_COUNT];
+  for (int i = 0; i < joins::IN_COUNT; i++) was[i] = joins::setting(s_, i);
+  if (joins::tidy(s_)) {
+    for (int i = 0; i < joins::IN_COUNT; i++)
+      if (was[i] != joins::setting(s_, i)) putText(joins::keyOf(i));
+    putText("joins");
+  }
+  // it goes to the module last: by then its inputs are right
+  std::stable_partition(edits_.begin(), edits_.end(), [](const auto &e) { return e.first != "joins"; });
+}
 Edits Rig::cut(const std::string &id) {
   edits_.clear(), problem_.clear();
   for (const Cable &c : cables())
@@ -388,6 +435,7 @@ Edits Rig::cut(const std::string &id) {
       drop(id);
       break;
     }
+  settle();
   return edits_;
 }
 Edits Rig::remove(const std::string &id) {
@@ -408,6 +456,7 @@ Edits Rig::remove(const std::string &id) {
       const std::string key = padKey(p, "file");
       if (s_.pads[p].file[0] && patchio::set(s_, key, "")) edits_.push_back({key, ""});
     }
+  settle();
   return edits_;
 }
 
@@ -504,9 +553,9 @@ Edits Rig::connect(const std::string &from, const std::string &to) {
     } else if (mode == OutMode::Logic && trig != TRIG_NONE) {
       // A first, then B
       const bool two = s_.rhythm[b.n].op <= (uint8_t)rhythm::Op::Nor;
-      put(outKey(b.n, two && s_.out[b.n].trigger != TRIG_NONE ? "inb" : "gate"), trig);
+      addTrig(outKey(b.n, two && s_.out[b.n].trigger != TRIG_NONE && (!manyCables_ || s_.rhythm[b.n].inB == TRIG_NONE) ? "inb" : "gate"), trig);
     } else if (trig != TRIG_NONE && usesTrigger(mode) && mode != OutMode::MidiPitch) {
-      put(outKey(b.n, "gate"), trig);
+      addTrig(outKey(b.n, "gate"), trig);
     } else if (mode == OutMode::MidiPitch && keys) {
       put(outKey(b.n, "gate"), trig);
     } else if (src) {
@@ -519,16 +568,18 @@ Edits Rig::connect(const std::string &from, const std::string &to) {
     if (trig == TRIG_NONE) return no("A sequencer needs a trigger: a gate, a button or a key");
     const int q = to[1] - '1';
     const std::string pre = q ? "seq2." : "seq.";
-    // it plays while the first cable is high, the second one puts it back at step 1
+    // it plays while the first cable is high, the second one puts it back at step 1, more of them make it play too
     if (s_.seqPort[q].run == TRIG_NONE) put(pre + "run", trig);
-    else put(pre + "reset", trig);
+    else addTrig(pre + (manyCables_ && s_.seqPort[q].reset != TRIG_NONE ? "run" : "reset"), trig);
   } else if (to == "sm") {
     if (trig == TRIG_NONE) return no("Samples need a trigger: a gate, a clock or a key");
     int pad = -1;
     for (int p = NUM_PADS - 1; p >= 0; p--)
       if (s_.pads[p].file[0] && s_.pads[p].trigger == TRIG_NONE) pad = p;
+    for (int p = NUM_PADS - 1; p >= 0 && pad < 0 && manyCables_; p--)  // all of them have one: next to that of the first sound
+      if (s_.pads[p].file[0] && (p == 0 || std::none_of(s_.pads, s_.pads + p, [](const SampleCfg &x) { return x.file[0] != 0; }))) pad = p;
     if (pad < 0) return no("Every sound has a trigger already. Remove one of those cables first");
-    put(padKey(pad, "trig"), trig);
+    addTrig(padKey(pad, "trig"), trig);
   } else {
     return no("Nothing can go into that block");
   }

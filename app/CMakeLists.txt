@@ -5,7 +5,7 @@
 #   * "Desktop Qt 6.x"        runs on the PC. Start it with --demo to try the pages without the module
 # Android needs Qt 6.5 or newer (for the Bluetooth permission).
 cmake_minimum_required(VERSION 3.16)
-project(SynthPatchApp VERSION 2.6 LANGUAGES CXX)
+project(SynthPatchApp VERSION 2.7 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -71,8 +71,8 @@ target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::
 set_target_properties(SynthPatchApp PROPERTIES
     QT_ANDROID_PACKAGE_NAME be.jokke.synthpatch
     QT_ANDROID_TARGET_SDK_VERSION 34
-    QT_ANDROID_VERSION_NAME 2.6
-    QT_ANDROID_VERSION_CODE 8
+    QT_ANDROID_VERSION_NAME 2.7
+    QT_ANDROID_VERSION_CODE 9
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
 )

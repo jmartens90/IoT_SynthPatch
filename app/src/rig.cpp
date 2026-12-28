@@ -20,15 +20,16 @@ static std::string modKey(int c, const char *part) { return "mod" + std::to_stri
 Rig::Rig() {
   patchio::forEachField(s_, [&](const char *name, const patchio::Field &fd) { index_.emplace(name, fd); });
 }
-void Rig::clear() { s_.defaults(); }
+void Rig::clear() { s_.defaults(), manyCables_ = false; }
 
 bool Rig::load(const std::string &key, const std::string &value) {
   const auto it = index_.find(key);
+  if (key == "joins") manyCables_ = true;
   if (it == index_.end()) return false;  // a newer firmware: this app doesn't know it yet
   if (patchio::valueText(it->second) == value) return true;
   return patchio::set(s_, key, value);
 }
-void Rig::loaded() { mergeLfo(s_); }
+void Rig::loaded() { mergeLfo(s_), joins::tidy(s_); }
 
 bool Rig::put(const std::string &key, double v) {
   const Id d = parse(key);
@@ -89,6 +90,8 @@ bool Rig::usedInside(int m) const {
       if (r.op == (uint8_t)rhythm::Op::Compare ? r.inB % NUM_OUT == m : trig(r.inB)) return true;
     }
   }
+  for (const JoinCfg &j : s_.join)
+    if (j.to && j.to != joins::IN_TRIG + m + 1 && j.to != joins::IN_RETRIG + m + 1 && j.to != joins::IN_B + m + 1 && trig(j.src)) return true;
   for (const SeqPortCfg &q : s_.seqPort)
     if (trig(q.run) || trig(q.dir) || trig(q.reset)) return true;
   for (const SeqBankCfg &q : s_.seqBank)
@@ -167,7 +170,9 @@ std::string Rig::jackText(int j) const {
 std::string Rig::starts(int trig) const {
   std::string r;
   for (int m = 0; m < NUM_OUT; m++)
-    if (usesTrigger(s_.out[m].mode) && s_.out[m].trigger == trig) r += (r.empty() ? "" : ", ") + moduleName(m);
+    if (usesTrigger(s_.out[m].mode) && (s_.out[m].trigger == trig || std::any_of(std::begin(s_.join), std::end(s_.join), [&](const JoinCfg &j) {
+          return j.to == joins::IN_TRIG + m + 1 && j.src == trig;
+        }))) r += (r.empty() ? "" : ", ") + moduleName(m);
   return r;
 }
 const char *paramName(OutMode m, ModParam p) {
@@ -810,6 +815,11 @@ int Rig::newModule(OutMode mode) {
 }
 
 Edits Rig::choose(const std::string &id, int v) {
+  if (choose1(id, v).empty()) return {};
+  settle();
+  return edits_;
+}
+Edits Rig::choose1(const std::string &id, int v) {
   edits_.clear();
   problem_.clear();
   const Id d = parse(id);

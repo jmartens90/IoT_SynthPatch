@@ -1,6 +1,7 @@
 #include "psram_alloc.h"
 #include "modengine.h"
 
+#include "joins.h"
 #include "rhythm.h"
 
 #include <cmath>
@@ -459,6 +460,7 @@ static void task(void *) {
   static bool prevTrig[patch::TRIG_COUNT] = {};  // all trigger sources at the last tick, for the
                                                  // inputs of the sequencers (they run before the sources)
   uint8_t prevDrumOut = 0;
+  static joins::Inputs joined;  // v3.58: the inputs with more than one cable
   static switcher::Watch watch[switcher::RULES];  // v3.52: the rules that switch patches and banks
   uint32_t rulesSeen = 0;
   bool recWas = false;  // it was armed or recording at the last tick
@@ -724,13 +726,17 @@ static void task(void *) {
     // 3b. clock and sequencer
     // v3.16 gate inputs: clock pulses, reset and run (see GateInCfg in patch.h)
     {
-      auto gateOn = [&](uint8_t sel) { return sel >= 1 && sel <= 8 && (ps.gates & (1 << (sel - 1))); };
-      auto gateRose = [&](uint8_t sel) {
-        return sel >= 1 && sel <= 8 && (ps.gates & ~prevGates & (1 << (sel - 1)));
+      auto jacks = [&](uint8_t sel, int in) {  // the gate jacks patched into this input, one bit each
+        int m = sel >= 1 && sel <= 8 ? 1 << (sel - 1) : 0;
+        for (const patch::JoinCfg &j : cfg.join)
+          if (j.to == in + 1 && j.src < 8) m |= 1 << j.src;
+        return m;
       };
+      auto gateOn = [&](uint8_t sel, int in) { return (ps.gates & jacks(sel, in)) != 0; };
+      auto gateRose = [&](uint8_t sel, int in) { return (ps.gates & ~prevGates & jacks(sel, in)) != 0; };
       const auto &gi = cfg.gatein;
-      if (gateRose(gi.reset)) clk.resetPos();
-      if (gateRose(gi.clock))
+      if (gateRose(gi.reset, joins::IN_CLOCK + 1)) clk.resetPos();
+      if (gateRose(gi.clock, joins::IN_CLOCK))
         clk.gateTick(millis(), patch::DIV_TICKS[gi.div < patch::DIV_COUNT ? gi.div : 14]);
       {
         Lock lk;
@@ -739,7 +745,7 @@ static void task(void *) {
         if (rewindReq) clk.resetPos();
         rewindReq = false;
       }
-      if (gi.run) clk.setRunning(gateOn(gi.run));  // a patched Run input has the last word
+      if (gi.run) clk.setRunning(gateOn(gi.run, joins::IN_CLOCK + 2));  // a patched Run input has the last word
       prevGates = ps.gates;
     }
     clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
@@ -762,8 +768,10 @@ static void task(void *) {
       drums.setBar(cfg.bar.beats);
       const double bar = (cfg.bar.beats < 1 ? 1 : cfg.bar.beats) * 24;
       // v3.26 inputs: next / previous pattern, and a mute per lane
-      auto rose = [&](int k, uint8_t src) {
-        const bool now = src < patch::TRIG_COUNT && prevTrig[src], up = now && !portWas[k];
+      auto rose = [&](int k, uint8_t src) {  // k = 0, 1: next, previous. 2..: the mutes (joins.h has the same order)
+        const bool own = src < patch::TRIG_COUNT && prevTrig[src];
+        const int in = joins::IN_DRUM + k;
+        const bool now = k < 2 || cfg.bank.muteMode ? joined.edges(in, own) : joined.high(in, own), up = now && !portWas[k];
         portWas[k] = now;
         return up;
       };
@@ -774,7 +782,8 @@ static void task(void *) {
       for (int q = 0; q < 2; q++) {
         const uint8_t src[2] = {cfg.seqBank[q].next, cfg.seqBank[q].prev};
         for (int k = 0; k < 2; k++) {
-          const bool now = src[k] < patch::TRIG_COUNT && prevTrig[src[k]], up = now && !seqPortWas[q][k];
+          const bool now = joined.edges(joins::IN_SEQ + q * 5 + 3 + k, src[k] < patch::TRIG_COUNT && prevTrig[src[k]]);
+          const bool up = now && !seqPortWas[q][k];
           seqPortWas[q][k] = now;
           if (up) nextSeq[q] = allBank = patch::bankStep(cfg, q, nextSeq[q] >= 0 ? nextSeq[q] : seqBank[q], k ? -1 : 1);
         }
@@ -924,26 +933,28 @@ static void task(void *) {
     // "MIDI any" on the run input = the keys under your fingers, not the voices: a voice also goes on
     // with the sustain pedal down, and then the sequencer would never stop.
     const bool keyHeld = keyDown[0] | keyDown[1] | keyDown[2] | keyDown[3];
-    auto seqInputs = [&](const patch::SeqPortCfg &p) {
+    auto seqInputs = [&](int q) {
+      const patch::SeqPortCfg &p = cfg.seqPort[q];
+      const int in0 = joins::IN_SEQ + q * 5;
       auto on = [&](uint8_t src) {
         return src == patch::TRIG_CLOCK ? clk.pulse(24) : src < patch::TRIG_COUNT && prevTrig[src];
       };
       Sequencer::Inputs in;
       in.patched = p.run != patch::TRIG_NONE || p.dir != patch::TRIG_NONE || p.reset != patch::TRIG_NONE;
       in.run = p.run == patch::TRIG_NONE ||
-               (p.run == patch::TRIG_MIDI_ANY ? Sequencer::keyRun(keyHeld, liveHit, p.cont) : on(p.run));
-      in.reverse = on(p.dir);
-      in.reset = on(p.reset);
+               joined.high(in0, p.run == patch::TRIG_MIDI_ANY ? Sequencer::keyRun(keyHeld, liveHit, p.cont) : on(p.run));
+      in.reverse = joined.high(in0 + 1, on(p.dir));
+      in.reset = joined.edges(in0 + 2, on(p.reset));
       in.cont = p.cont;
       return in;
     };
-    seq.tick(clk, scfg[0], songs().current(), play, moveT, seqInputs(cfg.seqPort[0]), &smore[0]);
+    seq.tick(clk, scfg[0], songs().current(), play, moveT, seqInputs(0), &smore[0]);
     // v3.22 second sequencer: its own steps, length, speed and direction on the same clock
     const bool two2 = cfg.seq2.on;
     patch::PlayCfg play2;
     play2.transpose = cfg.seq2.transpose;
     play2.direction = cfg.seq2.direction;
-    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(cfg.seqPort[1]), &smore[1]);
+    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(1), &smore[1]);
     // While you record into a sequencer it is silent, and its jacks play your keys: you hear the
     // same sound as when it plays back
     const bool recNow = noteRec.state() >= NoteRec::State::Count;
@@ -1087,6 +1098,12 @@ static void task(void *) {
 
     for (int k = 0; k < patch::TRIG_COUNT; k++) prevTrig[k] = srcTrig[k];
     prevTrig[patch::TRIG_CLOCK] = clk.pulse(24);
+    // v3.58 "Clock" as an extra cable: at a module it has the note length of that module, elsewhere quarter notes
+    joined.scan(cfg, [&](uint8_t src, int in) {
+      if (src != patch::TRIG_CLOCK) return srcTrig[src];
+      const uint8_t d = in < joins::IN_PAD ? cfg.out[in & 7].div : 8;  // 8 = 1/4
+      return clk.pulse(patch::DIV_TICKS[d < patch::DIV_COUNT ? d : patch::DIV_DEFAULT]);
+    }, srcRetrig);
 
     // 5. outputs
     uint8_t muted;
@@ -1198,9 +1215,13 @@ static void task(void *) {
         uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
         trig = clk.pulse(patch::DIV_TICKS[d]);
       }
+      bool again = srcRetrig[src];
+      uint8_t velOf = src;
+      trig = joined.module(joins::IN_TRIG + i, trig, again, velOf);
       uint8_t rt = cfg.port[i].retrig;  // 0 = no retrigger input, else trigger source rt - 1
       bool rtIn = rt > 0 && rt <= patch::TRIG_COUNT && srcTrig[rt - 1];
       if (rt - 1 == patch::TRIG_CLOCK) rtIn = clk.pulse(patch::DIV_TICKS[cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT]);
+      rtIn = joined.edges(joins::IN_RETRIG + i, rtIn);
       // v3.19 Logic: input B (a trigger source, the clock at this output's note length), and
       // for the comparator the voltage of module B (last tick)
       const patch::RhythmCfg &rc = cfg.rhythm[i];
@@ -1210,6 +1231,7 @@ static void task(void *) {
         uint8_t d = cfg.out[i].div < patch::DIV_COUNT ? cfg.out[i].div : patch::DIV_DEFAULT;
         trigB = clk.pulse(patch::DIV_TICKS[d]);
       }
+      trigB = joined.high(joins::IN_B + i, trigB);
       float cmpV = prevMod[rc.inB % patch::NUM_OUT];
       if (cfg.out[i].mode == patch::OutMode::MidiPitch) {  // v3.35, with the pitch wheel like the V/oct jacks
         const auto &vc = voices.voice(patch::voiceOfTrig(src));  // not a MIDI voice: voice 1
@@ -1220,7 +1242,7 @@ static void task(void *) {
       bool still = false;
       for (int o = 0; o < 2; o++) still |= patch::voctModule(cfg.voct[o]) == i && tuner::tuners[o].paused();
       outputs[i].setStill(still);
-      modV[i] = outputs[i].tick(dt, trig, srcRetrig[src], srcVel[src], modWheel / 127.0f, clk, seqIn(seq.note()),
+      modV[i] = outputs[i].tick(dt, trig, again, srcVel[velOf], modWheel / 127.0f, clk, seqIn(seq.note()),
                                 cfg.midi.zeroNote, rtIn, trigB, cmpV);
       // v3.38 the module's one output gives the signal you chose for it
       const uint8_t pick = cfg.extra[i].output;
@@ -1384,10 +1406,11 @@ static void task(void *) {
           if (x.src[k]) in[k] = x.amt[k] * srcVal((patch::ModSrc)x.src[k], 0);
         sampler::modulate(p, in);
       }
-      const uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
-      const bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
-      const bool own = (high && !padWas[p]) || srcRetrig[t];
+      uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
+      bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
+      bool own = (high && !padWas[p]) || srcRetrig[t];
       padWas[p] = high;
+      if (!own && joined.fired(joins::IN_PAD + p)) own = true, t = joined.last(joins::IN_PAD + p);  // v3.58 another cable
       const bool btn = padHits >> p & 1;                                              // a "Drum pad" button
       const bool seqHit = cfg.drum.pads && ((drumOut & ~prevDrumOut) >> p & 1);  // v3.25, the pattern
       if (cfg.pads[p].file[0] && (own || btn || seqHit)) sampler::trigger(p, own ? srcVel[t] : 1.0f);

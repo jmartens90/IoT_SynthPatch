@@ -263,7 +263,9 @@ int main() {
   r.add("seq"), CHECK(ok(r.connect("g4", "q1")) && ok(r.connect("g5", "q1")));
   CHECK(shows("q1", "From Gate 4", "Run") && shows("q1", "From Gate 5", "Reset") && shows("g4", "To Sequencer", "Run"));
   CHECK(pick("in:seq.reset", "Next bank") && s.seqBank[0].next == 4 && s.seqPort[0].reset == TRIG_NONE);
-  CHECK(pick("in:seq.run", "Next bank") && s.seqBank[0].next == 3 && s.seqPort[0].run == 4);  // they change places
+  CHECK(pick("in:seq.run", "Next bank") && s.seqBank[0].next == 4 && s.seqPort[0].run == TRIG_NONE && s.join[0].to == joins::inOf("seq.next") + 1);  // both
+  CHECK(shows("q1", "From Gate 4", "Next bank") && shows("q1", "From Gate 5", "Next bank") && cab("g4", "q1") == "join1.src");
+  CHECK(pick("in:join1.src", "Run") && s.seqPort[0].run == 3 && !s.join[0].to);
   CHECK(ok(r.connect("q1", "j5")));
   CHECK(shows("q1", "To CV 5", "Gate"));
   CHECK(pick("out:j5", "Pitch"));
@@ -282,6 +284,18 @@ int main() {
     CHECK(ok(r.connect(e, "q1")) == false);  // an envelope is no trigger by itself
     CHECK(pick("in:j1", "Run") == false && r.choices("in:nothing").empty() && r.choose("out:nothing", 1).empty());
   }
+  // ---- more than one cable into an input: the first one is the setting, the others are joins
+  empty("Empty");
+  CHECK(ok(r.add("m3")) && ok(r.connect("g1", "m1")) && ok(r.connect("g2", "m1")) && ok(r.connect("b3", "m1")));
+  CHECK(s.out[0].trigger == 0 && cab("g2", "m1") == "join1.src" && cab("b3", "m1") == "join2.src" && shows("m1", "From Button 3", "Trigger"));
+  CHECK(r.connect("g2", "m1").empty() && !r.problem().empty());
+  CHECK(pick("in:join2.src", "Restart") && s.port[0].retrig == TRIG_BTN1 + 2 + 1 && !s.join[1].to);
+  CHECK(ok(r.cut("out1.gate")) && s.out[0].trigger == 1 && !s.join[0].to && cab("g2", "m1") == "out1.gate");
+  CHECK(ok(r.connect("g5", "m1")) && ok(r.remove("m1")) && !s.join[0].to && !has("m1"));
+  r.add("seq");
+  for (const char *g : {"g1", "g2", "g3", "g4"}) CHECK(ok(r.connect(g, "q1")));
+  CHECK(s.seqPort[0].run == 0 && s.seqPort[0].reset == 1 && cab("g3", "q1") == "join1.src" && cab("g4", "q1") == "join2.src");
+  CHECK(ok(r.remove("q1")) && !s.join[0].to && !s.join[1].to && s.seqPort[0].run == TRIG_NONE);
   // ---- the sounds
   empty("Empty");
   r.setSounds({"kick", "snare 2"}, {"ok", "not enough memory"});

@@ -45,10 +45,14 @@ bool Rig::findCable(const std::string &port, Cable &c) {
 }
 // A trigger setting. The one of Restart counts from 1, because 0 is "off" there
 int Rig::trigOf(const std::string &key) const {
+  if (key.rfind("join", 0) == 0) return s_.join[std::atoi(key.c_str() + 4) - 1].src;
   const int v = (int)get(key);
   return ends(key, ".retrig") ? (v ? v - 1 : TRIG_NONE) : v;
 }
-void Rig::putTrig(const std::string &key, int t) { put(key, ends(key, ".retrig") ? (t == TRIG_NONE ? 0 : t + 1) : t); }
+void Rig::putTrig(const std::string &key, int t) {
+  if (key.rfind("join", 0) == 0) s_.join[std::atoi(key.c_str() + 4) - 1].src = t, putText("joins");
+  else put(key, ends(key, ".retrig") ? (t == TRIG_NONE ? 0 : t + 1) : t);
+}
 static bool isTrigKey(const std::string &cable) { return cable.find('.') != std::string::npos && !(cable.rfind("pad", 0) == 0 && ends(cable, "_in")); }
 
 // What this cable carries now. A module can always be a trigger too: "on" is then the upper half of its voltage
@@ -66,14 +70,15 @@ Rig::Signal Rig::carries(const Cable &c) const {
 std::vector<Choice> Rig::inChoices(const Cable &c) {
   std::vector<Choice> r;
   const Signal s = carries(c);
+  const std::string at = inputOf(c.id);
   if (c.to[0] == 'q') {
-    for (int i = 0; i < 5; i++) r.push_back({i, SEQ_IN[i].name, SEQ_IN[i].about, "", ends(c.id, std::string(".") + SEQ_IN[i].key)});
+    for (int i = 0; i < 5; i++) r.push_back({i, SEQ_IN[i].name, SEQ_IN[i].about, "", ends(at, std::string(".") + SEQ_IN[i].key)});
   } else if (c.to[0] == 'm') {
     const int m = c.to[1] - '1';
     const OutMode mode = s_.out[m].mode;
     const uint8_t op = s_.rhythm[m].op;
     const bool logic = mode == OutMode::Logic;
-    auto trig = [&](int v, const char *key, const char *name, const char *about) { r.push_back({v, name, about, "", c.id == outKey(m, key)}); };
+    auto trig = [&](int v, const char *key, const char *name, const char *about) { r.push_back({v, name, about, "", at == outKey(m, key)}); };
     if (s.trig != TRIG_NONE && usesTrigger(mode) && !(logic && op == (uint8_t)rhythm::Op::Compare) && (mode != OutMode::MidiPitch || c.from[0] == 'k')) {
       trig(TRIGGER, "gate", logic ? "Input A" : "Trigger", logic ? "" : mode == OutMode::MidiPitch ? "Whose note it plays" : "Starts it");
       if (logic && op <= (uint8_t)rhythm::Op::Nor) trig(SECOND, "inb", "Input B", "");
@@ -87,7 +92,7 @@ std::vector<Choice> Rig::inChoices(const Cable &c) {
     for (int p = 0; p < NUM_PADS; p++) {
       if (!s_.pads[p].file[0]) continue;
       const std::string group = std::to_string(p + 1) + " " + s_.pads[p].file;
-      if (s.trig != TRIG_NONE) r.push_back({p * 10, NAMES[0], "", group, c.id == padKey(p, "trig")});
+      if (s.trig != TRIG_NONE) r.push_back({p * 10, NAMES[0], "", group, at == padKey(p, "trig")});
       for (int n = 0; s.src && n < PAD_INS; n++)
         r.push_back({p * 10 + 1 + n, NAMES[1 + n], "Moves it up and down", group, c.id == padKey(p, PAD_IN_KEYS[n]) + "_in"});
     }
@@ -98,9 +103,19 @@ std::vector<Choice> Rig::inChoices(const Cable &c) {
 void Rig::chooseIn(const Cable &c, int v) {
   const Signal s = carries(c);
   const Id d = parse(c.id);
-  // From one trigger input to another: what was there comes to our old place, so nothing gets lost
+  // To another trigger input, next to what is there. An older module has room for one cable: then they change places
   auto trigger = [&](const std::string &key) {
-    if (key == c.id) return;
+    if (key == inputOf(c.id)) return;
+    if (manyCables_) {
+      const JoinCfg none{};
+      const bool extra = c.id.rfind("join", 0) == 0;
+      const JoinCfg old = extra ? s_.join[std::atoi(c.id.c_str() + 4) - 1] : none;
+      if (extra) drop(c.id);  // makes room
+      const bool done = addTrig(key, s.trig);
+      if (done && !extra) drop(c.id);
+      if (!done && extra) s_.join[std::atoi(c.id.c_str() + 4) - 1] = old, putText("joins");
+      return;
+    }
     if (!isTrigKey(c.id)) drop(c.id);
     else putTrig(c.id, trigOf(key));
     putTrig(key, s.trig);
@@ -202,7 +217,7 @@ void Rig::chooseOut(const Cable &c, int v) {
     drop(c.id);
     // Logic has two inputs: take the free one
     const bool b = s_.out[m].mode == OutMode::Logic && s_.rhythm[m].op <= (uint8_t)rhythm::Op::Nor && s_.out[m].trigger != TRIG_NONE;
-    put(outKey(m, b ? "inb" : "gate"), s.trig);
+    addTrig(outKey(m, b ? "inb" : "gate"), s.trig);
   }
 }
 

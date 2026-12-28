@@ -214,6 +214,13 @@ text (`/patches/<name>.txt` on the flash, `name=value` per line, see `include/pa
 patches still load after an update that adds settings. REST API: see the top of `src/webpatch.cpp`.
 Envelope times are in ms (screen and web), sustain is a %.
 
+## More than one cable into an input (v3.58)
+
+Every trigger input (trigger, restart and A/B of a module, a sample pad, the inputs of the sequencers and of the
+clock) takes more than one cable. Each of them fires it, also when another one is still on, so you don't need an OR
+module for that. There is room for 12 extra cables in a patch. V/oct and CV jacks still take one cable. See
+`include/joins.h`.
+
 ## Clips from and to Ableton Live (v3.57)
 
 Web page `/patch` → open a sequencer → **Clips from Ableton**, or drop the file anywhere on the page:
@@ -543,6 +550,8 @@ direction), so the app can count along by itself between two answers.
 where the next question starts (`include/logpart.h`). That one, `GET /api/samples` and `POST /api/samples/play` are allowed over Bluetooth.
 
 **v3.56.1:** the wave and the envelope on the CV pages are 3 pixels thick instead of 1.
+
+**v3.58:** more than one cable into a trigger input, on the module, the web page and in the app (2.7).
 
 **v3.57:** clips from Ableton Live into the banks and drum patterns, and back as a `.mid` file. Patch cables run behind the modules; point at a
 module, a dot or a cable to see only its own cables. *Tidy up* places the modules by itself (short cables, few crossings), and the
