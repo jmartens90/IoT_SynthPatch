@@ -1,0 +1,76 @@
+// Keeps one oscillator on a target frequency by adding a correction to its V/oct output.
+// There are two of these: channel 0 = J26 in -> J23 out, channel 1 = J28 in -> J22 out.
+//
+//   out = base + correction
+//   error (cents) = 1200 * log2(measured / target)
+//   every new 1 s reading:  correction -= gain * error / 1200   (1 V = 1 octave = 1200 cents)
+//
+// That is an integral controller: it keeps nudging until the error is zero, so the
+// correction voltage in the log IS the oscillator's drift, in volts (x1200 = cents).
+// gain 0.3 removes ~30 % of the remaining error per second: smooth, and stable even when
+// the oscillator's real scaling is off by tens of percent.
+//
+// Modes:
+//   Hold - correct as above.
+//   Free - output = base only, the correction is not applied. The error is still logged,
+//          so this is the "how much does it drift on its own" experiment.
+#pragma once
+#include <Arduino.h>
+
+#include "freq.h"
+
+namespace tuner {
+
+enum class Mode : uint8_t { Free = 0, Hold = 1 };
+
+struct State {
+  Mode mode;
+  float targetHz;    // 0 = not set yet
+  float baseV;
+  float corrV;       // correction (applied only in Hold)
+  float outV;        // what is on the jack now
+  float errCents;    // last error vs target (0 if no target)
+  float gain;
+  float maxCorrV;    // correction is clamped to +- this
+  bool signal;       // last reading valid
+  bool clamped;      // correction at its limit
+  bool outOfRange;   // |error| > 300 cents: not integrated (re-patched? retuned?)
+  float lastHz;
+};
+
+// One correction loop. A class, because there are two identical ones with their own data:
+// every Tuner object has its own State and its own settings in NVS ("drift0", "drift1").
+class Tuner {
+ public:
+  explicit Tuner(int channel) : ch_(channel) {}
+  void begin();
+  void update(const freq::Reading &r);  // call once per new reading
+  State state();
+
+  void setMode(Mode m);
+  void setTarget(float hz);  // 0 clears
+  bool lockNow();            // target = last valid measurement
+  void setBase(float volts);
+  void setGain(float g);
+  void setMaxCorr(float volts);
+  void resetCorrection();
+  void reapply();            // after SW3 changed: clamp base and rewrite the DAC
+  bool consumeChanged();     // true once after any setting changed (for the log flags)
+
+ private:
+  void save();
+  void apply();
+  void settingChanged();
+  int ch_;
+  State s_{};
+  bool changed_ = false;
+  uint32_t lastSaveMs_ = 0;
+};
+
+constexpr int CHANNELS = 2;
+extern Tuner tuners[CHANNELS];  // [0] = J26 -> J23, [1] = J28 -> J22
+
+void begin();                   // begins both
+void setBipolar(bool b);        // SW3 position (shared by both outputs), see voct.h
+
+}  // namespace tuner
