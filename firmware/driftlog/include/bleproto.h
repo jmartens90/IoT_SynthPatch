@@ -75,16 +75,16 @@ inline bool parse(const std::string &line, Request &r) {
   return true;
 }
 
-// Only what the app needs. Not here on purpose: everything about WiFi passwords, erasing and updating,
-// because what goes over the air is not encrypted.
+// Only what the app needs. Not here on purpose: erasing, updating and WiFi passwords, because this goes
+// over the air without encryption. (/api/wifi gives the names of the networks, never a password.)
 inline bool allowed(const Request &r) {
   static const char *const GETS[] = {"/api/status", "/api/patches", "/api/presets", "/api/patch",
-                                     "/api/setlist", "/api/rules", "/api/tool"};  // the last three: v3.52
+                                     "/api/setlist", "/api/rules", "/api/tool", "/api/wifi"};
   static const char *const POSTS[] = {"/api/set",          "/api/run",          "/api/mute",
                                       "/api/patch",        "/api/patches/new",  "/api/patches/save",
                                       "/api/patches/load", "/api/presets/load", "/api/setlist/edit",
                                       "/api/setlist/step", "/api/rules",        "/api/tool",
-                                      "/api/seqbank"};
+                                      "/api/seqbank",      "/api/wifi/scan"};
   const std::string path = r.target.substr(0, r.target.find('?'));
   if (r.verb == "GET")
     for (const char *p : GETS)
@@ -94,6 +94,9 @@ inline bool allowed(const Request &r) {
       if (path == p) return true;
   return false;
 }
+
+// The one question that must come over the encrypted way (blelink.cpp): a new WiFi network with its password.
+inline bool allowedSecret(const Request &r) { return r.verb == "POST" && r.target.compare(0, 14, "/api/wifi/add?") == 0; }
 
 // Is the code right? After 5 wrong ones it takes a minute before the next try, so trying all
 // 900,000 codes would take months.

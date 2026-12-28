@@ -17,7 +17,7 @@ A Eurorack module that measures how the oscillators next to it drift with the te
 | [`firmware/driftlog`](firmware/driftlog) | The firmware of the module |
 | [`firmware/synthpatch`](firmware/synthpatch) | The LFO and envelope classes it uses, with a PC demo |
 | [`firmware/bringup`](firmware/bringup) | Test program for a board you just built |
-| [`app`](app) | Phone app over Bluetooth (Qt) |
+| [`app`](app) | Phone app over Bluetooth or WiFi (Qt) |
 | [`backend`](backend) | Database, dashboard and login, in Docker |
 | [`hardware`](hardware) | Schematics and boards (Altium), front panel (KiCad and OpenSCAD) |
 | [`docs`](docs) | [The project: problem, design, choices](docs/project.md) · [Tour of the code](docs/code-tour.md) · [Testing a new board](docs/bringup-test-plan.md) |

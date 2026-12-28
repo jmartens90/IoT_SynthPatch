@@ -14,9 +14,11 @@
 class DemoLink : public Link {
   Q_OBJECT
  public:
-  explicit DemoLink(QObject *parent = nullptr);
+  explicit DemoLink(QObject *parent = nullptr, bool code = true);
   void start() override;
   void send(const QByteArray &bytes) override;
+  void sendSecret(const QByteArray &bytes) override;
+  bool needsCode() const override { return code_; }
 
  private:
   QByteArray handle(const bleproto::Request &r, int &status);
@@ -24,6 +26,11 @@ class DemoLink : public Link {
   QByteArray patchesJson() const;
   QByteArray tool(const bleproto::Request &r, const QUrlQuery &q);
 
+  void answer(const QByteArray &bytes, bool secret);
+
+  const bool code_;                    // false = like over WiFi
+  QStringList nets_{"Home"};
+  QElapsedTimer scan_;
   bleproto::LineReader reader_;
   bleproto::Lock lock_;
   QElapsedTimer clock_;

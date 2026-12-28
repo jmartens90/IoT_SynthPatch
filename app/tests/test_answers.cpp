@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #include "answers.h"
+#include "mdns.h"
 #include "bleproto.h"
 
 static int checks = 0, wrong = 0;
@@ -29,6 +30,19 @@ int main() {
     CHECK(r.feed("5 200 100\nhalf", 14).empty());
     r.reset();
     CHECK(r.feed("0 200 0\n", 8).size() == 1);
+  }
+  {  // finding the module on the network
+    const std::string q = mdns::question("synthpatch");
+    CHECK(q.size() == 12 + 1 + 10 + 1 + 5 + 1 + 4 && mdns::address(q.data(), q.size(), "synthpatch").empty());
+    // an answer: another name first, then ours with a pointer to the ".local" of the first one
+    std::string a("\0\0\x84\0\0\0\0\2\0\0\0\0", 12);
+    a += std::string("\7printer\5local\0", 15) + std::string("\0\1\x80\1\0\0\0\x78\0\4\xc0\xa8\1\5", 14);
+    a += std::string("\12SynthPatch\xc0\x14", 13) + std::string("\0\1\x80\1\0\0\0\x78\0\4\xc0\xa8\1\x14", 14);
+    CHECK(mdns::address(a.data(), a.size(), "synthpatch") == "192.168.1.20");
+    CHECK(mdns::address(a.data(), a.size(), "printer") == "192.168.1.5" && mdns::address(a.data(), a.size(), "other").empty());
+    for (size_t n = 0; n < a.size(); n++) CHECK(mdns::address(a.data(), n, "synthpatch").empty());  // cut off somewhere
+    std::string loop("\0\0\x84\0\0\0\0\1\0\0\0\0\xc0\x0c", 14);  // a name that points to itself
+    CHECK(mdns::address(loop.data(), loop.size(), "synthpatch").empty());
   }
   {  // rubbish doesn't stop it
     AnswerReader r;

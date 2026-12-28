@@ -23,12 +23,18 @@ int main() {
   CHECK(parse("7 GET /api/status", q) && q.id == 7 && q.verb == "GET" && q.target == "/api/status");
   for (const char *s : {"", "7", "7 GET", "7 GET ", "x GET /a", " GET /a", "7 PUT /a", "7 GET /a HTTP/1.1", "7 GET /a\r", "12345678 GET /a", "-1 GET /a"})
     CHECK(!parse(s, q));
+  {  // a WiFi password only over the encrypted way, and nothing else there
+    auto both = [](const char *s, bool secret) { Request r; return parse(s, r) && (secret ? allowedSecret(r) : allowed(r)); };
+    CHECK(both("1 POST /api/wifi/add?ssid=a&pass=b", true) && !both("1 POST /api/wifi/add?ssid=a&pass=b", false));
+    CHECK(!both("1 GET /api/wifi/add?ssid=a", true) && !both("1 POST /api/wifi/forget?ssid=a", true) && !both("1 GET /api/status", true));
+    CHECK(both("1 GET /api/wifi", false) && both("1 POST /api/wifi/scan", false) && !both("1 POST /api/wifi/forget?ssid=a", false));
+  }
   auto ok = [](const char *s) { Request r; return parse(s, r) && allowed(r); };
   CHECK(ok("1 GET /api/status") && ok("1 POST /api/set?ch=0&mode=hold") && ok("1 POST /api/presets/load?i=2"));
   CHECK(ok("1 GET /api/patch?short=1") && ok("1 POST /api/patch?brief=1&out1.mode=3") && ok("1 POST /api/patches/save?name=a%20b"));
   CHECK(ok("1 GET /api/tool") && ok("1 POST /api/tool?line=Start%20measuring") && ok("1 POST /api/rules?i=1&v=1,2") && ok("1 POST /api/setlist/edit?at=0") && !ok("1 POST /api/setlist"));
   CHECK(!ok("1 POST /api/patches/delete?name=a") && !ok("1 POST /api/patches/upload?name=a"));
-  CHECK(!ok("1 GET /api/wifi") && !ok("1 POST /api/wifi/add?ssid=a") && !ok("1 POST /api/erase") && !ok("1 POST /api/rescue"));
+  CHECK(!ok("1 GET /wifi") && !ok("1 POST /api/wifi/add?ssid=a") && !ok("1 POST /api/erase") && !ok("1 POST /api/rescue"));
   CHECK(!ok("1 GET /api/set?ch=0") && !ok("1 POST /api/status") && !ok("1 GET /api/status/x") && !ok("1 PIN 123456"));
   {
     Lock k;

@@ -11,7 +11,7 @@
 // How the knobs work: drag up/down (Shift = fine), mouse wheel, double-click = type a value.
 // While you turn, the new value goes to the module about 10x a second, so you hear it at once.
 #pragma once
-#include "brand.h"
+#include "logo_svg.h"
 #include <pgmspace.h>
 
 namespace patchpage {
@@ -35,7 +35,7 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 *{box-sizing:border-box}
 body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
 header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;position:sticky;top:0;z-index:20;min-height:48px}
-h1{font:700 19px var(--serif);margin:0;letter-spacing:0;align-self:center}h1 span{font-style:italic;font-weight:400;color:var(--hi)}
+h1{margin:0;align-self:center;white-space:nowrap;line-height:1})HTML" BRAND_CSS R"HTML(
 h2{font:italic 400 17px var(--serif);margin:22px 0 10px;color:var(--txt)}
 nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:3px}
 nav a.on{color:var(--txt);box-shadow:inset 0 -2px 0 var(--hi)}nav a:hover:not(.on){color:var(--txt)}
@@ -147,7 +147,7 @@ h3.lnk,.lnk{cursor:pointer}
 canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var(--bad)}.ok{color:var(--good)}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
-<header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span></h1>
+<header><h1>)HTML" BRAND_SVG R"HTML(</h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="#tools" id="ttools">Tools</a><a href="/">Drift log</a></nav>
 <button id="runBtn" style="align-self:center" onclick="runSeq()" title="Stops or starts the clock: both sequencers, the drums and everything that follows the clock">Stop</button><div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click in the sound of the samples"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>

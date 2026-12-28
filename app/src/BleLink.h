@@ -18,18 +18,21 @@ class BleLink : public Link {
  public:
   explicit BleLink(QObject *parent = nullptr);
   void start() override;
+  ~BleLink() override;
   void send(const QByteArray &bytes) override;
+  void sendSecret(const QByteArray &bytes) override;  // the phone pairs with the module first, if it hasn't yet
 
  private:
   void scan();
   void connectTo(const QBluetoothDeviceInfo &info);
   void setupService();
+  void write(const QLowEnergyCharacteristic &to, const QByteArray &bytes);
   void lost(const QString &why, int againMs);
 
   QBluetoothDeviceDiscoveryAgent agent_;
   QPointer<QLowEnergyController> ctl_;  // QPointer: becomes null by itself when the object is deleted
   QPointer<QLowEnergyService> svc_;
-  QLowEnergyCharacteristic rx_;
+  QLowEnergyCharacteristic rx_, secret_;
   QTimer again_;
   bool open_ = false;
   bool scanning_ = false;

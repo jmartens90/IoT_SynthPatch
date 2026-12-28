@@ -514,3 +514,8 @@ A MIDI program change or a rule to place n of the patch bay now goes to the real
 app take it from there. The addresses did not change: `synthpatch.local`, the hotspot `SynthPatch-Setup` and the Bluetooth name. New: a loading
 screen (`include/splash.h`) until the module has started, 8 seconds at most, and any button skips it. `/api/status` has `test`: how far the
 24-hour test is.
+
+**v3.54:** a new logo in black and white, a shack that is blown apart by lightning, and the name in one font. Both are lines in
+`include/logo.h`: the loading screen draws them (`include/splash.h`), and `tools/make_logo.cpp` writes them as SVG paths for the web pages and
+the app (`include/logo_svg.h`, run it again after a change). Bluetooth: `GET /api/wifi` and `POST /api/wifi/scan` are allowed now, and a new
+network goes over a characteristic of its own that only works after pairing with the six-digit code, so its password is encrypted.

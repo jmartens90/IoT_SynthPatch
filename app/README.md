@@ -1,6 +1,11 @@
 # The Old Voltage Shack, the app
 
-The module on your phone, over Bluetooth. No WiFi needed.
+The module on your phone, over Bluetooth or over WiFi. The button at the top right shows which one it is, and changes it.
+
+| | Bluetooth | WiFi |
+|---|---|---|
+| Needs | Bluetooth on in the module, and its six-digit code | Phone and module on the same network |
+| Speed | Slower | Faster |
 
 | Page | What it does |
 |---|---|
@@ -55,9 +60,17 @@ It uses the same package name as the app of the old prototype, so it replaces th
 
 ## Connect
 
+Over **Bluetooth**:
+
 1. Module (firmware 3.52 or newer; with 3.51 the rules, the changes to the patch bay and the tuning tools are missing): *Menu > System > Bluetooth*, choose On, then *Restart to use it*.
 2. Open the app. It finds the module by itself.
 3. Type the six digits from that same page on the module. The app remembers them.
+
+Over **WiFi**: choose *WiFi*. The app looks for `synthpatch.local` by itself. If your router blocks that, type the address of the module (*Menu > System > WiFi* on its screen). There is no code: just like on the web page, everybody on your network can use it.
+
+## Put the module on your network
+
+Tap the button at the top right, choose a network, and type its password (firmware 3.54). This also works over Bluetooth, so you don't need the hotspot of the module. The first time the phone then asks to pair: type the six digits of the module. The module keeps up to 8 networks and takes the strongest one it finds.
 
 ## How it works
 
@@ -67,12 +80,14 @@ It uses the same package name as the app of the old prototype, so it replaces th
  Module         one function per button, one question at a time
      |  \__ Rig  the patch as tiles, with the names, limits and rules of the firmware's own patch.h
      |  12 POST /api/run?on=1
+ Connection     Bluetooth or WiFi?
+     |  \__ WifiLink   the question as a web request, straight to the web server of the module
  BleLink        Bluetooth: find, connect, send, receive     (DemoLink: a pretend module)
      |
  blelink.cpp    in the module: checks the code, asks the module's own web server
 ```
 
-The questions are addresses of the module's web page, so a button does the same in both places. `firmware/driftlog/include/bleproto.h` describes the messages and lists the few addresses that are allowed. The connection isn't encrypted, so nothing about WiFi passwords, erasing or updating goes over it. After five wrong codes the module waits a minute.
+The questions are addresses of the module's web page, so a button does the same in both places. `firmware/driftlog/include/bleproto.h` describes the messages and lists the few addresses that are allowed. That connection isn't encrypted, so erasing and updating are not possible over it. The password of a WiFi network goes over a second, encrypted way that only opens after pairing. After five wrong codes the module waits a minute.
 
 ## Tests
 
@@ -82,4 +97,4 @@ cmake --build build
 ctest --test-dir build
 ```
 
-`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.
+`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.

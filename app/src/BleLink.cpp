@@ -10,6 +10,7 @@
 static const QBluetoothUuid SERVICE(QStringLiteral("6e5a0001-5b1d-4c2a-9e43-53594e544850"));
 static const QBluetoothUuid RX(QStringLiteral("6e5a0002-5b1d-4c2a-9e43-53594e544850"));  // app -> module
 static const QBluetoothUuid TX(QStringLiteral("6e5a0003-5b1d-4c2a-9e43-53594e544850"));  // module -> app
+static const QBluetoothUuid SECRET(QStringLiteral("6e5a0004-5b1d-4c2a-9e43-53594e544850"));  // app -> module, encrypted
 
 BleLink::BleLink(QObject *parent) : Link(parent) {
   agent_.setLowEnergyDiscoveryTimeout(10000);
@@ -33,9 +34,18 @@ BleLink::BleLink(QObject *parent) : Link(parent) {
   connect(&again_, &QTimer::timeout, this, &BleLink::scan);
 }
 
+BleLink::~BleLink() {
+  scanning_ = false;
+  agent_.disconnect(this);
+  agent_.stop();
+  if (!ctl_) return;
+  ctl_->disconnect(this);
+  ctl_->disconnectFromDevice();  // so that the module is free for the next one
+}
+
 void BleLink::start() {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
-  // Android asks once: "allow SynthPatch to find nearby devices?"
+  // Android asks once: "allow this app to find nearby devices?"
   QBluetoothPermission p;
   p.setCommunicationModes(QBluetoothPermission::Access);
   switch (qApp->checkPermission(p)) {
@@ -43,7 +53,7 @@ void BleLink::start() {
       qApp->requestPermission(p, this, [this](const QPermission &) { start(); });
       return;
     case Qt::PermissionStatus::Denied:
-      emit status(tr("Allow Nearby devices for SynthPatch in the settings of the phone"));
+      emit status(tr("Allow Nearby devices for this app in the settings of the phone"));
       return;
     case Qt::PermissionStatus::Granted:
       break;
@@ -86,6 +96,7 @@ void BleLink::setupService() {
   connect(svc_, &QLowEnergyService::stateChanged, this, [this](QLowEnergyService::ServiceState s) {
     if (s != QLowEnergyService::RemoteServiceDiscovered) return;
     rx_ = svc_->characteristic(RX);
+    secret_ = svc_->characteristic(SECRET);
     const auto cccd = svc_->characteristic(TX).descriptor(QBluetoothUuid::DescriptorType::ClientCharacteristicConfiguration);
     if (!rx_.isValid() || !cccd.isValid()) return lost(tr("This module has other firmware (3.50 or newer is needed)"), 5000);
     svc_->writeDescriptor(cccd, QLowEnergyCharacteristic::CCCDEnableNotification);
@@ -102,8 +113,16 @@ void BleLink::lost(const QString &why, int againMs) {
   again_.start(againMs);
 }
 
-void BleLink::send(const QByteArray &bytes) {
+void BleLink::send(const QByteArray &bytes) { write(rx_, bytes); }
+
+void BleLink::sendSecret(const QByteArray &bytes) {
+  // Older firmware can't do this: answer in its place. Never send a password over the open way
+  if (!secret_.isValid()) emit received(bytes.left(bytes.indexOf(' ')) + " 404 0\n");
+  else write(secret_, bytes);
+}
+
+void BleLink::write(const QLowEnergyCharacteristic &to, const QByteArray &bytes) {
   if (!open_ || !svc_) return;
   const int piece = qMax(20, ctl_->mtu() - 3);  // the most that fits in one Bluetooth packet
-  for (int i = 0; i < bytes.size(); i += piece) svc_->writeCharacteristic(rx_, bytes.mid(i, piece));
+  for (int i = 0; i < bytes.size(); i += piece) svc_->writeCharacteristic(to, bytes.mid(i, piece));
 }

@@ -17,6 +17,7 @@
 static const char *SERVICE_UUID = "6e5a0001-5b1d-4c2a-9e43-53594e544850";
 static const char *RX_UUID = "6e5a0002-5b1d-4c2a-9e43-53594e544850";  // app -> module
 static const char *TX_UUID = "6e5a0003-5b1d-4c2a-9e43-53594e544850";  // module -> app
+static const char *SECRET_UUID = "6e5a0004-5b1d-4c2a-9e43-53594e544850";  // app -> module, encrypted (v3.54)
 
 namespace blelink {
 
@@ -28,8 +29,12 @@ static constexpr uint32_t PROVEN_MS = 20000;
 
 static State st = State::Off;
 static std::mutex mtx;                    // guards the queue: NimBLE's task fills it, ours empties it
-static std::deque<std::string> questions;
-static bleproto::LineReader reader;
+struct Question {
+  std::string line;
+  bool secret;  // it came over the encrypted way
+};
+static std::deque<Question> questions;
+static bleproto::LineReader reader, secretReader;
 static bleproto::Lock door;
 static TaskHandle_t worker = nullptr;
 static NimBLECharacteristic *tx = nullptr;
@@ -98,7 +103,7 @@ class ServerEvents : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer *server, ble_gap_conn_desc *d) override {
     std::lock_guard<std::mutex> lk(mtx);
     questions.clear();
-    reader.reset();
+    reader.reset(), secretReader.reset();
     door.close();
     conn = d->conn_handle;
     session = session + 1;
@@ -118,12 +123,17 @@ class ServerEvents : public NimBLEServerCallbacks {
 };
 
 class RxEvents : public NimBLECharacteristicCallbacks {
+ public:
+  explicit RxEvents(bool secret) : secret_(secret) {}
+
+ private:
+  const bool secret_;
   void onWrite(NimBLECharacteristic *c) override {
     const std::string v = c->getValue();
     {
       std::lock_guard<std::mutex> lk(mtx);
-      for (auto &line : reader.feed(v.data(), v.size()))
-        if (questions.size() < 16) questions.push_back(std::move(line));
+      for (auto &line : (secret_ ? secretReader : reader).feed(v.data(), v.size()))
+        if (questions.size() < 16) questions.push_back({std::move(line), secret_});
     }
     xTaskNotifyGive(worker);
   }
@@ -167,9 +177,9 @@ static void askWeb(const bleproto::Request &r, Bytes &all) {
   web.stop();
 }
 
-static void answer(const std::string &line, uint32_t mine) {
+static void answer(const Question &q, uint32_t mine) {
   bleproto::Request r;
-  if (!bleproto::parse(line, r)) return;
+  if (!bleproto::parse(q.line, r)) return;
   static Bytes &all = inPsram<Bytes>();
   int status;
   size_t body = 0;
@@ -184,7 +194,7 @@ static void answer(const std::string &line, uint32_t mine) {
       open = door.open() && session == mine;
     }
     if (!open) status = 401;
-    else if (!bleproto::allowed(r)) status = 403;
+    else if (!(q.secret ? bleproto::allowedSecret(r) : bleproto::allowed(r))) status = 403;
     else {
       askWeb(r, all);
       status = bleproto::httpStatus(all.data(), all.size(), body);
@@ -198,16 +208,16 @@ static void task(void *) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     for (;;) {
-      std::string line;
+      Question q;
       uint32_t mine;
       {
         std::lock_guard<std::mutex> lk(mtx);
         if (questions.empty()) break;
-        line = std::move(questions.front());
+        q = std::move(questions.front());
         questions.pop_front();
         mine = session;
       }
-      answer(line, mine);
+      answer(q, mine);
     }
   }
 }
@@ -238,7 +248,15 @@ void begin() {
   server->setCallbacks(new ServerEvents);
   NimBLEService *svc = server->createService(SERVICE_UUID);
   tx = svc->createCharacteristic(TX_UUID, NIMBLE_PROPERTY::NOTIFY);
-  svc->createCharacteristic(RX_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR)->setCallbacks(new RxEvents);
+  svc->createCharacteristic(RX_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_NR)->setCallbacks(new RxEvents(false));
+  // The WiFi password goes over a characteristic of its own. The phone may only write there after pairing: it
+  // then asks for the six digits by itself, and from then on everything between the two is encrypted. Nothing
+  // else needs that, so the app works without pairing as long as you don't add a network.
+  NimBLEDevice::setSecurityAuth(true, true, true);  // remember the phone, with a code, the modern kind
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);  // we show the code, the phone asks for it
+  NimBLEDevice::setSecurityPasskey(std::stoul(pin));
+  svc->createCharacteristic(SECRET_UUID, NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC | NIMBLE_PROPERTY::WRITE_AUTHEN)
+      ->setCallbacks(new RxEvents(true));
   svc->start();
   st = State::Waiting;
   NimBLEAdvertising *adv = NimBLEDevice::getAdvertising();

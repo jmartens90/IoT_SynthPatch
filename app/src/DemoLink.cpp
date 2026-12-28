@@ -26,7 +26,7 @@ void DemoLink::loadText(const std::string &text) {
   patchio::applyControls(patch_, text);
 }
 
-DemoLink::DemoLink(QObject *parent) : Link(parent) {
+DemoLink::DemoLink(QObject *parent, bool code) : Link(parent), code_(code) {
   clock_.start();
   saved_ = {{"Vinyl Pad", preset("Vinyl Pad")}, {"My bass", preset("Round Bass")}, {"Slow strings", preset("Cello")}};
   loadText(saved_[active_]);
@@ -37,15 +37,18 @@ void DemoLink::start() {
   QTimer::singleShot(200, this, &Link::opened);
 }
 
-void DemoLink::send(const QByteArray &bytes) {
+void DemoLink::send(const QByteArray &bytes) { answer(bytes, false); }
+void DemoLink::sendSecret(const QByteArray &bytes) { answer(bytes, true); }
+
+void DemoLink::answer(const QByteArray &bytes, bool secret) {
   for (const std::string &line : reader_.feed(bytes.constData(), size_t(bytes.size()))) {
     bleproto::Request r;
     if (!bleproto::parse(line, r)) continue;
     int st = 200;
     QByteArray body;
     if (r.verb == "PIN") st = lock_.tryCode(r.target, "123456", quint32(clock_.elapsed()));
-    else if (!lock_.open()) st = 401;
-    else if (!bleproto::allowed(r)) st = 403;
+    else if (code_ && !lock_.open()) st = 401;
+    else if (!(secret ? bleproto::allowedSecret(r) : bleproto::allowed(r))) st = 403;
     else body = handle(r, st);
     const QByteArray all = QByteArray::fromStdString(bleproto::answerHead(r.id, st, size_t(body.size()))) + body;
     QTimer::singleShot(30, this, [this, all] {  // in small pieces, like Bluetooth
@@ -60,6 +63,17 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
   auto num = [&](const char *k) { return q.queryItemValue(QLatin1String(k)).toInt(); };
   const QString path = url.path();
   if (path == "/api/status") return statusJson();
+  if (path == "/api/wifi/scan") scan_.start();
+  if (path == "/api/wifi/add") nets_.removeAll(q.queryItemValue("ssid", QUrl::FullyDecoded)), nets_ << q.queryItemValue("ssid", QUrl::FullyDecoded);
+  if (path == "/api/wifi") {
+    const bool ready = scan_.isValid() && scan_.elapsed() > 1000;
+    QJsonArray found;
+    if (ready)
+      for (const auto &n : {std::pair("Home", -52), std::pair("Studio", -58), std::pair("Neighbours", -71), std::pair("Home", -80), std::pair("Caf\u00e9 5G", -84)})
+        found.append(QJsonObject{{"ssid", n.first}, {"rssi", n.second}});
+    return QJsonDocument(QJsonObject{{"state", "connected"}, {"ssid", nets_.last()}, {"ip", "192.168.1.20"}, {"scanning", !ready},
+                                     {"saved", QJsonArray::fromStringList(nets_)}, {"scan", found}}).toJson(QJsonDocument::Compact);
+  }
   if (path == "/api/run") running_ = num("on") == 1;
   if (path == "/api/set") {
     const int ch = num("ch") & 1;

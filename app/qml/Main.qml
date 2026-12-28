@@ -7,6 +7,7 @@ ApplicationWindow {
     id: win
     property bool dark: false
     property int page: 0
+    property bool linking: false   // the page about the connection is open
     // The colours of the module's own web page
     readonly property color cBg: dark ? "#141311" : "#f4f1ea"
     readonly property color cPanel: dark ? "#1c1b18" : "#fbfaf6"
@@ -31,6 +32,10 @@ ApplicationWindow {
 
     // The back button of the phone: one step up, and only leave the app from a page itself
     onClosing: close => {
+        if (Qt.platform.os === "android" && synth.ready && linking) {
+            close.accepted = false
+            return network.back()
+        }
         const here = [null, bay, build, seq, tune][page]
         if (Qt.platform.os === "android" && synth.ready && here && here.deep) {
             close.accepted = false
@@ -41,30 +46,45 @@ ApplicationWindow {
     header: Rectangle {
         height: 56; color: win.cBand
         Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: win.cLine }
-        Row {
-            id: brand
-            anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
-            spacing: 5
-            Text { text: brandFirst; color: win.cText; font { pixelSize: 19; family: "serif"; bold: true } }
-            Text { text: brandRest; color: win.cAccent; font { pixelSize: 19; family: "serif"; italic: true } }
+        Drawing {
+            id: mark
+            path: logoPath; width: 34; height: 34
+            anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
         }
-        Txt {
-            anchors { left: brand.right; leftMargin: 12; right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-            horizontalAlignment: Text.AlignRight; dim: true; font.pixelSize: 13
-            text: synth.ready ? synth.active + (synth.modified ? " *" : "") : ""
+        Column {
+            anchors { left: mark.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
+            spacing: 5
+            Drawing { path: namePath; wide: nameWidth; thick: 2.4; width: 206; height: 14 }
+            Txt {
+                dim: true; font.pixelSize: 13; width: 206; visible: text !== ""
+                text: synth.ready ? synth.active + (synth.modified ? " *" : "") : ""
+            }
+        }
+        Btn {   // how it is connected, and the way to change that
+            visible: synth.ready; height: 34; padding: 10; font.pixelSize: 13
+            anchors { right: parent.right; rightMargin: 14; verticalCenter: parent.verticalCenter }
+            text: connection.way === "wifi" ? "WiFi" : "Bluetooth"; on: win.linking
+            onClicked: win.linking = !win.linking
         }
     }
 
     ConnectPage { anchors.fill: parent; visible: !synth.ready }
     StackLayout {
         anchors { fill: parent; leftMargin: 16; rightMargin: 16; topMargin: 12; bottomMargin: 12 }
-        visible: synth.ready
+        visible: synth.ready && !win.linking
         currentIndex: win.page
         PatchPage {}
         BayPage { id: bay }
         BuildPage { id: build }
         SequencerPage { id: seq }
         TunePage { id: tune }
+    }
+
+    NetworkPage {
+        id: network
+        anchors { fill: parent; leftMargin: 16; rightMargin: 16; topMargin: 12; bottomMargin: 12 }
+        visible: synth.ready && win.linking
+        onDone: win.linking = false
     }
 
     footer: Rectangle {
@@ -80,10 +100,11 @@ ApplicationWindow {
                     id: tab
                     required property string modelData
                     required property int index
-                    readonly property bool here: win.page === index
+                    readonly property bool here: win.page === index && !win.linking
                     Layout.fillWidth: true; Layout.fillHeight: true
                     onClicked: {
                         win.page = index
+                        win.linking = false
                         // someone may have turned a knob on the module or on the web page
                         if (index === 2 || index === 3) synth.readPatch()
                         if (index === 1 || index === 3) synth.readBay()

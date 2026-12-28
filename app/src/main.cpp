@@ -1,5 +1,5 @@
-// SynthPatch app: the module on your phone, over Bluetooth.
-// C++ does the Bluetooth and the questions (Link, Module), QML draws the pages (qml/*.qml).
+// The app: the module on your phone, over Bluetooth or over the WiFi network of your home.
+// C++ does the connection and the questions (Connection, Module), QML draws the pages (qml/*.qml).
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QPalette>
@@ -7,12 +7,15 @@
 #include <QQmlContext>
 #include <QQuickStyle>
 #include <QStyleHints>
-#include <memory>
+#include <QSettings>
 
 #include "brand.h"
 #include "BleLink.h"
+#include "Connection.h"
 #include "DemoLink.h"
 #include "Module.h"
+#include "WifiLink.h"
+#include "logo_svg.h"
 
 int main(int argc, char *argv[]) {
   QGuiApplication app(argc, argv);
@@ -21,7 +24,7 @@ int main(int argc, char *argv[]) {
   QQuickStyle::setStyle("Basic");
 
   QCommandLineParser args;
-  args.addOption({"demo", "a pretend module instead of Bluetooth (code 123456)"});
+  args.addOption({"demo", "a pretend module (code 123456)"});
   args.addOption({"page", "start on page 0..4 (patches, patch bay, build, sequencer, tune)", "n", "0"});
   args.addOption({"dark", "dark colours, whatever the phone uses"});
   args.addOption({"size", "size of the window on a PC, to try a small phone", "w x h", "400x800"});
@@ -29,10 +32,15 @@ int main(int argc, char *argv[]) {
   const bool demo = args.isSet("demo");
   if (demo) QGuiApplication::setApplicationName("SynthPatch demo");  // its own remembered code
 
-  std::unique_ptr<Link> link;
-  if (demo) link = std::make_unique<DemoLink>();
-  else link = std::make_unique<BleLink>();
-  Module module(link.get());
+  Connection connection([demo](const QString &way, const QString &address) -> Link * {
+    const bool wifi = way == "wifi";
+    if (demo) return new DemoLink(nullptr, !wifi);
+    if (!wifi) return new BleLink;
+    auto *link = new WifiLink(address);
+    QObject::connect(link, &WifiLink::found, [](const QString &at) { QSettings().setValue("address", at); });
+    return link;
+  });
+  Module module(&connection);
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   const bool phoneDark = app.styleHints()->colorScheme() == Qt::ColorScheme::Dark;
@@ -45,8 +53,10 @@ int main(int argc, char *argv[]) {
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("synth", &module);
   engine.rootContext()->setContextProperty("brandName", BRAND_NAME);
-  engine.rootContext()->setContextProperty("brandFirst", BRAND_FIRST);
-  engine.rootContext()->setContextProperty("brandRest", BRAND_REST);
+  engine.rootContext()->setContextProperty("connection", &connection);
+  engine.rootContext()->setContextProperty("logoPath", LOGO_PATH);  // the drawings of logo.h
+  engine.rootContext()->setContextProperty("namePath", NAME_PATH);
+  engine.rootContext()->setContextProperty("nameWidth", QString(NAME_W).toInt());
   engine.setInitialProperties({{"dark", dark}, {"page", args.value("page").toInt()},
                                {"width", size.value(0).toInt()}, {"height", size.value(1).toInt()}});
   QObject::connect(&engine, &QQmlApplicationEngine::objectCreated, &app,
@@ -56,6 +66,6 @@ int main(int argc, char *argv[]) {
 #else
   engine.load(QUrl(QStringLiteral("qrc:/SynthPatch/qml/Main.qml")));
 #endif
-  link->start();
+  connection.start();
   return app.exec();
 }

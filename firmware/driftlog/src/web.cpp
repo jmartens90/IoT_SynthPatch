@@ -1,4 +1,4 @@
-#include "brand.h"
+#include "logo_svg.h"
 #include "octdrift_task.h"
 #include "crash.h"
 #include "blelink.h"
@@ -96,7 +96,7 @@ static const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 *{box-sizing:border-box}
 body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt)}
 header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;min-height:48px}
-h1{font:700 19px var(--serif);margin:0;align-self:center}h1 span{font-style:italic;font-weight:400;color:var(--hi)}
+h1{margin:0;align-self:center;white-space:nowrap;line-height:1})HTML" BRAND_CSS R"HTML(
 h2{font:italic 400 17px var(--serif);margin:22px 0 10px}
 nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:3px}
 nav a.on{color:var(--txt);box-shadow:inset 0 -2px 0 var(--hi)}nav a:hover:not(.on){color:var(--txt)}
@@ -143,7 +143,7 @@ canvas{width:100%;height:120px;display:block}
 .ruler .th{border-left-color:transparent;padding:4px 10px;color:var(--dim);font-size:11px}
 .days a{margin-right:10px}
 </style></head><body>
-<header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span></h1>
+<header><h1>)HTML" BRAND_SVG R"HTML(</h1>
 <nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/patch#tools">Tools</a><a href="/" class="on">Drift log</a></nav>
 <button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>

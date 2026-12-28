@@ -3,7 +3,7 @@
 // C++ lesson: the state machine. loop() is called thousands of times a second and must never
 // wait, so instead of "connect, wait 15 s, try the next one" the code remembers WHERE it is
 // (st, tryIdx, since) and on every call only checks whether it is time for the next step.
-#include "brand.h"
+#include "logo_svg.h"
 #include "wifinet.h"
 
 #include <DNSServer.h>
@@ -433,17 +433,20 @@ static void apiStatus() {
 static const char WIFI_PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>)HTML" BRAND_REST R"HTML( - WiFi</title><style>
-body{font:15px system-ui,sans-serif;margin:0;background:#0d0e10;color:#e4e4e4}
-header{padding:12px 16px;background:linear-gradient(#202328,#16181b);border-bottom:1px solid #000}
-h1{font-size:17px;margin:0;letter-spacing:3px;font-weight:800}h1 span{color:#ffb020}
-main{padding:12px 16px;max-width:560px}h2{font-size:12px;color:#8a8f98;letter-spacing:2px;text-transform:uppercase;margin:20px 0 8px}
-.net{display:flex;align-items:center;gap:10px;background:#1b1d21;border:1px solid #000;border-radius:8px;padding:10px 12px;margin:6px 0;cursor:pointer}
-.net:hover{border-color:#ffb020}.net b{flex:1}.bars{font-size:12px;color:#8a8f98}
-button,input{background:#26292e;color:#eee;border:1px solid #3a3e45;border-radius:6px;padding:8px 12px;font:inherit}
-button.pri{background:#ffb020;color:#111;border-color:#ffb020;font-weight:700}input{width:100%;margin:6px 0}
-.st{background:#1b1d21;border-radius:8px;padding:12px;border-left:4px solid #ffb020}.hint{color:#8a8f98;font-size:13px}
-a{color:#ffb020}
-</style></head><body><header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span> - WiFi</h1></header><main>
+:root{color-scheme:light dark;--bg:#f4f1ea;--panel:#fbfaf6;--line:#cfc8ba;--text:#17150f;--dim:#6d685e;--band:#ebe7de}
+@media(prefers-color-scheme:dark){:root{--bg:#141311;--panel:#1c1b18;--line:#34312b;--text:#f1ede4;--dim:#9a948a;--band:#121110}}
+body{font:15px system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+header{padding:12px 16px;background:var(--band);border-bottom:1px solid var(--line)}
+h1{margin:0;white-space:nowrap;line-height:1})HTML" BRAND_CSS R"HTML(
+main{padding:12px 16px;max-width:560px}h2{font:600 18px Georgia,serif;margin:22px 0 8px}
+.net{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:10px 12px;margin:6px 0;cursor:pointer}
+.net:hover{border-color:var(--text)}.net b{flex:1}.bars{font-size:12px;color:var(--dim)}
+button,input{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:3px;padding:8px 12px;font:inherit}
+button.pri{background:var(--text);color:var(--bg);border-color:var(--text)}input{width:100%;margin:6px 0;box-sizing:border-box}
+.st{background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:12px}.hint{color:var(--dim);font-size:13px}
+a{color:inherit}
+</style></head><body><header><h1>)HTML" BRAND_SVG R"HTML(</h1></header><main>
+<h2>WiFi</h2>
 <div class="st" id="st">&hellip;</div>
 <h2>Saved networks</h2><div id="saved"></div>
 <h2>Networks in range <button onclick="scan()" style="padding:3px 10px;font-size:12px">scan again</button></h2><div id="scan"></div>

@@ -122,6 +122,21 @@ int main(int argc, char **argv) {
     m.closeTool();
     CHECK(m.tool().isEmpty());
 
+    // a network for the module
+    CHECK(m.wifi()["ssid"] == "Home");
+    m.scanWifi();
+    CHECK(until([&] { return m.wifi()["nets"].toList().size() == 4 && !m.wifi()["busy"].toBool(); }));  // Home was there twice
+    CHECK(m.wifi()["nets"].toList()[0].toMap()["sub"] == "connected");
+    said.clear();
+    m.addWifi("Studio", "short");
+    CHECK(said.contains("8 to 63"));
+    bool added = false;
+    QObject::connect(&m, &Module::wifiAdded, [&] { added = true; });
+    m.addWifi(QString::fromUtf8("Caf\u00e9 & co"), "a+b&c d%");
+    CHECK(until([&] { return added; }));
+    m.askWifi();
+    CHECK(until([&] { return m.wifi()["ssid"] == QString::fromUtf8("Caf\u00e9 & co"); }));
+
     emit link.closed();
     CHECK(!m.ready());
   }

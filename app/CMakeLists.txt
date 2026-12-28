@@ -1,16 +1,16 @@
-# SynthPatch app: Qt 6 Quick + Qt Bluetooth.
+# SynthPatch app: Qt 6 Quick + Qt Bluetooth + Qt Network.
 #
 # Open this file in Qt Creator and pick a kit:
 #   * "Android Qt 6.x arm64"  builds an .apk and installs it on the phone over USB
 #   * "Desktop Qt 6.x"        runs on the PC. Start it with --demo to try the pages without the module
 # Android needs Qt 6.5 or newer (for the Bluetooth permission).
 cmake_minimum_required(VERSION 3.16)
-project(SynthPatchApp VERSION 2.3 LANGUAGES CXX)
+project(SynthPatchApp VERSION 2.4 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Bluetooth)
+find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Bluetooth Network)
 qt_standard_project_setup()
 # Qt >= 6.5: use the new places for QML files (Android needs this)
 if(QT_KNOWN_POLICY_QTP0001)
@@ -24,6 +24,8 @@ qt_add_executable(SynthPatchApp
     src/main.cpp
     src/Link.h
     src/BleLink.h src/BleLink.cpp
+    src/WifiLink.h src/WifiLink.cpp src/mdns.h
+    src/Connection.h src/Connection.cpp
     src/DemoLink.h src/DemoLink.cpp
     src/Module.h src/Module.cpp
     src/answers.h
@@ -39,6 +41,9 @@ qt_add_qml_module(SynthPatchApp
         qml/Txt.qml
         qml/Card.qml
         qml/ConnectPage.qml
+        qml/NetworkPage.qml
+        qml/Drawing.qml
+        qml/Field.qml
         qml/BuildPage.qml
         qml/Editor.qml
         qml/Tiles.qml
@@ -54,13 +59,13 @@ qt_add_qml_module(SynthPatchApp
 
 # The pretend module (--demo) uses the same bleproto.h as the real one
 target_include_directories(SynthPatchApp PRIVATE src ../firmware/driftlog/include)
-target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Bluetooth)
+target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Bluetooth Qt6::Network)
 
 set_target_properties(SynthPatchApp PROPERTIES
     QT_ANDROID_PACKAGE_NAME be.jokke.synthpatch
     QT_ANDROID_TARGET_SDK_VERSION 34
-    QT_ANDROID_VERSION_NAME 2.3
-    QT_ANDROID_VERSION_CODE 5
+    QT_ANDROID_VERSION_NAME 2.4
+    QT_ANDROID_VERSION_CODE 6
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
 )
@@ -92,6 +97,14 @@ add_executable(test_module tests/test_module.cpp src/Link.h src/DemoLink.h src/D
 target_include_directories(test_module PRIVATE src ../firmware/driftlog/include)
 target_link_libraries(test_module PRIVATE Qt6::Core)
 add_test(NAME module COMMAND test_module)
+
+# Over WiFi: finding the module and asking it things, with a small web server that plays the module
+add_executable(test_wifi tests/test_wifi.cpp src/Link.h src/WifiLink.h src/WifiLink.cpp src/mdns.h src/Connection.h src/Connection.cpp
+    src/DemoLink.h src/DemoLink.cpp src/Module.h src/Module.cpp
+    src/rig.h src/rig.cpp src/rig_id.h src/rig_seq.cpp src/rig_curve.cpp)
+target_include_directories(test_wifi PRIVATE src ../firmware/driftlog/include)
+target_link_libraries(test_wifi PRIVATE Qt6::Core Qt6::Network)
+add_test(NAME wifi COMMAND test_wifi)
 
 # Building patches by tapping. No Qt either
 add_executable(test_rig tests/test_rig.cpp src/rig.h src/rig.cpp src/rig_id.h src/rig_seq.cpp src/rig_curve.cpp)

@@ -24,6 +24,7 @@ class Module : public QObject {
   Q_PROPERTY(bool ready READ ready NOTIFY linkChanged)         // connected and the code was right
   Q_PROPERTY(bool needCode READ needCode NOTIFY linkChanged)   // connected, waiting for the code
   Q_PROPERTY(QString linkText READ linkText NOTIFY linkChanged)
+  Q_PROPERTY(QVariantMap wifi READ wifi NOTIFY wifiChanged)    // {ssid, ip, saved: [], nets: [{title, sub}], busy}
   Q_PROPERTY(QVariantMap live READ live NOTIFY liveChanged)    // the answer of /api/status
   Q_PROPERTY(QVariantList patches READ patches NOTIFY patchesChanged)  // [{name, cat, preset, on}]
   Q_PROPERTY(QString active READ active NOTIFY patchesChanged)
@@ -39,6 +40,7 @@ class Module : public QObject {
   bool ready() const { return ready_; }
   bool needCode() const { return needCode_; }
   QString linkText() const { return linkText_; }
+  QVariantMap wifi() const { return wifi_; }
   QVariantMap live() const { return live_; }
   QVariantList patches() const { return patches_; }
   QString active() const { return active_; }
@@ -49,6 +51,9 @@ class Module : public QObject {
   int rev() const { return rev_; }
 
   Q_INVOKABLE void enterCode(const QString &code);
+  Q_INVOKABLE void askWifi();            // which network the module is on, and which it knows
+  Q_INVOKABLE void scanWifi();           // let it look around; the list comes a few seconds later
+  Q_INVOKABLE void addWifi(const QString &ssid, const QString &password);
   Q_INVOKABLE void run(bool on);
   Q_INVOKABLE void keepInTune(int osc);   // 0, 1: remember the pitch of now and hold it
   Q_INVOKABLE void letDrift(int osc);
@@ -100,6 +105,8 @@ class Module : public QObject {
  signals:
   void linkChanged();
   void liveChanged();
+  void wifiChanged();
+  void wifiAdded();                   // the module has it and tries it now
   void patchesChanged();
   void rigChanged();
   void bayChanged();
@@ -111,10 +118,12 @@ class Module : public QObject {
   struct Question {
     QByteArray text;
     Done done;
+    bool secret = false;
   };
   void ask(const QByteArray &text, Done done = {});
   void act(const QByteArray &text);  // a button: show it when it fails, then fetch the new values
   void next();
+  void enter();                      // everything is fine: read what the pages show
   void tryCode(const QString &code, bool typed);
   void askLive();
   void askPatches();
@@ -135,7 +144,8 @@ class Module : public QObject {
   QTimer poll_, timeout_;
   bool open_ = false, ready_ = false, needCode_ = false;
   QString linkText_, active_;
-  QVariantMap live_;
+  QVariantMap live_, wifi_;
+  int wifiTries_ = 0;                // so many times we still look if the scan is ready
   QVariantList saved_, presets_, patches_, bay_;
   QVariantMap tool_;
   QTimer toolPoll_;

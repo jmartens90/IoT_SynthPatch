@@ -17,7 +17,8 @@ Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
     drop();
     open_ = true;
     const QString known = QSettings().value("code").toString();  // typed in an earlier time
-    if (known.isEmpty()) needCode_ = true;
+    if (!link_->needsCode()) enter();
+    else if (known.isEmpty()) needCode_ = true;
     else tryCode(known, false);
     emit linkChanged();
   });
@@ -41,7 +42,6 @@ Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
   toolPoll_.setInterval(500);
   connect(&toolPoll_, &QTimer::timeout, this, &Module::askTool);
   timeout_.setSingleShot(true);
-  timeout_.setInterval(12000);
   connect(&timeout_, &QTimer::timeout, this, [this] {
     busy_ = false;
     const Done done = queue_.isEmpty() ? Done() : queue_.takeFirst().done;
@@ -78,8 +78,11 @@ void Module::next() {
   if (busy_ || queue_.isEmpty()) return;
   busy_ = true;
   id_ = id_ % 99999 + 1;
-  timeout_.start();
-  link_->send(QByteArray::number(id_) + ' ' + queue_.first().text + '\n');
+  const QByteArray line = QByteArray::number(id_) + ' ' + queue_.first().text + '\n';
+  const bool secret = queue_.first().secret;
+  timeout_.start(secret ? 60000 : 12000);  // the first time you still have to type the code for the pairing
+  if (secret) link_->sendSecret(line);
+  else link_->send(line);
 }
 
 void Module::act(const QByteArray &text) {
@@ -95,15 +98,10 @@ void Module::enterCode(const QString &code) { tryCode(code.trimmed(), true); }
 
 void Module::tryCode(const QString &code, bool typed) {
   ask("PIN " + code.toLatin1(), [this, code, typed](int status, const QByteArray &) {
-    ready_ = status == 200;
-    needCode_ = !ready_;
-    if (ready_) {
+    needCode_ = status != 200;
+    if (status == 200) {
       QSettings().setValue("code", code);
-      poll_.start();
-      askLive();
-      askPatches();
-      readPatch();
-      readBay();
+      enter();
     } else if (status == 429) {
       emit message(tr("Too many wrong codes. Wait a minute"));
     } else if (typed) {
@@ -111,6 +109,70 @@ void Module::tryCode(const QString &code, bool typed) {
     }
     emit linkChanged();
   });
+}
+
+void Module::enter() {
+  ready_ = true;
+  needCode_ = false;
+  poll_.start();
+  askLive();
+  askPatches();
+  readPatch();
+  readBay();
+  askWifi();
+}
+
+// ---------------------------------------------------------------- the WiFi of the module
+void Module::askWifi() {
+  ask("GET /api/wifi", [this](int status, const QByteArray &body) {
+    if (status != 200) return;  // firmware before 3.54
+    const QVariantMap w = QJsonDocument::fromJson(body).object().toVariantMap();
+    const QStringList saved = w["saved"].toStringList();
+    const QString ssid = w["ssid"].toString(), ip = w["ip"].toString();
+    // Learned over Bluetooth, useful when you switch to WiFi
+    if (!ip.isEmpty() && ip != "0.0.0.0") QSettings().setValue("address", ip);
+    QVariantList nets;
+    QStringList seen;  // two routers can have the same name
+    for (const QVariant &v : w["scan"].toList()) {
+      const QString name = v.toMap()["ssid"].toString();
+      const int dbm = v.toMap()["rssi"].toInt();
+      if (name.isEmpty() || seen.contains(name)) continue;
+      seen << name;
+      const QString how = dbm > -60 ? tr("strong") : dbm > -75 ? tr("good") : tr("weak");
+      const bool here = name == ssid && w["state"] == "connected";
+      nets.append(QVariantMap{{"title", name}, {"on", here}, {"sub", here ? tr("connected") : saved.contains(name) ? tr("saved, %1").arg(how) : how}});
+    }
+    const bool busy = w["scanning"].toBool() && wifiTries_ > 0;
+    wifi_ = {{"ssid", ssid}, {"ip", ip}, {"state", w["state"]}, {"saved", saved}, {"nets", nets}, {"busy", busy}};
+    emit wifiChanged();
+    if (busy) {
+      wifiTries_--;
+      QTimer::singleShot(1500, this, &Module::askWifi);
+    }
+  });
+}
+
+void Module::scanWifi() {
+  wifiTries_ = 8;
+  ask("POST /api/wifi/scan");
+  QTimer::singleShot(500, this, &Module::askWifi);  // it starts a moment later
+}
+
+void Module::addWifi(const QString &ssid, const QString &password) {
+  const QByteArray name = ssid.toUtf8();
+  if (name.isEmpty() || name.size() > 32) return emit message(tr("The name of a network has 1 to 32 characters"));
+  if (!password.isEmpty() && (password.toUtf8().size() < 8 || password.toUtf8().size() > 63))
+    return emit message(tr("A WiFi password has 8 to 63 characters"));
+  if (!open_) return;
+  const QByteArray text = "POST /api/wifi/add?ssid=" + QUrl::toPercentEncoding(ssid) + "&pass=" + QUrl::toPercentEncoding(password);
+  queue_.append({text, [this, ssid](int status, const QByteArray &) {
+    if (status == 404) return emit message(tr("Not possible with this firmware. It needs 3.54"));
+    if (status != 200) return emit message(status == 504 ? tr("The phone and the module were not paired") : tr("The module didn't take it"));
+    emit message(tr("Saved. The module tries %1 now").arg(ssid));
+    emit wifiAdded();
+    QTimer::singleShot(8000, this, &Module::askWifi);
+  }, true});
+  next();
 }
 
 // ---------------------------------------------------------------- live values
