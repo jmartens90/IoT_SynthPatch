@@ -14,7 +14,7 @@ jobs:
       - name: Qt
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake g++ qt6-base-dev qt6-declarative-dev qt6-connectivity-dev qt6-tools-dev-tools libgl1-mesa-dev
+          sudo apt-get install -y --no-install-recommends cmake g++ qt6-base-dev qt6-declarative-dev qt6-connectivity-dev qt6-multimedia-dev libqt6sql6-sqlite qt6-tools-dev-tools libgl1-mesa-dev
       - run: cmake -S app -B build
       - run: cmake --build build -j4
       - run: ctest --test-dir build --output-on-failure
@@ -34,7 +34,7 @@ jobs:
           version: "6.8.*"
           target: android
           arch: android_arm64_v8a
-          modules: qtconnectivity
+          modules: qtconnectivity qtmultimedia
           cache: true
       - name: Android NDK
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null
@@ -60,6 +60,6 @@ jobs:
         run: |
           "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging SynthPatch.apk | grep -E "^package|^application:|dkVersion|uses-permission|native-code|launchable"
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs SynthPatch.apk | head -3
-          unzip -l SynthPatch.apk | grep -E "libSynthPatchApp|libQt6Bluetooth|QuickControls2"
+          unzip -l SynthPatch.apk | grep -E "libSynthPatchApp|libQt6Bluetooth|libQt6Multimedia|qsqlite|QuickControls2"
       - uses: actions/upload-artifact@v4
         with: { name: SynthPatch-apk, path: SynthPatch.apk }

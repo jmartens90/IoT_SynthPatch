@@ -2,22 +2,27 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QSettings>
+#include <QDir>
+#include <QFile>
 #include <QTemporaryDir>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "DemoLink.h"
+#include "History.h"
 #include "Module.h"
 #include "presets.h"
 
 static int checks = 0, wrong = 0;
 #define CHECK(c) (checks++, (c) ? 0 : (wrong++, std::printf("line %d: %s\n", __LINE__, #c)))
 
-// Lets Qt work until the condition is true, at most 4 s
+// Lets Qt work until the condition is true, normally at most 4 s
 template <class F>
-static bool until(F ok) {
+static bool until(F ok, int ms = 4000) {
   QElapsedTimer t;
   t.start();
-  while (!ok() && t.elapsed() < 4000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+  while (!ok() && t.elapsed() < ms) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
   return ok();
 }
 
@@ -164,6 +169,76 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return m.active() == "Steps" && m.steps(0, 2)[5].toMap()["name"] == "C#4" && m.steps(0, 2)[6].toMap()["tied"].toBool(); }));
     m.playBank(0, 2);
     CHECK(until([&] { return m.live()["seq"].toMap()["bank"].toInt() == 3; }));
+
+    // what a cable does, chosen on the page of the block
+    {
+      m.startTemplate("Sequencer voice");
+      CHECK(until([&] { return m.rigReady() && m.canUndo(); }));
+      CHECK(m.plug("g4", "q1"));
+      QVariantMap run;
+      for (const QVariant &v : m.ports("q1", false))
+        if (v.toMap()["title"] == "From Gate 4") run = v.toMap();
+      CHECK(run["value"] == "Run" && run["kind"] == "pick" && m.choices(run["id"].toString()).size() == 5);
+      CHECK(m.choose(run["id"].toString(), 1) && m.ports("g4", false)[0].toMap()["value"] == "Reset");
+      m.undo();
+      CHECK(m.ports("g4", false)[0].toMap()["value"] == "Run");
+    }
+
+    // sounds: one from the card, one from the phone
+    {
+      m.readSounds();
+      CHECK(until([&] { return m.choices("p1.file").size() == 9; }));
+      CHECK(m.choose("p1.file", 1) && m.detail("sm")[0].toMap()["value"] == "kick");
+      const QString file = QDir(dir.path()).filePath("Kick.wav");
+      Sound s;
+      s.rate = 48000;
+      for (int i = 0; i < 48000; i++) s.mono.push_back(i < 9600 ? 0 : 0.2f * std::sin(i * 0.05f) * std::exp(-i / 20000.0f));
+      const std::string wav = toCard(s);
+      CHECK(wav.size() > 32000 && wav.size() < 32200);  // the 0.2 s of silence is gone, 0.8 s x 20 kHz x 2 bytes stay
+      const Sound back = readWav(reinterpret_cast<const uint8_t *>(wav.data()), wav.size());
+      CHECK(back.rate == 20000 && *std::max_element(back.mono.begin(), back.mono.end()) > 0.9f && std::fabs(back.mono.back()) < 0.001f);
+      s.mono.assign(48000 * 9, 0.5f);
+      CHECK(toCard(s).size() == 44 + 4 * 20000 * 2);  // normally at most 4 s
+      s.mono.assign(100, 0);
+      CHECK(toCard(s).empty() && toCard(Sound()).empty() && !readWav(nullptr, 0).rate);
+      QFile f(file);
+      CHECK(f.open(QIODevice::WriteOnly) && f.write(wav.data(), qint64(wav.size())) > 0);
+      f.close();
+      m.addSound(QUrl::fromLocalFile(file), -1);
+      CHECK(m.sending() && until([&] { return !m.sending() && m.choices("p1.file").size() == 10; }));
+      CHECK(m.detail("sm")[1].toMap()["value"] == "Kick 2");  // the card sees no capitals, so not over "kick"
+      said.clear();
+      m.addSound(QUrl::fromLocalFile(QCoreApplication::applicationFilePath()), 3);
+      CHECK(until([&] { return said.contains("can't read"); }) && !m.sending());
+      m.playSound(0);
+    }
+
+    // the log on the phone
+    {
+      const QString db = QDir(dir.path()).filePath("h.sqlite");
+      int had = 0;
+      {
+        History h(&m, db);
+        CHECK(h.series(0, 100).isEmpty());
+        emit m.linkChanged();
+        CHECK(until([&] { return h.minutes() > 0; }) && h.busy() && h.part() < 0.2);
+        CHECK(until([&] { return !h.busy(); }, 20000) && h.minutes() >= 5 * 1440 - 1 && h.minutes() <= 5 * 1440 + 2);
+        had = h.minutes();
+        const QVariantMap day = h.series(86400, 240), all = h.series(0, 240);
+        CHECK(day["temp"].toMap()["v"].toList().size() == 240 && day["to"].toLongLong() - day["from"].toLongLong() == 86400);
+        CHECK(day["temp"].toMap()["lo"].toDouble() > 19 && day["temp"].toMap()["hi"].toDouble() < 24);
+        int holes = 0;
+        for (const QVariant &v : all["drift1"].toMap()["v"].toList()) holes += v.isNull();
+        CHECK(holes >= 2 && holes <= 4);  // the 90 minutes that someone played: no drift, but there is a temperature
+        for (const QVariant &v : all["temp"].toMap()["v"].toList()) CHECK(!v.isNull());
+        qint64 next = 0;
+        bool more = false;
+        CHECK(!h.store("60,1,2,3,4,5,6\n120,1,2", next, more) && h.minutes() == had);  // cut off: nothing of it
+      }
+      History h(&m, db);  // the next start: everything is still there
+      CHECK(h.minutes() == had && !h.series(3600, 240).isEmpty());
+      CHECK(h.series(3600, 240)["rh"].toMap()["v"].toList().size() == 60);
+    }
 
     // a tuning tool
     m.openTool(1);

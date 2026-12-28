@@ -1,4 +1,4 @@
-// The window: a line at the top, one of five pages, and the tabs. Every page fits: nothing scrolls.
+// The window: a line at the top, one of six pages, and the tabs. Every page fits: nothing scrolls.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -23,6 +23,8 @@ ApplicationWindow {
     readonly property var tints: dark
         ? ({ lfo: "#8fb0bd", env: "#c4b07a", gate: "#9dbb86", clk: "#c9b68c", pitch: "#8aa6c9", mod: "#b49cb8", fix: "#d8d3c8" })
         : ({ lfo: "#4f6d7a", env: "#7a6a3c", gate: "#5d7a4a", clk: "#8a7a5a", pitch: "#3f5f86", mod: "#6e5a73", fix: "#4a463f" })
+    // the two oscillators in a graph
+    readonly property var cVco: dark ? ["#e0533f", "#5f93cf"] : ["#c0392b", "#2f5f9e"]
     function tint(name) { return tints[name] || cLine }
 
     // main.cpp sets the size on a PC (--size); a phone uses its whole screen
@@ -36,7 +38,7 @@ ApplicationWindow {
             close.accepted = false
             return network.back()
         }
-        const here = [null, bay, build, seq, tune][page]
+        const here = [null, bay, build, seq, tune, null][page]
         if (Qt.platform.os === "android" && synth.ready && here && here.deep) {
             close.accepted = false
             here.back()
@@ -78,6 +80,7 @@ ApplicationWindow {
         BuildPage { id: build }
         SequencerPage { id: seq }
         TunePage { id: tune }
+        HistoryPage {}
     }
 
     NetworkPage {
@@ -95,13 +98,13 @@ ApplicationWindow {
         RowLayout {
             anchors.fill: parent; spacing: 0
             Repeater {
-                model: ["Patches", "Patch bay", "Build", "Sequencer", "Tune"]
+                model: ["Patches", "Patch bay", "Build", "Sequencer", "Tune", "History"]
                 AbstractButton {
                     id: tab
                     required property string modelData
                     required property int index
                     readonly property bool here: win.page === index && !win.linking
-                    Layout.fillWidth: true; Layout.fillHeight: true
+                    Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: name.implicitWidth + 8
                     onClicked: {
                         win.page = index
                         win.linking = false
@@ -110,7 +113,8 @@ ApplicationWindow {
                         if (index === 1 || index === 3) synth.readBay()
                     }
                     Text {
-                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: 13
+                        id: name
+                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: win.width < 380 ? 12 : 13
                         font.bold: tab.here; color: tab.here ? win.cText : win.cDim
                     }
                     Rectangle { width: parent.width; height: 3; color: win.cAccent; visible: tab.here }

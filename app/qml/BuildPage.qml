@@ -127,6 +127,7 @@ Item {
     MouseArea { anchors.fill: parent; visible: sheet.visible; onClicked: sheet.close() }   // next to it = close
     Sheet {
         id: sheet
+        advanced: p.advanced
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
         visible: shown && !editor.visible && !p.ask && !p.section && !p.starting
         onOpenTile: tile => editor.open(tile)

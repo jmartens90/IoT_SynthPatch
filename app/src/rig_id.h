@@ -1,7 +1,10 @@
-// rig_id.h - small helpers that rig.cpp, rig_seq.cpp and rig_curve.cpp share.
+// rig_id.h - small helpers that the rig*.cpp files share.
 #pragma once
 #include <cstdio>
 #include <string>
+#include <vector>
+
+#include "patch.h"
 
 namespace rig {
 
@@ -22,7 +25,7 @@ inline Id parse(const std::string &id) {
   if (head == "va" || head == "vb") {
     r.kind = 'v';
     r.n = head[1] - 'a';
-  } else if (head.size() == 2 && std::string("jmgbcr").find(head[0]) != std::string::npos && head[1] >= '1' && head[1] <= '8') {
+  } else if (head.size() == 2 && std::string("jmgbcrp").find(head[0]) != std::string::npos && head[1] >= '1' && head[1] <= '8') {
     r.kind = head[0];
     r.n = head[1] - '1';
   }
@@ -40,5 +43,19 @@ inline std::string noteName(int midi) {  // 60 -> "C4"
   static const char *const N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   return N[midi % 12] + std::to_string(midi / 12 - 1);
 }
+
+inline bool ends(const std::string &s, const std::string &tail) {
+  return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+}
+
+// ---------------------------------------------------------------- what a cable can move in a module (rig.cpp)
+const char *paramName(patch::OutMode m, patch::ModParam p);
+std::vector<patch::ModParam> paramsOf(patch::OutMode m);  // the usual one first
+struct Amount {
+  const char *unit;
+  double max, start;
+};
+Amount amountOf(patch::OutMode m, patch::ModParam p);
+bool isPort(const std::string &id);  // "in:..." or "out:...", an end of a cable (rig_ports.cpp)
 
 }  // namespace rig

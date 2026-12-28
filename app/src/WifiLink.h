@@ -21,6 +21,7 @@ class WifiLink : public Link {
   explicit WifiLink(const QString &address, QObject *parent = nullptr);
   void start() override;
   void send(const QByteArray &bytes) override;
+  void upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) override;
   bool needsCode() const override { return false; }  // the web page has no code either
 
  signals:

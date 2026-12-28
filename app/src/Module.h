@@ -12,6 +12,7 @@
 #include <QElapsedTimer>
 #include <QList>
 #include <QTimer>
+#include <QUrl>
 #include <QVariantList>
 #include <QVariantMap>
 #include <functional>
@@ -19,6 +20,7 @@
 #include "Link.h"
 #include "answers.h"
 #include "rig.h"
+#include "sound.h"
 
 class Module : public QObject {
   Q_OBJECT
@@ -35,6 +37,7 @@ class Module : public QObject {
   Q_PROPERTY(QVariantMap tool READ tool NOTIFY toolChanged)      // the open tuning tool (toolview.h), empty = none
   Q_PROPERTY(QVariantList walk READ walk NOTIFY walkChanged)     // the step that sequencer 1 and 2 play now, -1 = none
   Q_PROPERTY(bool canUndo READ canUndo NOTIFY rigChanged)
+  Q_PROPERTY(bool sending READ sending NOTIFY sendingChanged)    // a sound is on its way to the card
   Q_PROPERTY(int rev READ rev NOTIFY rigChanged)                 // counts the changes: see tiles() below
 
  public:
@@ -85,6 +88,7 @@ class Module : public QObject {
   Q_INVOKABLE static QVariantList kinds(bool all);      // [{what, name, about, tint}], what you can add
   Q_INVOKABLE static QVariantList templates();          // [{name, about}]
   Q_INVOKABLE QVariantList basics(const QString &node);
+  Q_INVOKABLE QVariantList ports(const QString &id, bool cable);  // what the cables of a block do: rig.h
   Q_INVOKABLE QString nodeTitle(const QString &id);
   Q_INVOKABLE QString about(const QString &id);
   Q_INVOKABLE QString add(const QString &what);         // the id of the new block, "" = not possible
@@ -96,6 +100,18 @@ class Module : public QObject {
   // Where the blocks are, per patch. Kept on the phone: {id: [x, y]}, 0..1
   Q_INVOKABLE QVariantMap places() const;
   Q_INVOKABLE void setPlaces(const QVariantMap &p);
+
+  // The sounds of the SD card. pad = 0..7, or -1 for the first empty one
+  Q_INVOKABLE void readSounds();
+  Q_INVOKABLE void playSound(int pad);
+  Q_INVOKABLE void addSound(const QUrl &file, int pad);  // a file of this phone: to the card, and on that pad
+  bool sending() const { return sending_; }
+  // Reads the kinds of files that sound.h can't. Without it only a WAV works
+  using Decoder = std::function<void(const QByteArray &file, std::function<void(const Sound &)> done)>;
+  void setDecoder(Decoder d) { decode_ = std::move(d); }
+
+  // The log of the module, a piece at a time (History.h)
+  void readLog(qint64 from, std::function<void(int status, const QByteArray &lines)> done);
 
   // The sequencers: q = 0 or 1, bank = 0..7
   Q_INVOKABLE QVariantList steps(int q, int bank);      // [{note, name, vel, tied}]
@@ -135,6 +151,7 @@ class Module : public QObject {
   void bayChanged();
   void toolChanged();
   void walkChanged();
+  void sendingChanged();
   void message(const QString &text);  // shown for a moment at the bottom
 
  private:
@@ -164,6 +181,8 @@ class Module : public QObject {
   void setRig(const QByteArray &json, const QByteArray &sequences);
   void askTool();
   void setBay(const QByteArray &lines);
+  void sendSound(const QString &name, const Sound &sound, int pad);
+  void setSending(bool on);
   void drop();  // forget everything that belongs to the lost connection
 
   Link *link_;
@@ -206,4 +225,7 @@ class Module : public QObject {
   bool template_ = false;  // the next patch we read is a template: Undo brings the old one back
   int editCount_ = 0, rev_ = 0;
   bool rigReady_ = false, modified_ = false;
+  bool sending_ = false;
+  QStringList sounds_;     // on the SD card
+  Decoder decode_;
 };

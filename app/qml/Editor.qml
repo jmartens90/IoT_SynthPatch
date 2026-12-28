@@ -2,6 +2,7 @@
 // `trail` is the way you came: the last one is on the screen, an empty trail shows the page itself.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ColumnLayout {
@@ -69,6 +70,29 @@ ColumnLayout {
         visible: e.kind === "open"; Layout.fillWidth: true; Layout.fillHeight: true
         tiles: e.kind === "open" ? (synth.rev, synth.detail(e.what)) : []
         onTapped: tile => e.open(tile)
+    }
+
+    // the sounds of the SD card: listen to one, or add one of this phone
+    readonly property int pad: /^p[1-8]/.test(what) ? Number(what[1]) - 1 : -1
+    RowLayout {
+        visible: e.pad >= 0 || e.what === "sm"; spacing: 10
+        Btn {
+            text: "Play"; visible: e.pad >= 0 && e.kind === "open"
+            Layout.fillWidth: true; Layout.preferredWidth: 10
+            onClicked: synth.playSound(e.pad)
+        }
+        Btn {
+            text: synth.sending ? "Sending" : "Add from phone"; enabled: !synth.sending
+            Layout.fillWidth: true; Layout.preferredWidth: 10
+            onClicked: { files.pad = e.pad; files.open() }
+        }
+    }
+    FileDialog {
+        id: files
+        property int pad: -1
+        title: "Choose a sound"
+        nameFilters: ["Sounds (*.wav *.mp3 *.m4a *.aac *.ogg *.flac)", "All files (*)"]
+        onAccepted: synth.addSound(selectedFile, pad)
     }
 
     // choices, in groups when there are many

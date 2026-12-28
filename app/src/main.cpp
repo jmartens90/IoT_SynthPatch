@@ -1,5 +1,7 @@
 // The app: the module on your phone, over Bluetooth or over the WiFi network of your home.
 // C++ does the connection and the questions (Connection, Module), QML draws the pages (qml/*.qml).
+#include <QDir>
+#include <QStandardPaths>
 #include <QCommandLineParser>
 #include <QGuiApplication>
 #include <QPalette>
@@ -13,8 +15,10 @@
 #include "BleLink.h"
 #include "Connection.h"
 #include "DemoLink.h"
+#include "History.h"
 #include "Module.h"
 #include "WifiLink.h"
+#include "decode.h"
 #include "logo_svg.h"
 
 int main(int argc, char *argv[]) {
@@ -25,7 +29,7 @@ int main(int argc, char *argv[]) {
 
   QCommandLineParser args;
   args.addOption({"demo", "a pretend module (code 123456)"});
-  args.addOption({"page", "start on page 0..4 (patches, patch bay, build, sequencer, tune)", "n", "0"});
+  args.addOption({"page", "start on page 0..5 (patches, patch bay, build, sequencer, tune, history)", "n", "0"});
   args.addOption({"dark", "dark colours, whatever the phone uses"});
   args.addOption({"size", "size of the window on a PC, to try a small phone", "w x h", "400x800"});
   args.process(app);
@@ -41,6 +45,10 @@ int main(int argc, char *argv[]) {
     return link;
   });
   Module module(&connection);
+  module.setDecoder(decodeSound);
+  const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+  QDir().mkpath(folder);
+  History history(&module, folder + "/history.sqlite");
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   const bool phoneDark = app.styleHints()->colorScheme() == Qt::ColorScheme::Dark;
@@ -52,6 +60,7 @@ int main(int argc, char *argv[]) {
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("synth", &module);
+  engine.rootContext()->setContextProperty("logbook", &history);
   engine.rootContext()->setContextProperty("brandName", BRAND_NAME);
   engine.rootContext()->setContextProperty("connection", &connection);
   engine.rootContext()->setContextProperty("logoPath", LOGO_PATH);  // the drawings of logo.h

@@ -1,4 +1,5 @@
 #include "BleLink.h"
+#include "upload.h"
 
 #include <QCoreApplication>
 #include <QLowEnergyDescriptor>
@@ -125,4 +126,8 @@ void BleLink::write(const QLowEnergyCharacteristic &to, const QByteArray &bytes)
   if (!open_ || !svc_) return;
   const int piece = qMax(20, ctl_->mtu() - 3);  // the most that fits in one Bluetooth packet
   for (int i = 0; i < bytes.size(); i += piece) svc_->writeCharacteristic(to, bytes.mid(i, piece));
+}
+
+void BleLink::upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) {
+  uploadSound(this, address, name, wav, std::move(done));
 }

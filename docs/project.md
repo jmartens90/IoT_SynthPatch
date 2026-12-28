@@ -33,6 +33,11 @@ flowchart LR
   WEB -- "HTTP: commands" --> P
   TLS --> B["Browser"]
   P -- "HTTP: own web page" --> B
+  subgraph Phone["Phone app, Qt"]
+    APP["History, patches"] --- DB2[("SQLite")]
+  end
+  P -- "Bluetooth or HTTP: log" --> APP
+  APP -- commands --> P
 ```
 
 The control loop is completely inside the module: sound in, count the frequency, work out the error, change the voltage that goes back to the oscillator. It goes on without WiFi.
@@ -48,6 +53,8 @@ HTTP is only there to look and to operate: the server collects the log, shows it
 5. Every 15 seconds one record goes into the log, with the temperature and humidity (`datalog.cpp`).
 6. The server fetches the new records every minute and puts them in the database (`backend/app/collector.py`).
 7. The dashboard draws them, works out the cents per degree and warns when something passes a limit.
+
+The phone app does step 6 and 7 too, without a server: it copies the log into a database of its own whenever it is connected, and draws the graphs from there (`app/src/History.cpp`).
 
 ## Choices, and why
 
@@ -82,7 +89,7 @@ These come from the module's own recordings, in December 2026.
 | Sensor and hardware | SHT45 in °C and %, oscillators in Hz | Finger on the sensor, the value rises. Tune to 261.63 Hz next to a tuner |
 | Edge device | `firmware/driftlog` | Play a note: the module says "moving" and doesn't correct |
 | Communication | HTTP, `web.cpp` and `collector.py` | `/api/status` in the browser |
-| Backend and storage | `backend/` | Restart it: all the history is still there |
+| Backend and storage | `backend/`, and `app/src/History.cpp` on the phone | Restart it: all the history is still there. Or the app: switch the module off, the graphs still work |
 | Dashboard | `backend/app/static` and the page of the module | Live values and graphs |
 | Action | Pitch correction, commands, alarms | Press "Keep in tune" and hear the pitch return |
 | Full integration | All of the above | One take: warm the oscillator, graph moves, correction follows |
@@ -107,7 +114,7 @@ These come from the module's own recordings, in December 2026.
 | Data analysis | Cents per degree, 88-key test | The graph of the 88 keys |
 | Own PCB | `hardware/` | The boards |
 | CI | `.github/workflows` | The green check on GitHub |
-| Historical values | Dashboard and module | Last 7 days |
+| Historical values | Dashboard, module, app | Last 7 days |
 | Several protocols | HTTP and Bluetooth (`blelink.cpp`, `app/`), MIDI in | Phone in flight mode with Bluetooth on: the app still works |
 
 An extra only counts when it's shown in the demo, so film each of these as soon as it works.

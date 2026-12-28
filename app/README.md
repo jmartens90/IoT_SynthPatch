@@ -15,6 +15,8 @@ The module on your phone, over Bluetooth or over WiFi. The button at the top rig
 | Sequencer | The notes of both step sequencers, 8 banks each. Tap a step to change it, or open the bank as a piano roll |
 | Tune | Both oscillators, VCO calibration, piano sweep, monitor, the two 24-hour tests, and how far a running test is (firmware 3.53) |
 
+| History | Drift of both oscillators, temperature and humidity over an hour, a day, a week or everything. Hold your finger on a graph to read a moment |
+
 "Keep this pitch" works when that V/oct jack is set to Drift hold. While a patch plays the jack from MIDI or a sequencer, that decides the pitch.
 
 ## Build a patch
@@ -26,6 +28,7 @@ The jacks are along the edges, as on the panel, and the middle starts empty (fir
 - **Change**: tap a module for the few settings you use most, or a cable to pull it out. Drag a module to move it; the phone remembers where it was.
 - **Undo** goes back up to 50 steps, **Clear** empties the board, **Templates** gives a ready start such as a MIDI voice.
 - **Advanced** shows more modules, the buttons of the panel, and the lists below with every setting there is.
+- With *Advanced* on, a module also has **Inputs and outputs**: one line per cable, and there you choose what it does. A gate into the sequencer can be Run, Reset, Reverse, Next bank or Previous bank; the sequencer gives its Gate or its Pitch to a jack. Without it the app picks the usual thing (`src/rig_ports.cpp`).
 
 Which cable does what is in `src/rig_board.cpp`: the module only has settings, that file reads them as cables and back.
 
@@ -37,7 +40,17 @@ In the lists everything is a tile: tap it to open it, *Back* goes one step up. N
 - **Gates** and **Buttons**: their function, and *Starts*: which envelopes and other functions they start.
 - **Settings**: tempo, clock, key and scale, MIDI, glide.
 
-You hear every change right away. *Save* writes it as a patch in the module, so it is also in the patch bank on its screen and on the web page. Drum samples and the less common settings are on the web page.
+You hear every change right away. *Save* writes it as a patch in the module, so it is also in the patch bank on its screen and on the web page. The least common settings are on the web page.
+
+## Sounds
+
+Add *Samples* to the board (*Advanced* shows it in the list), tap it, and then *Sounds*: eight places, each with a sound of the SD card, what starts it and where it plays. *Play* lets you hear it.
+
+*Add from phone* takes a sound file of the phone: WAV, or anything else the phone can play itself, such as a voice memo or an mp3. The app makes it mono, 20 kHz and at most 4 seconds, cuts the silence at the start and makes a quiet one louder. It goes to the card over WiFi, also when the app is connected over Bluetooth, so the phone and the module have to be on the same network for that.
+
+## The log on the phone
+
+The app copies the log of the module into a database of its own (`src/History.cpp`, SQLite), one line per minute. The module keeps about two weeks itself, so the phone doesn't have to stay connected: when you open the app, it asks for everything it doesn't have yet (`GET /api/log?from=`, firmware 3.56). What is copied stays on the phone, and the graphs also work when the module is off. If you remove the app, its database goes too.
 
 ## Switch patches and banks by itself
 
@@ -60,7 +73,7 @@ GitHub makes the app at every change: *Actions > app*, open the newest run and d
 
 Or build it yourself:
 
-1. Install Qt 6.5 or newer with the Qt Online Installer. Tick *Android* and *Qt Connectivity* (that is Bluetooth).
+1. Install Qt 6.5 or newer with the Qt Online Installer. Tick *Android*, *Qt Connectivity* (that is Bluetooth) and *Qt Multimedia* (to read sound files).
 2. Qt Creator: *Preferences > SDKs > Android*, and let it install what it asks for.
 3. Phone: switch on *Developer options > USB debugging* and connect it to the PC.
 4. Open `app/CMakeLists.txt`, pick the kit *Android Qt 6.x arm64-v8a* and your phone, and press Run.
@@ -88,6 +101,7 @@ Tap the button at the top right, choose a network, and type its password (firmwa
  qml/*.qml      what you see and touch
      |  synth.run(true)
  Module         one function per button, one question at a time
+     |  \__ History  the log, in a database on the phone
      |  \__ Rig  the patch as tiles, with the names, limits and rules of the firmware's own patch.h
      |  12 POST /api/run?on=1
  Connection     Bluetooth or WiFi?
@@ -107,4 +121,4 @@ cmake --build build
 ctest --test-dir build
 ```
 
-`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.
+`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module, sends it a sound and copies its log. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.

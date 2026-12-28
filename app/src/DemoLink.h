@@ -18,12 +18,14 @@ class DemoLink : public Link {
   void start() override;
   void send(const QByteArray &bytes) override;
   void sendSecret(const QByteArray &bytes) override;
+  void upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) override;
   bool needsCode() const override { return code_; }
 
  private:
   QByteArray handle(const bleproto::Request &r, int &status);
   QByteArray statusJson() const;
   QByteArray patchesJson() const;
+  QByteArray logPart(uint32_t from) const;
   QByteArray tool(const bleproto::Request &r, const QUrlQuery &q);
 
   void answer(const QByteArray &bytes, bool secret);
@@ -41,6 +43,7 @@ class DemoLink : public Link {
   void loadText(const std::string &text);
   patch::Settings patch_;              // the same settings as in the module, with the same names (patchio.h)
   bool modified_ = false;
+  QStringList sounds_{"kick", "snare", "hihat closed", "hihat open", "clap", "tom", "rim", "vinyl crackle"};
   QStringList bay_{"S:My bass", "P:Vinyl Pad", "P:Key Runner"};
   switcher::Rule rules_[switcher::RULES];
   int bank_[2] = {1, 1};

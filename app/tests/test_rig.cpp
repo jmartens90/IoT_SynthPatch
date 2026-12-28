@@ -248,6 +248,53 @@ int main() {
   }
   CHECK(ok(r.add("seq")) == false && r.newNode() == "q1" && ok(r.connect("g4", "q1")) && s.seqPort[0].run == 3);
   CHECK(ok(r.connect("g5", "q1")) && s.seqPort[0].reset == 4 && ok(r.cut("seq.run")) && s.seqPort[0].run == TRIG_NONE);
+  // ---- what a cable does there (rig_ports.cpp)
+  auto pick = [&](const std::string &id, const char *name) {  // choose by name, as on the screen
+    for (const Choice &c : r.choices(id))
+      if (c.text == name) return ok(r.choose(id, c.value));
+    return false;
+  };
+  auto shows = [&](const std::string &id, const std::string &title, const std::string &value, bool cable = false) {
+    for (const Tile &t : r.ports(id, cable))
+      if (t.title == title && t.value == value) return true;
+    return false;
+  };
+  empty("Empty");
+  r.add("seq"), CHECK(ok(r.connect("g4", "q1")) && ok(r.connect("g5", "q1")));
+  CHECK(shows("q1", "From Gate 4", "Run") && shows("q1", "From Gate 5", "Reset") && shows("g4", "To Sequencer", "Run"));
+  CHECK(pick("in:seq.reset", "Next bank") && s.seqBank[0].next == 4 && s.seqPort[0].reset == TRIG_NONE);
+  CHECK(pick("in:seq.run", "Next bank") && s.seqBank[0].next == 3 && s.seqPort[0].run == 4);  // they change places
+  CHECK(ok(r.connect("q1", "j5")));
+  CHECK(shows("q1", "To CV 5", "Gate"));
+  CHECK(pick("out:j5", "Pitch"));
+  CHECK(shows("j5", "From Sequencer", "Pitch"));
+  CHECK(s.extra[4].jackKind == (uint8_t)JackKind::Value && s.extra[4].jackSrc == (uint8_t)ModSrc::PitchSeq1);
+  CHECK(ok(r.connect("q1", "va")) && shows("q1", "To V/oct A", "Pitch") && r.choices("out:va").size() == 1);
+  CHECK(ok(r.add("m3")));
+  r.add("keys");
+  {
+    const std::string e = "m1";
+    CHECK(ok(r.connect("k1", e)) && shows(e, "From Keys", "Trigger") && pick("in:out1.gate", "Restart") && s.port[0].retrig == TRIG_MIDI1 + 1 && s.out[0].trigger == TRIG_NONE);
+    CHECK(pick("out:out1.retrig", "Velocity") && s.port[0].retrig == 0 && s.mods[0].src == ModSrc::Vel1 && shows("c1", "Takes", "Velocity", true));
+    CHECK(pick("in:c1", "Sustain") && s.mods[0].param == ModParam::Sustain && shows("c1", "Does", "Sustain", true));
+    CHECK(pick("out:c1", "Gate") && s.mods[0].src == ModSrc::Off && s.out[0].trigger == TRIG_MIDI1);
+    CHECK(ok(r.connect(e, "j1")) && pick("out:j1", "Inverted") && s.port[0].jackOut == 1);
+    CHECK(ok(r.connect(e, "q1")) == false);  // an envelope is no trigger by itself
+    CHECK(pick("in:j1", "Run") == false && r.choices("in:nothing").empty() && r.choose("out:nothing", 1).empty());
+  }
+  // ---- the sounds
+  empty("Empty");
+  r.setSounds({"kick", "snare 2"}, {"ok", "not enough memory"});
+  CHECK(r.detail("sm").size() == 8 && r.detail("sm")[0].value == "Empty" && r.choices("p1.file").size() == 3 && r.freePad() == 0);
+  CHECK(ok(r.choose("p1.file", 1)) && !std::strcmp(s.pads[0].file, "kick") && s.voct[0] == VoctFunc::Samples && r.freePad() == 1);
+  CHECK(pick("p2.file", "snare 2") && r.detail("sm")[1].sub == "not enough memory" && r.detail("p2").size() == 10 && has("sm"));
+  CHECK(ok(r.connect("sm", "j8")) && s.extra[7].jackKind == (uint8_t)JackKind::Samples && s.pads[1].out == 5);
+  CHECK(ok(r.connect("sm", "j7")) && s.extra[7].jackKind == 0 && audioJack(s) == 6 && cab("sm", "j7") == "j7");
+  CHECK(pick("pad2.out", "V/oct B") && s.voct[1] == VoctFunc::Samples && s.pads[1].out == 1);
+  CHECK(shows("sm", "From Gate 2", "2 snare 2: Play it") && ok(r.choose("in:pad2.trig", 14)) && s.padFx[1].src[PAD_IN_DRIVE] == (uint8_t)ModSrc::Gate2);
+  CHECK(r.number("pad2.decay").text == "Whole sound" && r.number("pad2.semis").title == "snare 2: Pitch");
+  CHECK(ok(r.putSound(2, "from my phone")) && r.choices("p3.file")[1].value == -1 && r.choices("p3.file")[1].on);
+  CHECK(ok(r.choose("p1.file", 0)) && !s.pads[0].file[0] && r.freePad() == 0);
   // every template and every ready patch: each cable has two ends, and pulling all of them out works
   auto board = [&](const char *name) {
     const auto n = r.nodes();
@@ -255,6 +302,16 @@ int main() {
     for (const Node &x : n) {
       CHECK(ids.insert(x.id).second && !x.title.empty() && !r.about(x.id).empty() && x.depth <= 3);
       for (const Tile &t : r.basics(x.id)) CHECK(!t.title.empty() && !t.value.empty());
+      size_t ends = 0;
+      for (const Cable &c : r.cables()) ends += (c.from == x.id) + (c.to == x.id);
+      const auto ports = r.ports(x.id);
+      CHECK(ports.size() == ends);
+      for (const Tile &t : ports) {
+        int on = 0;
+        for (const Choice &c : r.choices(t.id)) on += c.on;
+        CHECK(!t.value.empty() && !r.title(t.id).empty() && (t.kind != Tile::Pick || on == 1));
+        if (t.kind == Tile::Pick && on != 1) std::printf("%s: %s of %s has %d chosen\n", name, t.id.c_str(), x.id.c_str(), on);
+      }
     }
     for (const Cable &c : r.cables())
       for (const std::string &e : {c.from, c.to})
@@ -288,12 +345,23 @@ int main() {
       const Cable x = c[rnd() % c.size()];
       e = r.cut(x.id);
       CHECK(cab(x.from, x.to) != x.id);
-    } else e = r.remove(ids[rnd() % ids.size()]);
+    } else if (rnd() % 2) e = r.remove(ids[rnd() % ids.size()]);
+    else if (!c.empty()) {  // let a cable do something else: it stays between the same two blocks
+      const Cable x = c[rnd() % c.size()];
+      const std::string id = (rnd() % 2 ? "in:" : "out:") + x.id;
+      const auto can = r.choices(id);
+      if (!can.empty()) {
+        const Choice &v = can[rnd() % can.size()];
+        e = r.choose(id, v.value);
+        CHECK((e.empty() || r.problem().empty()) && !cab(x.from, x.to).empty());
+        CHECK(v.on == false || e.empty());
+      }
+    }
     if (!same(r, module, e)) {
       std::printf("board: the module has something else after step %d\n", k), wrong++;
       break;
     }
-    if (k % 50 == 0) board("random");
+    if (k % 100 == 0) board("random");
   }
   std::printf("rig: %d checks, %d wrong\n", checks, wrong);
   return wrong ? 1 : 0;

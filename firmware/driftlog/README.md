@@ -526,3 +526,6 @@ buttons *Undo* (also Ctrl+Z) and *Clear*, and templates to start from (`include/
 `POST /api/patch/start?t=<name>`). `/api/status` tells how the sequencers walk (`seq.walk`: count, part of the step, ms per step, steps,
 direction), so the app can count along by itself between two answers.
 
+**v3.56:** the log for the phone app: `GET /api/log?from=<unix time>` gives one line per minute, at most 6 hours per answer, and the time
+where the next question starts (`include/logpart.h`). That one, `GET /api/samples` and `POST /api/samples/play` are allowed over Bluetooth.
+

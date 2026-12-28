@@ -15,10 +15,6 @@ constexpr int NEW = 1000;  // a choice of 1000 + an OutMode: make a new module w
 
 static std::string outKey(int m, const char *part) { return "out" + std::to_string(m + 1) + "." + part; }
 static std::string modKey(int c, const char *part) { return "mod" + std::to_string(c + 1) + "." + part; }
-static bool ends(const std::string &s, const char *with) {
-  const std::string w = with;
-  return s.size() >= w.size() && s.compare(s.size() - w.size(), w.size(), w) == 0;
-}
 
 // ---------------------------------------------------------------- the settings
 Rig::Rig() {
@@ -174,14 +170,14 @@ std::string Rig::starts(int trig) const {
     if (usesTrigger(s_.out[m].mode) && s_.out[m].trigger == trig) r += (r.empty() ? "" : ", ") + moduleName(m);
   return r;
 }
-static const char *paramName(OutMode m, ModParam p) {
+const char *paramName(OutMode m, ModParam p) {
   if (p == ModParam::Offset && (followsInput(m) || m == OutMode::SampleHold)) return "Signal";
   if (p == ModParam::Rate && m == OutMode::Wobble) return "Speed";
   if (p == ModParam::Fixed) return "Voltage";
   return MOD_PARAM_NAMES[(int)p];
 }
 // What a cable can move, the usual one first
-static std::vector<ModParam> paramsOf(OutMode m) {
+std::vector<ModParam> paramsOf(OutMode m) {
   using P = ModParam;
   switch (m) {
     case OutMode::LfoGated: return {P::Rate, P::Depth, P::Offset, P::Level};
@@ -194,11 +190,7 @@ static std::vector<ModParam> paramsOf(OutMode m) {
     default: return {P::Level};
   }
 }
-struct Amount {
-  const char *unit;
-  double max, start;
-};
-static Amount amountOf(OutMode m, ModParam p) {
+Amount amountOf(OutMode m, ModParam p) {
   switch (p) {
     case ModParam::Rate: return {"Hz", 50, 5};
     case ModParam::Attack: case ModParam::Decay: case ModParam::Release: return {"ms", 5000, 500};
@@ -232,6 +224,11 @@ Rig::Range Rig::range(const std::string &key) const {
     return {-a.max, a.max, a.max >= 100 ? a.max / 100 : a.max <= 1 ? 1 / 1200.0 : 0.05, false};
   }
   if (key == "midi.glide") return {0, 1000, 5, false};
+  if (key.rfind("pad", 0) == 0) {  // a sound of the SD card
+    if (ends(key, ".attack")) return {0, 2000, 5, false};
+    if (ends(key, ".decay")) return {5, PAD_DECAY_MAX, 1, true};
+    if (ends(key, ".stretch")) return {0.25, 4, 0.01, true};
+  }
   if (key == "clock.bpm") return {fd.min, fd.max, 1, false};
   if (fd.type != patchio::Field::F32) return r;
   if (ends(key, ".rate")) return {0.01, 50, 0.01, true};
@@ -275,6 +272,11 @@ std::string Rig::valueName(const std::string &key) {
     return (unit == "ct" ? fmt("%+.0f ", v * 1200) : fmt(unit == "V" || unit == "Hz" ? "%+.2f " : "%+.0f ", v)) + unit;
   }
   if (fd.type == patchio::Field::U8 && fd.max == 1) return i ? "On" : "Off";
+  if (key.rfind("pad", 0) == 0) {
+    if (ends(key, ".decay") && v >= PAD_DECAY_MAX) return "Whole sound";
+    if (ends(key, ".attack") || ends(key, ".decay")) return msText(v);
+    if (ends(key, ".stretch")) return fmt("%.0f %%", v * 100);
+  }
   if (fd.type == patchio::Field::F32) {
     if (key == "clock.bpm") return fmt("%.0f BPM", v);
     if (ends(key, ".rate")) return fmt(v < 10 ? "%.2f Hz" : "%.1f Hz", v);
@@ -472,6 +474,7 @@ void Rig::moduleTiles(int m, std::vector<Tile> &t) {
 }
 
 std::vector<Tile> Rig::detail(const std::string &id) {
+  if (id == "sm") return soundTiles();
   const Id d = parse(id);
   std::vector<Tile> t;
   auto special = [&](Tile::Kind k, const char *part, const char *title, const std::string &value) {
@@ -528,11 +531,15 @@ std::vector<Tile> Rig::detail(const std::string &id) {
     }
   } else if (d.kind == 'r') {
     t = ruleDetail(d.n, d.part == "bank");
+  } else if (d.kind == 'p') {
+    t = soundDetail(d.n);
   }
   return t;
 }
 
 std::string Rig::title(const std::string &id) {
+  if (isPort(id)) return portTitle(id);
+  if (id == "sm") return "Samples";
   const Id d = parse(id);
   const std::string n = std::to_string(d.n + 1);
   std::string who;
@@ -543,6 +550,7 @@ std::string Rig::title(const std::string &id) {
     case 'g': who = "Gate " + n; break;
     case 'b': who = "Button " + n; break;
     case 'v': who = d.n ? "V/oct B" : "V/oct A"; break;
+    case 'p': who = "Sound " + n; break;
     case 'c': who = "Cable to " + moduleName(s_.mods[d.n].dst & 7); break;
     default: break;
   }
@@ -572,6 +580,9 @@ std::string Rig::title(const std::string &id) {
     all.clear();
     moduleTiles(m, all);
     who = moduleName(m) + ": ";
+  } else if (id.rfind("pad", 0) == 0 && m >= 0 && m < NUM_PADS) {
+    all = soundDetail(m);
+    who = std::string(s_.pads[m].file) + ": ";
   } else if (id.rfind("mod", 0) == 0) {
     who = "Cable: ";
     all = {setting(id, ends(id, ".cc") ? "CC number" : "Amount")};
@@ -665,6 +676,8 @@ std::vector<Choice> Rig::sources(int now, int self) const {
 std::vector<Choice> Rig::choices(const std::string &id) {
   const Id d = parse(id);
   std::vector<Choice> r;
+  if (isPort(id)) return portChoices(id);
+  if (d.kind == 'p') return soundChoices(d.n);
   if (d.kind == 'j' && d.part == "mode") {
     const int m = moduleOf(d.n);
     return modes(m >= 0 ? (int)s_.out[m].mode : s_.extra[d.n].jackKind ? -1 : 0);
@@ -736,6 +749,10 @@ std::vector<Choice> Rig::choices(const std::string &id) {
     return r;
   }
   if (fd.names == TRIG_NAMES) return triggers(now, m);
+  if (fd.names == PAD_OUT_NAMES) {
+    for (int k = 0; k < 8; k++) r.push_back({k, k == PAD_OUT_NONE ? NOTHING : PAD_OUT_NAMES[k], "", "", k == now});
+    return r;
+  }
   if (fd.names == RETRIG_NAMES) {  // the same list, one further
     r = triggers(now ? now - 1 : TRIG_NONE, m);
     for (Choice &c : r) c.value++;
@@ -879,8 +896,13 @@ Edits Rig::choose(const std::string &id, int v) {
     put(modKey(d.n, "amount"), amountOf(s_.out[s_.mods[d.n].dst & 7].mode, (ModParam)v).start);  // another unit
   } else if (d.kind == 'r') {
     chooseRule(d.n, d.part, v);
+  } else if (d.kind == 'p') {
+    chooseSound(d.n, v);
+  } else if (isPort(id)) {
+    choosePort(id, v);
   } else if (!d.kind) {
     put(id, v);
+    if (id.rfind("pad", 0) == 0 && ends(id, ".out")) soundJacks(v);
   }
   return edits_;
 }

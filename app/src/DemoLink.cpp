@@ -1,5 +1,6 @@
 #include "DemoLink.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "logpart.h"
 #include "patchio.h"
 #include "toolview.h"
 #include "presets.h"
@@ -122,6 +124,13 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
     for (const auto &x : rules_) t += QByteArray::fromStdString(switcher::toText(x)) + '\n';
     return t;
   }
+  if (path == "/api/samples") {
+    QJsonArray files, pads;
+    for (const QString &n : sounds_) files.append(QJsonObject{{"name", n}, {"bytes", 20044}});
+    for (const auto &p : patch_.pads) pads.append(!p.file[0] ? "" : sounds_.contains(p.file) ? "ok" : "not on the card");
+    return QJsonDocument(QJsonObject{{"sd", true}, {"free_kb", 900}, {"files", files}, {"pads", pads}}).toJson(QJsonDocument::Compact);
+  }
+  if (path == "/api/log") return logPart(q.queryItemValue("from").toUInt());
   if (path == "/api/seqbank") bank_[(num("s") - 1) & 1] = qBound(1, num("b"), 8);
   if (path == "/api/tool") return tool(r, q);
   if (path == "/api/patch/start") {
@@ -138,6 +147,30 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
     modified_ = true;
   }
   return "ok";
+}
+
+// Five days of a room that gets colder at night, and two VCOs that follow it. On the third day someone played
+QByteArray DemoLink::logPart(uint32_t from) const {
+  const auto now = uint32_t(QDateTime::currentSecsSinceEpoch());
+  const logpart::Range r = logpart::range(from, now - 5 * 86400, now);
+  QByteArray t;
+  for (uint32_t m = r.from; m < r.to; m += 60) {
+    const double day = m / 86400.0 * 2 * M_PI, warm = 21.8 - 1.6 * std::cos(day) + 0.25 * std::sin(day * 11);
+    t += QByteArray::number(m) + ',' + QByteArray::number(int(warm * 100)) + ',' + QByteArray::number(int((44 - 3 * std::cos(day + 1)) * 100));
+    const bool played = now - m > 2 * 86400 && now - m < 2 * 86400 + 5400;
+    for (double slope : {8.9, 8.3})
+      t += played ? QByteArray(",,") : ',' + QByteArray::number(26162.56 * std::pow(2.0, (warm - 21.8) * slope / 1200), 'f', 2) + ',' + QByteArray::number(int((warm - 21.8) * slope * 100));
+    t += '\n';
+  }
+  return t + QByteArray::fromStdString(logpart::lastLine(r));
+}
+
+void DemoLink::upload(const QString &, const QString &name, const QByteArray &wav, Uploaded done) {
+  QTimer::singleShot(300, this, [this, name, wav, done] {
+    if (!wav.startsWith("RIFF")) return done(400, "that is not a WAV file it can read");
+    if (!sounds_.contains(name)) sounds_ << name;
+    done(200, name.toUtf8());
+  });
 }
 
 // The calibration page as the real module sends it, with a VCO that slowly comes into tune

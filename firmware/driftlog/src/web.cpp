@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "datalog.h"
+#include "logpart.h"
 #include "logday.h"
 #include "freq.h"
 #include "modengine.h"
@@ -630,6 +631,29 @@ static void handleCsv() {
   server.sendContent("");
 }
 
+// v3.56 the log for the phone app, one line per minute: see logpart.h
+static void handleLog() {
+  voct::Busy busy("log for the app");
+  const uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  const logpart::Range r = logpart::range(from, datalog::oldestTime(), time(nullptr));
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/plain", "");
+  std::string chunk;
+  chunk.reserve(1600);
+  logpart::Minutes m;
+  if (r.to > r.from)
+    datalog::forEach(r.from + 1, r.to, [&](const datalog::Record &x) {
+      m.add(x, datalog::flag::MOVING | datalog::flag::OUTRANGE | datalog::flag::SWEEP, chunk);
+      if (chunk.size() < 1400) return;
+      server.sendContent(chunk.data(), chunk.size());
+      chunk.clear();
+    });
+  m.finish(chunk);
+  chunk += logpart::lastLine(r);
+  server.sendContent(chunk.data(), chunk.size());
+  server.sendContent("");
+}
+
 static void handleDays() {
   voct::Busy busy("day list");
   String j = "[";
@@ -697,6 +721,7 @@ void begin() {
   server.on("/api/live", handleLive);
   server.on("/api/hist", handleHist);
   server.on("/api/days", handleDays);
+  server.on("/api/log", HTTP_GET, handleLog);
   server.on("/log.csv", handleCsv);
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);

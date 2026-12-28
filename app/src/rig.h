@@ -7,6 +7,7 @@
 //   "va" "vb"   V/oct A and B      "c5"        internal cable 5
 //   "m3.mode"   what module 3 does "m3.to"     where it goes      "g2.starts" what gate 2 starts
 //   Module numbers are only in here, never on the screen: there a module is called after the jack it plays.
+//   "sm" "p4"   the samples, sound 4  "in:seq.run" "out:j2"   an end of a cable (rig_ports.cpp)
 //   "out3.rate" any other id is a setting of the firmware itself (patchio.h)
 //
 // The page asks for the tiles of a page (grid, detail), and when you tap one for its choices or its number.
@@ -122,6 +123,7 @@ class Rig {
   std::vector<Tile> basics(const std::string &node);  // the few settings you use most
   std::string nodeTitle(const std::string &id);
   std::string about(const std::string &node);         // one line of help
+  std::vector<Tile> ports(const std::string &id, bool cable = false);  // what each cable of a block does, or the two ends of one cable
   // blocks that you added and that no cable uses yet: the module doesn't know about those
   const std::set<std::string> &loose() const { return loose_; }
   void setLoose(std::set<std::string> l) { loose_ = std::move(l); }
@@ -146,6 +148,11 @@ class Rig {
   // ---- the rules. They are not in the patch, the module keeps them apart. An edit of rule 3 is called "rule3"
   bool loadRule(int i, const std::string &text);
   void setBay(std::vector<std::string> names) { bay_ = std::move(names); }  // for "go to patch 2"
+
+  // ---- the samples: 8 sounds from the SD card
+  void setSounds(std::vector<std::string> files, std::vector<std::string> states);  // what is on the card; "ok" or a problem per pad
+  Edits putSound(int pad, const std::string &file);  // "" = take it out
+  int freePad() const;                               // -1 = all 8 are in use
 
   patch::Settings &settings() { return s_; }
 
@@ -193,6 +200,27 @@ class Rig {
   bool addCable(const std::string &from, int src, int m, patch::ModParam p, double amount);
   void drop(const std::string &cable);
 
+  struct Signal {  // what can come out of a block. TRIG_NONE and 0 = it doesn't have that
+    int trig = patch::TRIG_NONE, src = 0, vel = 0;
+  };
+  Signal signal(const std::string &from) const;  // (rig_board.cpp)
+  Signal carries(const Cable &c) const;
+  bool findCable(const std::string &port, Cable &c);
+  int trigOf(const std::string &key) const;
+  void putTrig(const std::string &key, int trig);
+  std::vector<Choice> inChoices(const Cable &c), outChoices(const Cable &c), portChoices(const std::string &id);
+  void chooseIn(const Cable &c, int v);
+  void chooseOut(const Cable &c, int v);
+  void choosePort(const std::string &id, int v);
+  std::string portTitle(const std::string &id);
+
+  std::vector<Tile> soundTiles(), soundDetail(int pad);
+  std::vector<Choice> soundChoices(int pad) const;
+  void chooseSound(int pad, int v);
+  void setSound(int pad, const std::string &file);
+  void soundJacks(int out);
+  void soundsOut();  // (rig_board.cpp)
+
   patch::Settings s_;
   std::set<std::string> loose_;
   std::string new_;
@@ -202,6 +230,7 @@ class Rig {
   switcher::Rule rules_[switcher::RULES];
   std::vector<std::string> bay_;
   std::vector<Step> clip_;  // the copied bank
+  std::vector<std::string> sounds_, soundStates_;
 };
 
 }  // namespace rig

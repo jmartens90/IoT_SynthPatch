@@ -6,6 +6,7 @@
 // write them.
 #pragma once
 #include <QObject>
+#include <functional>
 
 class Link : public QObject {
   Q_OBJECT
@@ -14,6 +15,9 @@ class Link : public QObject {
   virtual void start() = 0;                       // look for the module and connect
   virtual void send(const QByteArray &bytes) = 0;
   virtual void sendSecret(const QByteArray &bytes) { send(bytes); }  // with a password in it
+  // A sound to the SD card. address = where the module is on the WiFi, for a link that doesn't know that itself
+  using Uploaded = std::function<void(int status, const QByteArray &body)>;  // status 0 = could not reach it
+  virtual void upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) = 0;
   virtual bool needsCode() const { return true; }  // does the module ask for the code on its screen?
 
  signals:

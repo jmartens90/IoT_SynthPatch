@@ -269,7 +269,7 @@ std::string Rig::about(const std::string &id) {
     case 'j': return "A control voltage for your other modules";
     default: break;
   }
-  if (id == "sm") return "Each trigger that goes in plays the next sound. Choose the sounds on the web page";
+  if (id == "sm") return "Each trigger that goes in plays the next sound. Tap Sounds to choose them";
   if (id == "t32" || id == "t33") return "On while the sound on this input is loud enough";
   for (const Kind &k : kinds())
     if (k.name == nodeTitle(id)) return k.about;
@@ -411,6 +411,15 @@ Edits Rig::remove(const std::string &id) {
   return edits_;
 }
 
+// All the sounds play on every jack that has a cable from Samples
+void Rig::soundsOut() {
+  const int mask = (s_.voct[0] == VoctFunc::Samples ? 1 : 0) | (s_.voct[1] == VoctFunc::Samples ? 2 : 0) | (audioJack(s_) >= 0 ? 4 : 0);
+  for (int o = 0; o < 8; o++)
+    if (padOutMask(o) == mask)
+      for (int p = 0; p < NUM_PADS; p++)
+        if (!s_.padFx[p].solo) put(padKey(p, "out"), o);
+}
+
 bool Rig::addCable(const std::string &from, int src, int m, ModParam p, double amount) {
   int slot = -1;
   for (int c = 0; c < NUM_MODS; c++) {
@@ -432,6 +441,24 @@ bool Rig::addCable(const std::string &from, int src, int m, ModParam p, double a
   return true;
 }
 
+// What comes out of a block: a trigger, a value, or both
+Rig::Signal Rig::signal(const std::string &from) const {
+  static constexpr ModSrc VELOCITY[] = {ModSrc::Vel1, ModSrc::Vel2, ModSrc::Vel3, ModSrc::Vel4};
+  Signal r;
+  const Id a = parse(from);
+  const int n = from == "sm" ? 0 : numOf(from);
+  if (a.kind == 'g') r.trig = a.n, r.src = (int)ModSrc::Gate1 + a.n;
+  else if (a.kind == 'b') r.trig = TRIG_BTN1 + a.n, r.src = (int)ModSrc::Btn1 + a.n;
+  else if (a.kind == 'm') {
+    r.src = (int)ModSrc::Mod1 + a.n;
+    if (gateLike(s_.out[a.n].mode)) r.trig = TRIG_HIGH1 + a.n;
+  } else if (from[0] == 'k') r.trig = VOICE_TRIG[n - 1], r.src = (int)VOICE_PITCH[n - 1], r.vel = (int)VELOCITY[n - 1];
+  else if (from[0] == 'q') r.trig = TRIG_SEQ + n - 1, r.src = (int)ModSrc::PitchSeq1 + n - 1;
+  else if (from[0] == 't') r.trig = n, r.src = n == TRIG_AUDIO_L || n == TRIG_AUDIO_R ? (int)ModSrc::AudioL + n - TRIG_AUDIO_L : 0;
+  else if (from != "sm") r.src = n;
+  return r;
+}
+
 // A new cable. You only say from where to where; what it does there follows from the two blocks
 Edits Rig::connect(const std::string &from, const std::string &to) {
   edits_.clear(), problem_.clear();
@@ -441,20 +468,11 @@ Edits Rig::connect(const std::string &from, const std::string &to) {
   if (a.kind == 'j' || a.kind == 'v') return no("That is an output of the panel: end the cable there");
   if (b.kind == 'g' || to == "t32" || to == "t33") return no("That is an input of the panel: start the cable there");
 
-  // what comes out of `from`: a trigger, a value, notes
   const int n = from == "sm" ? 0 : numOf(from);
   const bool keys = from[0] == 'k', seq = from[0] == 'q';
-  int trig = TRIG_NONE, src = 0;
-  if (a.kind == 'g') trig = a.n, src = (int)ModSrc::Gate1 + a.n;
-  else if (a.kind == 'b') trig = TRIG_BTN1 + a.n, src = (int)ModSrc::Btn1 + a.n;
-  else if (a.kind == 'm') {
-    if (s_.out[a.n].mode == OutMode::Off) return no("There is no module");
-    src = (int)ModSrc::Mod1 + a.n;
-    if (gateLike(s_.out[a.n].mode)) trig = TRIG_HIGH1 + a.n;
-  } else if (keys) trig = VOICE_TRIG[n - 1], src = (int)VOICE_PITCH[n - 1];
-  else if (seq) trig = TRIG_SEQ + n - 1, src = (int)ModSrc::PitchSeq1 + n - 1;
-  else if (from[0] == 't') trig = n, src = n == TRIG_AUDIO_L || n == TRIG_AUDIO_R ? (int)ModSrc::AudioL + n - TRIG_AUDIO_L : 0;
-  else if (from != "sm") src = n;
+  if (a.kind == 'm' && s_.out[a.n].mode == OutMode::Off) return no("There is no module");
+  const Signal has = signal(from);
+  const int trig = has.trig, src = has.src;
 
   if (b.kind == 'v') {
     int f = -1;
@@ -464,18 +482,22 @@ Edits Rig::connect(const std::string &from, const std::string &to) {
     else if (from == "sm") f = (int)VoctFunc::Samples;
     if (f < 0) return no("V/oct needs notes: Keys, a Sequencer, or a module with a pitch");
     put(b.n ? "voct.b" : "voct.a", f);
-    if (from == "sm")
-      for (int p = 0; p < NUM_PADS; p++)
-        if (!s_.padFx[p].solo) put(padKey(p, "out"), s_.voct[1 - b.n] == VoctFunc::Samples ? 2 : b.n);  // 2 = on both
+    if (from == "sm") soundsOut();
   } else if (b.kind == 'j') {
-    if (from == "sm") return no("Samples come out of a V/oct jack");
+    if (from == "sm") {  // one CV jack at a time: the cable moves
+      const int was = audioJack(s_);
+      if (was >= 0 && was != b.n) drop(mid('j', was));
+      put(outKey(b.n, "jackkind"), (int)JackKind::Samples);
+      soundsOut();
+      return edits_;
+    }
     const bool gate = a.kind != 'm' && trig != TRIG_NONE;
     put(outKey(b.n, "jackout"), 0);
     if (a.kind == 'm') put(outKey(b.n, "jackkind"), 0), put(outKey(b.n, "jack"), a.n);
     else put(outKey(b.n, "jackkind"), (int)(gate ? JackKind::Gate : JackKind::Value)), put(outKey(b.n, "jacksrc"), gate ? trig : src);
   } else if (b.kind == 'm') {
     const OutMode mode = s_.out[b.n].mode;
-    if (from == "sm") return no("Samples come out of a V/oct jack");
+    if (from == "sm") return no("Samples go to a V/oct or CV jack");
     if (mode == OutMode::Off) return no("There is no module");
     if ((keys || seq) && followsInput(mode)) {  // their notes go through it
       addCable(from, src, b.n, ModParam::Offset, 5);
