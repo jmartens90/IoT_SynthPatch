@@ -80,6 +80,8 @@ The addresses you need most:
 | `POST /api/run?on=1` | Starts the sequencers |
 | `GET /multioctave.csv?session=all` | The results of the drift tests |
 
+**Bluetooth.** `blelink.cpp` receives a line like `7 GET /api/status` from the phone app, checks the code and the list of allowed addresses, and asks the module's own web server on `127.0.0.1`. So every button exists once. `bleproto.h` holds the rules, without Arduino code. Bluetooth is off until you switch it on, because it takes memory and makes WiFi slower. If the module crashes in the first 20 seconds with it on, it stays off at the next start.
+
 ## Measuring oscillators
 
 | File | What it does |
@@ -99,6 +101,10 @@ The addresses you need most:
 ## The backend
 
 `collector.py` asks the module for new data, `db.py` stores it, `main.py` answers the browser and `users.py` checks who you are. See [backend/README.md](../backend/README.md).
+
+## The phone app
+
+[`app/`](../app) is Qt: C++ for Bluetooth and the questions, QML for the pages. `Module` has one function per button, and doesn't know whether a real or a pretend module is on the other side (`Link` with `BleLink` and `DemoLink`).
 
 ## Tests
 

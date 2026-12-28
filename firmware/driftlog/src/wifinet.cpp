@@ -13,6 +13,7 @@
 
 #include <esp_heap_caps.h>
 
+#include "blelink.h"
 #include "secrets.h"
 
 namespace wifinet {
@@ -180,7 +181,9 @@ void begin() {
   // no power save, then join the first saved network straight away - no scan first. Only
   // when that fails within 20 s does the scan / next network / hotspot logic start.
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // power save makes OTA stall
+  // Power save makes OTA stall. But with Bluetooth on it must be on: they take turns on one radio,
+  // and the WiFi driver stops the whole module without it.
+  WiFi.setSleep(blelink::enabled());
   WiFi.setHostname("synthpatch");
   WiFi.setAutoReconnect(true);
   tryList.clear();

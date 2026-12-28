@@ -34,3 +34,7 @@ firmware/**/.vscode/
 firmware/**/include/secrets.h
 firmware/synthpatch/build/
 firmware/synthpatch/demo.csv
+
+# Qt app
+app/build*/
+app/CMakeLists.txt.user*

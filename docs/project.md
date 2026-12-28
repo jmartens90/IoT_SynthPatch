@@ -59,6 +59,7 @@ There are two loops in it:
 | PCM1808 | Samples the sound itself, so the pitch can be measured to a fraction of a cent | Counting pulses on a pin: only works with a square wave |
 | DAC8562, 16 bit | One step is 0.18 cent, too small to hear | 12 bit: 2.9 cents per step over the same 10 V |
 | HTTP | The module has a web server anyway. One module and one collector don't need a broker, and with HTTP the collector can ask for older data after a gap | MQTT: was in the first plan. Better with many sensors or with messages that must arrive at once |
+| Bluetooth for the phone app | Works without a network, straight from phone to module. It asks the same addresses as the web page, so there is no second set of commands | A separate set of Bluetooth commands: everything would exist twice |
 | Log on the module | It keeps measuring when the network or the server is off | Sending only: every interruption would be a hole |
 | SQLite | One file, built into Python, one program that writes | PostgreSQL: a second server for one row per 15 seconds |
 | Docker Compose | Same result on every PC, starts by itself | Installing everything by hand |
@@ -108,5 +109,6 @@ These come from the module's own recordings, in December 2026.
 | Own PCB | `hardware/` | The boards |
 | CI | `.github/workflows` | The green check on GitHub |
 | Historical values | Dashboard and module | Last 7 days |
+| Several protocols | HTTP and Bluetooth (`blelink.cpp`, `app/`), MIDI in | Phone in flight mode with Bluetooth on: the app still works |
 
 An extra only counts when it's shown in the demo, so film each of these as soon as it works.

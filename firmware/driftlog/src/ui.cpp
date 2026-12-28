@@ -3125,6 +3125,44 @@ class WifiPage : public MenuPage {
   }
 };
 
+// ---------------------------------------------------------------- Bluetooth (v3.50)
+class BluetoothPage : public MenuPage {
+ public:
+  explicit BluetoothPage(Ui &ui) : MenuPage("Bluetooth"), host_(ui.host()) {
+    add(std::make_unique<Choice>("Bluetooth", std::vector<std::string>{"Off", "On"}, [this] { return (int)want_; },
+                                 [this](int v) {
+                                   want_ = v;
+                                   host_.setBtWanted(want_);
+                                 }));
+    add(std::make_unique<Action>("Restart to use it", [](Ui &u) { u.host().restartModule(); }))
+        ->showIf([this] { return want_ != host_.btEnabled(); });
+  }
+  void enter(Ui &ui) override {
+    want_ = host_.btWanted();  // read once: it comes from the flash, and draw() runs many times a second
+    if (host_.btEnabled()) code_ = host_.btCode();
+    MenuPage::enter(ui);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    if (host_.btEnabled()) {
+      c.text(6, y + 2, host_.btState(), col::TEXT);
+      c.text(6, y + 20, "Code for the app: " + code_, col::GOOD);
+    } else {
+      c.text(6, y + 2, "For the SynthPatch app on a phone.", col::TEXT);
+      c.text(6, y + 20, "Now: " + host_.btState(), col::DIM);
+    }
+    c.text(6, y + 38, "WiFi answers slower while it is on.", col::DIM);
+    c.hline(0, y + 58, Canvas::W, col::LINE);
+    return 61;
+  }
+
+ private:
+  UiHost &host_;
+  bool want_ = false;
+  std::string code_;
+};
+
 // ---------------------------------------------------------------- info
 class InfoPage : public Page {
  public:
@@ -3272,6 +3310,7 @@ void Ui::build() {
   MenuPage &system = folder(*main, "System");
   system.add(std::make_unique<Link>("Screen", screen));
   system.add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
+  system.add(std::make_unique<Link>("Bluetooth", make(std::make_unique<BluetoothPage>(*this))));
   system.add(std::make_unique<Link>("QR code (phone / web)", qr));
   system.add(std::make_unique<Link>("Info", info));
 

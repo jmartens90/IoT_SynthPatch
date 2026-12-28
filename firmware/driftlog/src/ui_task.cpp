@@ -1,4 +1,5 @@
 #include "ui_task.h"
+#include "blelink.h"
 #include "wifinet.h"
 
 #include <Arduino.h>
@@ -235,6 +236,15 @@ class FirmwareHost : public UiHost {
   void wifiForget(const std::string &s) override { wifinet::forget(s); }
   void wifiAdd(const std::string &s, const std::string &p) override { wifinet::add(s, p); }
   void wifiScan() override { wifinet::scan(); }
+  bool btWanted() override { return blelink::wanted(); }
+  bool btEnabled() override { return blelink::enabled(); }
+  void setBtWanted(bool on) override { blelink::setWanted(on); }
+  std::string btCode() override { return blelink::code(); }
+  std::string btState() override { return blelink::stateName(); }
+  void restartModule() override {
+    datalog::flush();
+    ESP.restart();
+  }
   bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
   std::vector<PatchEntry> patchList() override {
     std::vector<PatchEntry> out;

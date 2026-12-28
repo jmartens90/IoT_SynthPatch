@@ -27,6 +27,7 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "blelink.h"
 #include "datalog.h"
 #include "storage.h"
 #include "freq.h"
@@ -44,7 +45,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.49.1";
+const char *FW_VERSION = "driftlog-3.50";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -383,6 +384,8 @@ void setup() {
   heapMark("ota");
   web::begin();
   heapMark("web");
+  blelink::begin();  // the phone app, when switched on
+  heapMark("ble");
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
   delay(200);
   heapMark("control");
@@ -411,7 +414,7 @@ static void wifiManage() {
       wifinet::radioOn();
       otaRestart = true;  // ArduinoOTA + mDNS again once connected
     }
-    WiFi.setSleep(want == patch::WifiMode::PowerSave);
+    WiFi.setSleep(want == patch::WifiMode::PowerSave || blelink::enabled());
   }
   applied = want;
 }
@@ -441,6 +444,7 @@ void loop() {
   }
   ArduinoOTA.handle();
   web::loop();
+  blelink::loop();
   static String line;
   while (Serial.available()) {
     char c = Serial.read();

@@ -1,0 +1,70 @@
+# SynthPatch app: Qt 6 Quick + Qt Bluetooth.
+#
+# Open this file in Qt Creator and pick a kit:
+#   * "Android Qt 6.x arm64"  builds an .apk and installs it on the phone over USB
+#   * "Desktop Qt 6.x"        runs on the PC. Start it with --demo to try the pages without the module
+# Android needs Qt 6.5 or newer (for the Bluetooth permission).
+cmake_minimum_required(VERSION 3.16)
+project(SynthPatchApp VERSION 2.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+find_package(Qt6 6.4 REQUIRED COMPONENTS Quick QuickControls2 Bluetooth)
+qt_standard_project_setup()
+# Qt >= 6.5: use the new places for QML files (Android needs this)
+if(QT_KNOWN_POLICY_QTP0001)
+    qt_policy(SET QTP0001 NEW)
+endif()
+if(QT_KNOWN_POLICY_QTP0004)
+    qt_policy(SET QTP0004 NEW)
+endif()
+
+qt_add_executable(SynthPatchApp
+    src/main.cpp
+    src/Link.h
+    src/BleLink.h src/BleLink.cpp
+    src/DemoLink.h src/DemoLink.cpp
+    src/Module.h src/Module.cpp
+    src/answers.h
+)
+
+qt_add_qml_module(SynthPatchApp
+    URI SynthPatch
+    VERSION 1.0
+    QML_FILES
+        qml/Main.qml
+        qml/Btn.qml
+        qml/Txt.qml
+        qml/Card.qml
+        qml/ConnectPage.qml
+        qml/PlayPage.qml
+        qml/TunePage.qml
+        qml/PatchPage.qml
+        qml/ClimatePage.qml
+)
+
+# The pretend module (--demo) uses the same bleproto.h as the real one
+target_include_directories(SynthPatchApp PRIVATE src ../firmware/driftlog/include)
+target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::Bluetooth)
+
+set_target_properties(SynthPatchApp PROPERTIES
+    QT_ANDROID_PACKAGE_NAME be.jokke.synthpatch
+    QT_ANDROID_TARGET_SDK_VERSION 34
+    QT_ANDROID_VERSION_NAME 2.0
+    QT_ANDROID_VERSION_CODE 2
+    WIN32_EXECUTABLE TRUE
+    MACOSX_BUNDLE TRUE
+)
+
+# ctest --test-dir build. This one needs no Qt
+enable_testing()
+add_executable(test_answers tests/test_answers.cpp)
+target_include_directories(test_answers PRIVATE src ../firmware/driftlog/include)
+add_test(NAME answers COMMAND test_answers)
+
+# The whole way: button -> Module -> pretend module and back
+add_executable(test_module tests/test_module.cpp src/Link.h src/DemoLink.h src/DemoLink.cpp src/Module.h src/Module.cpp)
+target_include_directories(test_module PRIVATE src ../firmware/driftlog/include)
+target_link_libraries(test_module PRIVATE Qt6::Core)
+add_test(NAME module COMMAND test_module)

@@ -143,6 +143,13 @@ class UiHost {
   virtual void wifiForget(const std::string &ssid) = 0;
   virtual void wifiAdd(const std::string &ssid, const std::string &pass) = 0;  // save + connect
   virtual void wifiScan() = 0;
+  // v3.50 Bluetooth (blelink.h): the setting counts from the next start
+  virtual bool btWanted() { return false; }
+  virtual bool btEnabled() { return false; }
+  virtual void setBtWanted(bool) {}
+  virtual std::string btCode() { return ""; }
+  virtual std::string btState() { return "off"; }
+  virtual void restartModule() {}
   virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
   // v3.20 patches: saved ones first, then the presets; load = asked now, done a moment later
   struct PatchEntry {

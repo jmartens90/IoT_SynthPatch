@@ -14,6 +14,12 @@
 class FakeHost : public UiHost {
  public:
   void settingsChanged(const patch::Settings &) override {}
+  bool btOn = false, btWant = false;
+  bool btWanted() override { return btWant; }
+  void setBtWanted(bool on) override { btWant = on; }
+  bool btEnabled() override { return btOn; }
+  std::string btCode() override { return "482913"; }
+  std::string btState() override { return btOn ? "waiting for the app" : "off"; }
   void driftSetMode(int, int) override {}
   void trimVolts(int, float v) override { trimV = v; }
   float trimV = 0;
@@ -323,7 +329,7 @@ int main(int argc, char **argv) {
   l.wifi = UiLive::Wifi::Connected;
   l.ip = "192.168.129.57";
   l.ssid = "telenet-home";
-  open(SYSTEM, 2);  // QR code
+  open(SYSTEM, 3);  // QR code
   ui.draw(c, l);
   save(c, dir + "17_qr.ppm");
   // Key / scale page (3.13), A minor pentatonic
@@ -332,6 +338,15 @@ int main(int argc, char **argv) {
   open(NOTES, 2);  // Key / scale
   ui.draw(c, l);
   save(c, dir + "21_scale.ppm");
+  open(SYSTEM, 2);  // Bluetooth: off, then on
+  ui.press(), ui.turn(1), ui.press();
+  if (!host.btWant) printf("Bluetooth did NOT switch on\n");
+  ui.draw(c, l);
+  save(c, dir + "60_bt_off.ppm");
+  host.btOn = true;
+  open(SYSTEM, 2);
+  ui.draw(c, l);
+  save(c, dir + "61_bt_on.ppm");
   open(SYSTEM, 1);  // WiFi
   l.hotspot = true;
   ui.draw(c, l);
