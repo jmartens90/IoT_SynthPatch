@@ -544,5 +544,7 @@ where the next question starts (`include/logpart.h`). That one, `GET /api/sample
 
 **v3.56.1:** the wave and the envelope on the CV pages are 3 pixels thick instead of 1.
 
-**v3.57:** clips from Ableton Live into the banks and drum patterns, and back as a `.mid` file.
+**v3.57:** clips from Ableton Live into the banks and drum patterns, and back as a `.mid` file. Patch cables run behind the modules; point at a
+module, a dot or a cable to see only its own cables. *Tidy up* places the modules by itself (short cables, few crossings), and the
+browser remembers the layout of every patch.
 
