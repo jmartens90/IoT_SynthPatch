@@ -35,10 +35,9 @@ flowchart LR
   P -- "HTTP: own web page" --> B
 ```
 
-There are two loops in it:
+The control loop is completely inside the module: sound in, count the frequency, work out the error, change the voltage that goes back to the oscillator. It goes on without WiFi.
 
-- **The fast one, inside the module.** Sound in, count the frequency, work out the error, change the voltage that goes back to the oscillator. This has to go on without WiFi.
-- **The slow one, over the network.** The server collects everything, shows it, warns, and sends commands back.
+HTTP is only there to look and to operate: the server collects the log, shows it and warns, and sends commands and files to the module. If the server or the network is off, the oscillators stay in tune.
 
 ## What happens to a measurement
 
