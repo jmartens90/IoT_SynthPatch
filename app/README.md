@@ -1,4 +1,4 @@
-# SynthPatch app
+# The Old Voltage Shack, the app
 
 The module on your phone, over Bluetooth. No WiFi needed.
 
@@ -7,8 +7,8 @@ The module on your phone, over Bluetooth. No WiFi needed.
 | Patches | Load a saved or a built-in patch |
 | Patch bay | The patches you want at hand, in your order, and the rules that go to another one by themselves |
 | Build | Tap a jack, a gate or a button and choose what it does. Then save it as a patch in the module |
-| Sequencer | The notes of both step sequencers, 8 banks each. Tap a step to change it |
-| Tune | Note, frequency and cents of both oscillators, and the module's calibration, piano sweep, monitor and drift tests |
+| Sequencer | The notes of both step sequencers, 8 banks each. Tap a step to change it, or open the bank as a piano roll |
+| Tune | Both oscillators, VCO calibration, piano sweep, monitor, the two 24-hour tests, and how far a running test is (firmware 3.53) |
 
 "Keep this pitch" works when that V/oct jack is set to Drift hold. While a patch plays the jack from MIDI or a sequencer, that decides the pitch.
 

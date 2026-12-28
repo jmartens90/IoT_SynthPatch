@@ -14,12 +14,19 @@ ApplicationWindow {
     readonly property color cLine: dark ? "#34312b" : "#cfc8ba"
     readonly property color cText: dark ? "#f1ede4" : "#17150f"
     readonly property color cDim: dark ? "#9a948a" : "#6d685e"
-    readonly property color cAccent: dark ? "#8fb3c4" : "#2f6178"
-    readonly property color cOnAccent: dark ? "#141311" : "#ffffff"
+    readonly property color cBand: dark ? "#121110" : "#ebe7de"
+    readonly property color cAccent: dark ? "#e0533f" : "#c0392b"   // the red of its cables: lines and marks
+    readonly property color cOn: cText                              // a button that is on: ink
+    readonly property color cOnText: cBg
+    // each kind of module has its own colour, like the edges and cables on the web page
+    readonly property var tints: dark
+        ? ({ lfo: "#8fb0bd", env: "#c4b07a", gate: "#9dbb86", clk: "#c9b68c", pitch: "#8aa6c9", mod: "#b49cb8", fix: "#d8d3c8" })
+        : ({ lfo: "#4f6d7a", env: "#7a6a3c", gate: "#5d7a4a", clk: "#8a7a5a", pitch: "#3f5f86", mod: "#6e5a73", fix: "#4a463f" })
+    function tint(name) { return tints[name] || cLine }
 
     // main.cpp sets the size on a PC (--size); a phone uses its whole screen
     visible: true
-    title: "SynthPatch"
+    title: brandName
     color: cBg
 
     // The back button of the phone: one step up, and only leave the app from a page itself
@@ -31,23 +38,26 @@ ApplicationWindow {
         }
     }
 
-    header: Item {
-        height: 60
-        Text {
+    header: Rectangle {
+        height: 56; color: win.cBand
+        Rectangle { width: parent.width; height: 1; anchors.bottom: parent.bottom; color: win.cLine }
+        Row {
+            id: brand
             anchors { left: parent.left; leftMargin: 16; verticalCenter: parent.verticalCenter }
-            text: "SynthPatch"; color: win.cText
-            font.pixelSize: 24; font.family: "serif"
+            spacing: 5
+            Text { text: brandFirst; color: win.cText; font { pixelSize: 19; family: "serif"; bold: true } }
+            Text { text: brandRest; color: win.cAccent; font { pixelSize: 19; family: "serif"; italic: true } }
         }
         Txt {
-            anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
-            width: parent.width / 2; horizontalAlignment: Text.AlignRight; dim: true; font.pixelSize: 13
+            anchors { left: brand.right; leftMargin: 12; right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
+            horizontalAlignment: Text.AlignRight; dim: true; font.pixelSize: 13
             text: synth.ready ? synth.active + (synth.modified ? " *" : "") : ""
         }
     }
 
     ConnectPage { anchors.fill: parent; visible: !synth.ready }
     StackLayout {
-        anchors { fill: parent; leftMargin: 16; rightMargin: 16; bottomMargin: 12 }
+        anchors { fill: parent; leftMargin: 16; rightMargin: 16; topMargin: 12; bottomMargin: 12 }
         visible: synth.ready
         currentIndex: win.page
         PatchPage {}
@@ -60,7 +70,7 @@ ApplicationWindow {
     footer: Rectangle {
         visible: synth.ready
         height: visible ? 58 : 0
-        color: win.cPanel
+        color: win.cBand
         Rectangle { width: parent.width; height: 1; color: win.cLine }
         RowLayout {
             anchors.fill: parent; spacing: 0
@@ -94,7 +104,7 @@ ApplicationWindow {
         z: 10
         anchors { horizontalCenter: parent.horizontalCenter; bottom: parent.bottom; bottomMargin: 20 }
         width: Math.min(parent.width - 32, toastText.implicitWidth + 32); height: toastText.height + 20
-        radius: 4; color: win.cText; visible: false
+        radius: 3; color: win.cText; visible: false
         Text {
             id: toastText
             anchors.centerIn: parent; width: Math.min(implicitWidth, win.width - 64)

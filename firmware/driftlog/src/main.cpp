@@ -45,7 +45,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.52";
+const char *FW_VERSION = "driftlog-3.53";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -357,6 +357,7 @@ void setup() {
   delay(300);  // let the screen task allocate its buffers
   heapMark("screen");
 
+  ui_task::booting(0.4f, "Looking for the WiFi");
   // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
   wifinet::begin();
   heapMark("wifi");
@@ -382,6 +383,7 @@ void setup() {
   ArduinoOTA.begin();
 
   heapMark("ota");
+  ui_task::booting(0.8f, "Web page");
   web::begin();
   heapMark("web");
   blelink::begin();  // the phone app, when switched on
@@ -389,6 +391,7 @@ void setup() {
   xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
   delay(200);
   heapMark("control");
+  ui_task::booting(1, "Ready");
   printStatus();
   Serial.println("type help for commands");
 }

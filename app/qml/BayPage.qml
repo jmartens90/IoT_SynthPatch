@@ -80,7 +80,7 @@ Item {
         RowLayout {
             spacing: 12
             Btn { text: "Back"; implicitWidth: 76; onClicked: p.place = -1 }
-            Text { text: "Place " + (p.place + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; Layout.fillWidth: true }
+            Text { text: "Place " + (p.place + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true; Layout.fillWidth: true }
             Btn { text: "Take out"; implicitWidth: 100; visible: p.place < synth.bay.length; onClicked: { synth.bayRemove(p.place); p.place = -1 } }
         }
         GridLayout {

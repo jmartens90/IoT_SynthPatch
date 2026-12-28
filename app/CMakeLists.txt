@@ -5,7 +5,7 @@
 #   * "Desktop Qt 6.x"        runs on the PC. Start it with --demo to try the pages without the module
 # Android needs Qt 6.5 or newer (for the Bluetooth permission).
 cmake_minimum_required(VERSION 3.16)
-project(SynthPatchApp VERSION 2.2 LANGUAGES CXX)
+project(SynthPatchApp VERSION 2.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -45,6 +45,7 @@ qt_add_qml_module(SynthPatchApp
         qml/BayPage.qml
         qml/SequencerPage.qml
         qml/StepEditor.qml
+        qml/PianoRoll.qml
         qml/Graph.qml
         qml/ToolView.qml
         qml/TunePage.qml
@@ -58,11 +59,24 @@ target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::
 set_target_properties(SynthPatchApp PROPERTIES
     QT_ANDROID_PACKAGE_NAME be.jokke.synthpatch
     QT_ANDROID_TARGET_SDK_VERSION 34
-    QT_ANDROID_VERSION_NAME 2.2
-    QT_ANDROID_VERSION_CODE 4
+    QT_ANDROID_VERSION_NAME 2.3
+    QT_ANDROID_VERSION_CODE 5
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
 )
+
+# The name under the icon on the phone. Qt writes the Android manifest itself and calls the app after its
+# target; so take Qt's own manifest and only fill in our name (from brand.h) and our icon.
+if(ANDROID)
+    file(STRINGS ../firmware/driftlog/include/brand.h brand REGEX "define BRAND_REST ")
+    string(REGEX REPLACE ".*\"(.*)\".*" "\\1" brand "${brand}")
+    file(READ "${Qt6_DIR}/../../../src/android/templates/AndroidManifest.xml" manifest)
+    string(REPLACE "android:label=\"-- %%INSERT_APP_NAME%% --\"" "android:label=\"${brand}\"" manifest "${manifest}")
+    string(REPLACE "<application" "<application android:icon=\"@drawable/icon\"" manifest "${manifest}")
+    file(COPY android/res DESTINATION "${CMAKE_BINARY_DIR}/android-files")
+    file(WRITE "${CMAKE_BINARY_DIR}/android-files/AndroidManifest.xml" "${manifest}")
+    set_target_properties(SynthPatchApp PROPERTIES QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_BINARY_DIR}/android-files")
+endif()
 
 # The tests run on the PC, so a phone build leaves them out
 if(NOT ANDROID)

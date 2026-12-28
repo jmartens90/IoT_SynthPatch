@@ -1,3 +1,5 @@
+#include "brand.h"
+#include "octdrift_task.h"
 #include "crash.h"
 #include "blelink.h"
 #include "psram_alloc.h"
@@ -80,7 +82,7 @@ static String num(float v, int dec) { return isfinite(v) ? String(v, dec) : Stri
 // ---------------------------------------------------------------- page
 static const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SynthPatch drift log</title>
+<title>)HTML" BRAND_REST R"HTML( - drift log</title>
 <style>
 /* Same look as /patch (v3.15): paper + ink, one accent, 1px borders, serif headings, dark mode.
    v3.16 layout borrows from a DAW's arrangement view: a transport bar on top, one "device"
@@ -141,7 +143,7 @@ canvas{width:100%;height:120px;display:block}
 .ruler .th{border-left-color:transparent;padding:4px 10px;color:var(--dim);font-size:11px}
 .days a{margin-right:10px}
 </style></head><body>
-<header><h1>SYNTH<span>PATCH</span></h1>
+<header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span></h1>
 <nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/patch#tools">Tools</a><a href="/" class="on">Drift log</a></nav>
 <button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
@@ -379,6 +381,12 @@ static void handleStatus() {
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);
   j += ",\"time\":" + String((uint32_t)now);
   j += ",\"time_ok\":" + String(now > 1700000000 ? "true" : "false");
+  {  // v3.53: the 24-hour test, short, for the phone app
+    const octdrift::Status t = octdrift::status();
+    j += ",\"test\":{\"on\":" + String(t.state == octdrift::State::Running ? 1 : 0) + ",\"keys\":" + String((int)t.cfg.keys) +
+         ",\"elapsed\":" + String(t.elapsedS) + ",\"duration\":" + String(t.cfg.durationS) + ",\"done\":" + String(t.done) +
+         ",\"planned\":" + String(octdrift::planned(t.cfg)) + ",\"failed\":" + String(t.failed) + "}";
+  }
   j += ",\"uptime\":" + String(millis() / 1000);
   j += ",\"fs_used\":" + String((uint32_t)datalog::fsUsed());
   j += ",\"fs_total\":" + String((uint32_t)datalog::fsTotal());

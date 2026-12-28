@@ -3,6 +3,7 @@
 // C++ lesson: the state machine. loop() is called thousands of times a second and must never
 // wait, so instead of "connect, wait 15 s, try the next one" the code remembers WHERE it is
 // (st, tryIdx, since) and on every call only checks whether it is time for the next step.
+#include "brand.h"
 #include "wifinet.h"
 
 #include <DNSServer.h>
@@ -431,7 +432,7 @@ static void apiStatus() {
 
 static const char WIFI_PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SynthPatch WiFi</title><style>
+<title>)HTML" BRAND_REST R"HTML( - WiFi</title><style>
 body{font:15px system-ui,sans-serif;margin:0;background:#0d0e10;color:#e4e4e4}
 header{padding:12px 16px;background:linear-gradient(#202328,#16181b);border-bottom:1px solid #000}
 h1{font-size:17px;margin:0;letter-spacing:3px;font-weight:800}h1 span{color:#ffb020}
@@ -442,7 +443,7 @@ button,input{background:#26292e;color:#eee;border:1px solid #3a3e45;border-radiu
 button.pri{background:#ffb020;color:#111;border-color:#ffb020;font-weight:700}input{width:100%;margin:6px 0}
 .st{background:#1b1d21;border-radius:8px;padding:12px;border-left:4px solid #ffb020}.hint{color:#8a8f98;font-size:13px}
 a{color:#ffb020}
-</style></head><body><header><h1>SYNTH<span>PATCH</span> WiFi</h1></header><main>
+</style></head><body><header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span> - WiFi</h1></header><main>
 <div class="st" id="st">&hellip;</div>
 <h2>Saved networks</h2><div id="saved"></div>
 <h2>Networks in range <button onclick="scan()" style="padding:3px 10px;font-size:12px">scan again</button></h2><div id="scan"></div>

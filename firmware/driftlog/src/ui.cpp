@@ -1,3 +1,4 @@
+#include "brand.h"
 #include "ui.h"
 
 #include "patchio.h"  // cleanName
@@ -261,7 +262,7 @@ class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
   static constexpr int ITEMS = BANK + 1;
-  std::string title() const override { return "SYNTHPATCH"; }
+  std::string title() const override { return BRAND_NAME; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
       editTurn(d, ui.settings().out[mod_]);
@@ -3177,7 +3178,7 @@ class BluetoothPage : public MenuPage {
       c.text(6, y + 2, host_.btState(), col::TEXT);
       c.text(6, y + 20, "Code for the app: " + code_, col::GOOD);
     } else {
-      c.text(6, y + 2, "For the SynthPatch app on a phone.", col::TEXT);
+      c.text(6, y + 2, "For the app on your phone.", col::TEXT);
       c.text(6, y + 20, "Now: " + host_.btState(), col::DIM);
     }
     c.text(6, y + 38, "WiFi answers slower while it is on.", col::DIM);

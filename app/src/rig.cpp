@@ -337,11 +337,27 @@ Tile Rig::setting(const std::string &key, const std::string &title) {
   return t;
 }
 
+// The colour of a kind of module: the list MCOL of the web page (patchpage.h)
+static const char *tint(OutMode m) {
+  static const char *const T[] = {"",    "lfo", "lfo", "env",  "gate", "gate",  "gate",  "fix", "clk",
+                                  "clk", "lfo", "clk", "clk",  "gate", "lfo",   "pitch", "pitch", "lfo"};
+  return (size_t)m < sizeof(T) / sizeof(T[0]) ? T[(int)m] : "";
+}
+std::string Rig::tintOf(const std::string &id) const {
+  const Id d = parse(id);
+  if (d.kind == 'v') return s_.voct[d.n] == VoctFunc::Drift ? "" : "pitch";
+  if (d.kind == 'g' || d.kind == 'b') return "gate";
+  const int m = d.kind == 'j' ? moduleOf(d.n) : d.kind == 'm' ? d.n : -1;
+  if (m >= 0) return tint(s_.out[m].mode);
+  return d.kind == 'j' && jackText(d.n) != NOTHING ? "gate" : "";
+}
+
 std::vector<Tile> Rig::grid(const std::string &section) {
   std::vector<Tile> t;
   auto add = [&](const std::string &id, const std::string &title, const std::string &value, const std::string &sub, bool on) {
     Tile x;
     x.id = id, x.title = title, x.value = value, x.sub = sub, x.on = on;
+    if (on) x.tint = tintOf(id);
     t.push_back(x);
   };
   if (section == "jacks") {

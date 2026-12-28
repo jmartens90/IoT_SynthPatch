@@ -26,7 +26,7 @@ Item {
             Text {
                 Layout.fillWidth: true; elide: Text.ElideRight
                 text: (synth.active || "New patch") + (synth.modified ? " *" : "")
-                color: win.cText; font.pixelSize: 20; font.family: "serif"
+                color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true
             }
             Btn { text: "New"; implicitWidth: 70; onClicked: synth.modified ? p.ask = "new" : synth.newPatch() }
             Btn { text: "Save"; implicitWidth: 70; on: synth.modified; onClicked: { name.text = synth.active; p.ask = "save" } }
@@ -73,7 +73,7 @@ Item {
             Layout.fillWidth: true; implicitHeight: 52
             maximumLength: 24; font.pixelSize: 18; color: win.cText
             validator: RegularExpressionValidator { regularExpression: /[A-Za-z0-9 _-]*/ }
-            background: Rectangle { color: win.cPanel; border.color: win.cLine; radius: 4 }
+            background: Rectangle { color: win.cPanel; border.color: win.cLine; radius: 3 }
         }
         RowLayout {
             spacing: 10

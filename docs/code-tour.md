@@ -104,7 +104,7 @@ The addresses you need most:
 
 ## The phone app
 
-[`app/`](../app) is Qt: C++ for Bluetooth and the questions, QML for the pages. `Module` has one function per button, and doesn't know whether a real or a pretend module is on the other side (`Link` with `BleLink` and `DemoLink`). `rig.cpp` turns the patch into tiles you can tap. It includes `patch.h` and `patchio.h` of the firmware, so both sides always use the same names and limits.
+[`app/`](../app) is Qt: C++ for Bluetooth and the questions, QML for the pages. `Module` has one function per button, and doesn't know whether a real or a pretend module is on the other side (`Link` with `BleLink` and `DemoLink`). `rig.cpp` turns the patch into tiles you can tap, `rig_seq.cpp` does that for the sequencer and `rig_curve.cpp` draws the voltages. It includes `patch.h` and `patchio.h` of the firmware, so both sides always use the same names and limits.
 
 ## Tests
 

@@ -19,6 +19,7 @@
 #include "octdrift_task.h"
 #include "panel.h"
 #include "sampler.h"
+#include "splash.h"
 #include "storage.h"
 #include "st7789.h"
 #include "tuner.h"
@@ -447,6 +448,10 @@ static UiLive collect() {
 }
 
 // ---------------------------------------------------------------- the task
+static std::atomic<float> bootPart{0};
+static std::atomic<const char *> bootBusy{"Starting"};
+void booting(float part, const char *busy) { bootBusy = busy, bootPart = part; }
+
 static void task(void *) {
   static Canvas canvas;  // 150 KB, in PSRAM if there is any
   // The menu is built from thousands of small objects (every list item keeps its own
@@ -469,6 +474,27 @@ static void task(void *) {
   uint32_t encDownMs = 0;
   bool encLong = false, encLongUsed = false, encIgnore = false;
   bool firstFrame = true;
+
+  // v3.53: the loading screen. Until the module has started, but never longer than 8 seconds: without its
+  // WiFi network the start takes longer, and you may want to use the module. Any button ends it too.
+  if (canvas.ok()) {
+    const uint32_t t0 = millis();
+    uint32_t readyMs = 0;
+    for (;;) {
+      const uint32_t t = millis() - t0;
+      const float part = bootPart.load();
+      splash::draw(canvas, t / 1000.0f, part, bootBusy.load());
+      tft.push(canvas, firstFrame);
+      if (firstFrame) tft.backlight(cfg.screen.brightness * 255 / 100);
+      firstFrame = false;
+      if (part >= 1 && !readyMs) readyMs = t;
+      if ((readyMs && t > splash::OPEN_S * 1000 + 300 && t > readyMs + 300) || t > 8000) break;
+      const panel::State p = modengine::live().panel;
+      if (t > 500 && (p.encButton || p.menu1 || p.menu2)) break;
+      vTaskDelay(pdMS_TO_TICKS(40));
+    }
+    lastDet = panel::encoderDetents();
+  }
 
   stall::Heart heart("screen", 500);
   for (;;) {

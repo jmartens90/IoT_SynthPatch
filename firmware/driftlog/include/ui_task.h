@@ -14,6 +14,7 @@ namespace ui_task {
 const patch::Settings &begin();  // loads the settings from flash, starts the screen
 void recover();                  // v3.28: settings that were saved on the SD card (after storage::begin)
 void start();                    // starts the task (after modengine::begin)
+void booting(float part, const char *busy);  // for the loading screen: 0..1, 1 = started. `busy` must be a fixed text
 patch::Settings settings();      // a copy of the current settings
 // From the web page (another task): replace the patch part of the settings (outputs, V/oct,
 // MIDI, clock, sequencer). The ui task applies it at its next frame; screen/WiFi stay as they are.

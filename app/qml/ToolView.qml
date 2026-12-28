@@ -15,7 +15,7 @@ ColumnLayout {
     RowLayout {
         spacing: 12
         Btn { text: "Close"; implicitWidth: 76; onClicked: synth.closeTool() }
-        Text { text: t.tool.title || "One moment"; color: win.cText; font.pixelSize: 20; font.family: "serif"; Layout.fillWidth: true; elide: Text.ElideRight }
+        Text { text: t.tool.title || "One moment"; color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true; Layout.fillWidth: true; elide: Text.ElideRight }
     }
     Card {
         id: screen

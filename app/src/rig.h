@@ -33,6 +33,7 @@ struct Tile {
   bool on = false;    // in use
   std::string then;   // open this one right away too (an empty jack: choose what it does)
   std::string curve;  // draw the voltage of this one in the tile, "" = no drawing
+  std::string tint;   // its colour, as on the web page: "lfo", "env", "gate"... (Main.qml), "" = none
 };
 
 // How the voltage of a module moves, as a line to draw. y: 0 = `lo` volts, 1 = `hi` volts.
@@ -74,6 +75,7 @@ class Rig {
   bool load(const std::string &key, const std::string &value);  // one setting from the module
   void loaded();                                                // that was the last one
 
+  std::string tintOf(const std::string &id) const;     // the colour of what is on the screen
   std::vector<Tile> grid(const std::string &section);  // "jacks", "gates", "buttons", "settings", "seq1", "seq2", "patchrules"
   std::vector<Tile> detail(const std::string &id);
   std::string title(const std::string &id);

@@ -294,7 +294,7 @@ static QVariantList tiles(const std::vector<rig::Tile> &list) {
   QVariantList r;
   for (const rig::Tile &t : list)
     r.append(QVariantMap{{"kind", KINDS[t.kind]}, {"id", text(t.id)}, {"title", text(t.title)}, {"value", text(t.value)},
-                         {"sub", text(t.sub)}, {"on", t.on}, {"then", text(t.then)}, {"curve", text(t.curve)}});
+                         {"sub", text(t.sub)}, {"on", t.on}, {"then", text(t.then)}, {"curve", text(t.curve)}, {"tint", text(t.tint)}});
   return r;
 }
 QVariantList Module::grid(const QString &section) { return tiles(rig_.grid(section.toStdString())); }
@@ -326,7 +326,7 @@ QVariantMap Module::curve(const QString &id) {
   for (float v : c.y) y.append(v);
   for (const auto &p : c.parts)
     parts.append(QVariantMap{{"id", text(p.id)}, {"name", text(p.name)}, {"value", text(p.text)}, {"from", p.from}, {"to", p.to}});
-  return {{"y", y}, {"lo", c.lo}, {"hi", c.hi}, {"parts", parts}};
+  return {{"y", y}, {"lo", c.lo}, {"hi", c.hi}, {"parts", parts}, {"tint", text(rig_.tintOf(id.toStdString()))}};
 }
 
 // ---------------------------------------------------------------- the sequencers

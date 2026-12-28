@@ -48,7 +48,7 @@ ColumnLayout {
         Text {
             Layout.fillWidth: true; elide: Text.ElideRight
             text: e.what ? (synth.rev, synth.title(e.what)) : ""
-            color: win.cText; font.pixelSize: 20; font.family: "serif"
+            color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true
         }
     }
 
@@ -116,12 +116,12 @@ ColumnLayout {
             onMoved: synth.slide(e.what, value)
             Binding { target: sl; property: "value"; value: e.num.pos; when: !sl.pressed }
             background: Rectangle {
-                x: sl.leftPadding; y: (sl.height - height) / 2; width: sl.availableWidth; height: 8; radius: 4; color: win.cRaise
-                Rectangle { width: sl.visualPosition * parent.width; height: 8; radius: 4; color: win.cAccent }
+                x: sl.leftPadding; y: (sl.height - height) / 2; width: sl.availableWidth; height: 8; radius: 3; color: win.cRaise
+                Rectangle { width: sl.visualPosition * parent.width; height: 8; radius: 3; color: win.cAccent }
             }
             handle: Rectangle {
                 x: sl.leftPadding + sl.visualPosition * (sl.availableWidth - width); y: (sl.height - height) / 2
-                width: 36; height: 36; radius: 4; color: win.cPanel; border.color: win.cAccent; border.width: 2
+                width: 36; height: 36; radius: 3; color: win.cPanel; border.color: win.cAccent; border.width: 2
             }
         }
         RowLayout {

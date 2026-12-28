@@ -16,7 +16,7 @@ ColumnLayout {
     RowLayout {
         spacing: 12
         Btn { text: "Back"; implicitWidth: 76; onClicked: e.page.step = -1 }
-        Text { text: "Step " + (e.step + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; Layout.fillWidth: true }
+        Text { text: "Step " + (e.step + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true; Layout.fillWidth: true }
         Btn { text: "Previous"; implicitWidth: 84; font.pixelSize: 14; enabled: e.step > 0; onClicked: e.page.step-- }
         Btn { text: "Next"; implicitWidth: 70; font.pixelSize: 14; enabled: e.step < e.page.steps.length - 1; onClicked: e.page.step++ }
     }

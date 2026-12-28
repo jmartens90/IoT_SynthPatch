@@ -509,3 +509,8 @@ only while, target; 8 of them, kept in flash and not in a patch): `GET /api/rule
 bay: `POST /api/setlist/edit?at=..&preset=0|1&name=..` (or `&remove=1`). The tuning tools of the screen as data (`include/toolview.h`):
 `POST /api/tool?open=1..5`, `?line=<name>&d=-1|1`, `?close=1`, `GET /api/tool`. The sequencers with their notes: `GET /api/patch?part=seq`.
 A MIDI program change or a rule to place n of the patch bay now goes to the real place n when a patch before it was deleted.
+
+**v3.53:** the module is called **The Old Voltage Shack** now. The name is in one file, `include/brand.h`; the screen, the web pages and the
+app take it from there. The addresses did not change: `synthpatch.local`, the hotspot `SynthPatch-Setup` and the Bluetooth name. New: a loading
+screen (`include/splash.h`) until the module has started, 8 seconds at most, and any button skips it. `/api/status` has `test`: how far the
+24-hour test is.

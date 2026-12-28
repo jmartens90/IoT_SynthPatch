@@ -164,5 +164,6 @@ QByteArray DemoLink::statusJson() const {
   for (int i = 0; i < 8; i++) cv.append(patch::outCentre(i) + 2.4 * std::sin(t * (0.6 + i * 0.13) + i));
   return QJsonDocument(QJsonObject{{"ch", ch}, {"seq", seq}, {"cv", cv}, {"sht", true},
                                    {"temp", 22.4 + 0.4 * std::sin(t / 20)}, {"rh", 41.0 + std::sin(t / 30)},
+                                   {"test", QJsonObject{{"on", 1}, {"keys", 1}, {"elapsed", 30900 + int(t)}, {"duration", 86400}, {"done", 51}, {"planned", 144}, {"failed", 0}}},
                                    {"fw", "driftlog-demo"}}).toJson(QJsonDocument::Compact);
 }

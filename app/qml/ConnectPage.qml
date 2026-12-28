@@ -23,7 +23,7 @@ Item {
             validator: RegularExpressionValidator { regularExpression: /[0-9]{6}/ }
             font.pixelSize: 28; font.letterSpacing: 6; horizontalAlignment: Text.AlignHCenter
             color: win.cText
-            background: Rectangle { color: win.cPanel; border.color: code.activeFocus ? win.cAccent : win.cLine; radius: 4 }
+            background: Rectangle { color: win.cPanel; border.color: code.activeFocus ? win.cAccent : win.cLine; radius: 3 }
             onAccepted: synth.enterCode(text)
         }
         Btn {

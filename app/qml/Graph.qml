@@ -17,7 +17,7 @@ Item {
 
     Rectangle {
         visible: g.full; anchors.fill: parent
-        color: win.cPanel; border.color: win.cLine; radius: 4
+        color: win.cPanel; border.color: win.cLine; radius: 3
     }
     Item {
         id: plot
@@ -39,7 +39,7 @@ Item {
             id: line
             anchors.fill: parent
             readonly property var data: g.curve
-            readonly property color ink: g.full ? win.cAccent : win.cDim
+            readonly property color ink: win.tint(g.curve ? g.curve.tint : "")
             onDataChanged: requestPaint()
             onInkChanged: requestPaint()
             onPaint: {

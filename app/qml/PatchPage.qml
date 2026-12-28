@@ -7,6 +7,7 @@ ColumnLayout {
     readonly property int rows: Math.max(1, Math.floor((area.height + 8) / 62))
     readonly property int pages: Math.max(1, Math.ceil(synth.patches.length / rows))
     property int at: 0
+    readonly property var tints: ({ Bass: "env", Lead: "pitch", Pad: "mod", Keys: "lfo", Rhythmic: "clk", Drone: "fix", Experimental: "fix", Drums: "clk", Generative: "gate" })
     onPagesChanged: at = Math.min(at, pages - 1)
     spacing: 12
 
@@ -23,9 +24,13 @@ ColumnLayout {
                     width: parent.width; height: 54
                     on: modelData.on
                     onClicked: synth.loadPatch(modelData)
+                    background: Rectangle {
+                        radius: 3; color: row.on ? win.cOn : win.cPanel; border.color: row.on ? win.cOn : win.cLine; opacity: row.down ? 0.7 : 1
+                        Rectangle { width: 4; height: parent.height; color: row.modelData.preset < 0 ? win.cAccent : win.tint(p.tints[row.modelData.cat]) }
+                    }
                     contentItem: RowLayout {
-                        Txt { text: row.modelData.name; Layout.fillWidth: true; leftPadding: 8; font.pixelSize: 16; color: row.on ? win.cOnAccent : win.cText }
-                        Txt { text: row.modelData.cat; rightPadding: 8; font.pixelSize: 13; color: row.on ? win.cOnAccent : win.cDim }
+                        Txt { text: row.modelData.name; Layout.fillWidth: true; leftPadding: 8; font.pixelSize: 16; color: row.on ? win.cOnText : win.cText }
+                        Txt { text: row.modelData.cat; rightPadding: 8; font.pixelSize: 13; color: row.on ? win.cOnText : win.cDim }
                     }
                 }
             }

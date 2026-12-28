@@ -9,6 +9,7 @@ Item {
     property int bank: 0         // the bank on the screen
     property int step: -1        // the step you change
     property bool more: false
+    property bool roll: false    // the bank as a piano roll
     property int at: 0           // steps 1-16, 17-32 ...
     readonly property var seq: synth.live.seq || ({})
     readonly property int playing: ((q ? seq.bank2 : seq.bank) || 1) - 1
@@ -16,16 +17,17 @@ Item {
     readonly property var steps: synth.rigReady ? (synth.rev, synth.steps(q, bank)) : []
     readonly property int pages: Math.max(1, Math.ceil(steps.length / 16))
     onPagesChanged: at = Math.min(at, pages - 1)
-    readonly property bool deep: editor.trail.length > 0 || step >= 0 || more
+    readonly property bool deep: editor.trail.length > 0 || step >= 0 || more || roll
     function back() {
         if (editor.trail.length) editor.back()
         else if (step >= 0) step = -1
+        else if (roll) roll = false
         else more = false
     }
 
     ColumnLayout {
         anchors.fill: parent; spacing: 10
-        visible: !editor.visible && p.step < 0 && !p.more
+        visible: !editor.visible && p.step < 0 && !p.more && !p.roll
         RowLayout {
             spacing: 8
             Btn { text: p.seq.running ? "Stop" : "Start"; on: p.seq.running === true; Layout.fillWidth: true; Layout.preferredWidth: 10; onClicked: synth.run(!p.seq.running) }
@@ -57,13 +59,13 @@ Item {
                     Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 44
                     onClicked: p.bank = index
                     background: Rectangle {
-                        radius: 4; border.color: b.here ? win.cAccent : win.cLine
-                        color: b.here ? win.cAccent : b.empty ? win.cPanel : win.cRaise
-                        Rectangle { visible: p.playing === b.index; height: 4; radius: 2; color: b.here ? win.cOnAccent : win.cAccent; anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 5 } }
+                        radius: 3; border.color: b.here ? win.cOn : win.cLine
+                        color: b.here ? win.cOn : b.empty ? win.cPanel : win.cRaise
+                        Rectangle { visible: p.playing === b.index; height: 4; radius: 2; color: win.cAccent; anchors { left: parent.left; right: parent.right; bottom: parent.bottom; margins: 5 } }
                     }
                     contentItem: Text {
                         text: b.index + 1; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.pixelSize: 16
-                        color: b.here ? win.cOnAccent : b.empty ? win.cDim : win.cText
+                        color: b.here ? win.cOnText : b.empty ? win.cDim : win.cText
                     }
                 }
             }
@@ -89,7 +91,7 @@ Item {
                     x: index % 4 * (area.w + 8); y: Math.floor(index / 4) * (area.h + 8); width: area.w; height: area.h
                     onClicked: p.step = nr
                     background: Rectangle {
-                        radius: 4; border.width: s.lit ? 3 : 1; border.color: s.lit ? win.cAccent : win.cLine
+                        radius: 3; border.width: s.lit ? 3 : 1; border.color: s.lit ? win.cAccent : win.cLine
                         color: s.modelData.note ? win.cRaise : win.cPanel; opacity: s.down ? 0.7 : 1
                         // how hard
                         Rectangle { visible: s.modelData.note > 0 && !s.modelData.tied; x: 8; height: 3; radius: 1; color: win.cAccent; anchors { bottom: parent.bottom; bottomMargin: 6 } width: (parent.width - 16) * (s.modelData.vel || 11) / 14 }
@@ -112,7 +114,8 @@ Item {
         }
         RowLayout {
             spacing: 8
-            Btn { text: "Play this bank"; on: p.playing === p.bank; Layout.fillWidth: true; Layout.preferredWidth: 14; font.pixelSize: 14; onClicked: synth.playBank(p.q, p.bank) }
+            Btn { text: p.playing === p.bank ? "Plays" : "Play this"; on: p.playing === p.bank; Layout.fillWidth: true; Layout.preferredWidth: 10; font.pixelSize: 14; onClicked: synth.playBank(p.q, p.bank) }
+            Btn { text: "Piano roll"; Layout.fillWidth: true; Layout.preferredWidth: 11; font.pixelSize: 14; onClicked: { p.roll = true; piano.fit() } }
             Btn { text: p.steps.length + " steps"; Layout.fillWidth: true; Layout.preferredWidth: 10; font.pixelSize: 14; onClicked: editor.open({ kind: "number", id: synth.stepsKey(p.q, p.bank) }) }
         }
         RowLayout {
@@ -136,7 +139,7 @@ Item {
         RowLayout {
             spacing: 12
             Btn { text: "Back"; implicitWidth: 76; onClicked: p.more = false }
-            Text { text: "Sequencer " + (p.q + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; Layout.fillWidth: true }
+            Text { text: "Sequencer " + (p.q + 1); color: win.cText; font.pixelSize: 20; font.family: "serif"; font.italic: true; Layout.fillWidth: true }
         }
         Tiles {
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -144,6 +147,7 @@ Item {
             onTapped: tile => editor.open(tile)
         }
     }
+    PianoRoll { id: piano; anchors.fill: parent; visible: p.roll && !editor.visible && !p.more; page: p }
     Editor { id: editor; anchors.fill: parent; visible: trail.length > 0 }
     StepEditor { anchors.fill: parent; visible: p.step >= 0 && !editor.visible; page: p }
 }

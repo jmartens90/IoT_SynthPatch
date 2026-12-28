@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <string>
 
+#include "splash.h"
 #include "ui.h"
 
 class FakeHost : public UiHost {
@@ -199,6 +200,10 @@ int main(int argc, char **argv) {
       ui.draw(c, l);
     }
   };
+  for (int i = 0; i < 6; i++) {
+    splash::draw(c, 0.3f + i * 0.45f, i / 5.0f, i < 2 ? "Starting" : i < 5 ? "Looking for the WiFi" : "Ready");
+    save(c, dir + "00_loading" + std::to_string(i) + ".ppm");
+  }
   run(200);
   save(c, dir + "01_home_cv1.ppm");
   ui.turn(1);  // CV2 (envelope)

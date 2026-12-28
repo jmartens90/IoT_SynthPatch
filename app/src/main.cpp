@@ -9,13 +9,14 @@
 #include <QStyleHints>
 #include <memory>
 
+#include "brand.h"
 #include "BleLink.h"
 #include "DemoLink.h"
 #include "Module.h"
 
 int main(int argc, char *argv[]) {
   QGuiApplication app(argc, argv);
-  QGuiApplication::setApplicationName("SynthPatch");
+  QGuiApplication::setApplicationName("SynthPatch");  // the folder of its settings, not what you see: brand.h
   QGuiApplication::setOrganizationName("SynthPatch");  // QSettings needs both names
   QQuickStyle::setStyle("Basic");
 
@@ -43,6 +44,9 @@ int main(int argc, char *argv[]) {
 
   QQmlApplicationEngine engine;
   engine.rootContext()->setContextProperty("synth", &module);
+  engine.rootContext()->setContextProperty("brandName", BRAND_NAME);
+  engine.rootContext()->setContextProperty("brandFirst", BRAND_FIRST);
+  engine.rootContext()->setContextProperty("brandRest", BRAND_REST);
   engine.setInitialProperties({{"dark", dark}, {"page", args.value("page").toInt()},
                                {"width", size.value(0).toInt()}, {"height", size.value(1).toInt()}});
   QObject::connect(&engine, &QQmlApplicationEngine::objectCreated, &app,

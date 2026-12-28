@@ -11,13 +11,14 @@
 // How the knobs work: drag up/down (Shift = fine), mouse wheel, double-click = type a value.
 // While you turn, the new value goes to the module about 10x a second, so you hear it at once.
 #pragma once
+#include "brand.h"
 #include <pgmspace.h>
 
 namespace patchpage {
 
 const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SynthPatch</title>
+<title>)HTML" BRAND_NAME R"HTML(</title>
 <style>
 /* SynthPatch's own look (v3.15): warm off-white paper with crisp black ink, one accent (cable red),
    muted colours only where they mean something (the module type), 1px borders and small radii,
@@ -146,7 +147,7 @@ h3.lnk,.lnk{cursor:pointer}
 canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var(--bad)}.ok{color:var(--good)}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </style></head><body>
-<header><h1>SYNTH<span>PATCH</span></h1>
+<header><h1>)HTML" BRAND_FIRST R"HTML( <span>)HTML" BRAND_REST R"HTML(</span></h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="#tools" id="ttools">Tools</a><a href="/">Drift log</a></nav>
 <button id="runBtn" style="align-self:center" onclick="runSeq()" title="Stops or starts the clock: both sequencers, the drums and everything that follows the clock">Stop</button><div id="pname"></div><button id="liveBtn" onclick="setLive(!LIVE)" title="Live LEDs and meters cost WiFi traffic; that can click in the sound of the samples"></button><button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>

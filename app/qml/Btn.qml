@@ -1,4 +1,4 @@
-// A button. `on` = filled with the accent colour: this is the state now.
+// A button. `on` = filled with ink: this is the state now.
 import QtQuick
 import QtQuick.Controls
 Button {
@@ -8,14 +8,14 @@ Button {
     font.pixelSize: 15
     contentItem: Text {
         text: b.text; font: b.font
-        color: b.on ? win.cOnAccent : win.cText
+        color: b.on ? win.cOnText : win.cText
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
     background: Rectangle {
-        radius: 4
-        color: b.on ? win.cAccent : win.cRaise
-        border.color: b.on ? win.cAccent : win.cLine
+        radius: 3
+        color: b.on ? win.cOn : win.cRaise
+        border.color: b.on ? win.cOn : win.cLine
         opacity: !b.enabled ? 0.45 : b.down ? 0.75 : 1
     }
 }
