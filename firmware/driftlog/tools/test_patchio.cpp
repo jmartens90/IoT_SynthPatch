@@ -53,6 +53,13 @@ int main() {
   assert(patchio::fromText(c, "# my patch\r\nclock.bpm=90\r\nnot.a.key=1\r\n") == 1 && c.clock.bpm == 90);
   assert(patchio::cleanName("  ../My Patch!*") == "My Patch");
   printf("json %zu bytes, choices %zu bytes\n", patchio::toJson(a).size(), patchio::choicesJson().size());
+  {  // the short one, for the app: every single value, no notes or hits
+    const std::string j = patchio::toJson(a, true);
+    printf("short json %zu bytes\n", j.size());
+    assert(j.size() < patchio::toJson(a).size() && j.front() == '{' && j.back() == '}' && j.find(",,") == std::string::npos);
+    assert(j.find("\"out8.level\":") != std::string::npos && j.find("\"btn8.func\":") != std::string::npos);
+    assert(j.find("seq.notes") == std::string::npos && j.find("drum.1") == std::string::npos && j.find("seq.v1") == std::string::npos);
+  }
   printf("%s\n", patchio::choicesJson().substr(0, 120).c_str());
   {  // v3.14 ports: defaults, set, text round trip, old files without them
     patch::Settings p;

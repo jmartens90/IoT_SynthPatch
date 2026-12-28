@@ -2,10 +2,11 @@
 // It reads the questions with the firmware's own bleproto.h, so the app is tried against the real rules.
 #pragma once
 #include <QElapsedTimer>
-#include <QStringList>
+#include <QMap>
 
 #include "Link.h"
 #include "bleproto.h"
+#include "patch.h"
 
 class DemoLink : public Link {
   Q_OBJECT
@@ -23,9 +24,11 @@ class DemoLink : public Link {
   bleproto::Lock lock_;
   QElapsedTimer clock_;
   bool running_ = true;
-  int mutes_ = 0;
   bool hold_[2] = {true, false};
   double target_[2] = {261.6256, 130.8128};
   QString active_ = QStringLiteral("Vinyl Pad");
-  QStringList saved_{QStringLiteral("Vinyl Pad"), QStringLiteral("My bass"), QStringLiteral("Slow strings")};
+  void loadText(const std::string &text);
+  patch::Settings patch_;              // the same settings as in the module, with the same names (patchio.h)
+  bool modified_ = false;
+  QMap<QString, std::string> saved_;   // name -> the patch as text
 };

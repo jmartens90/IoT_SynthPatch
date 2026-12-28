@@ -1,4 +1,4 @@
-// The window: a line at the top, one of four pages, and the tabs. Every page fits: nothing scrolls.
+// The window: a line at the top, one of five pages, and the tabs. Every page fits: nothing scrolls.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -22,6 +22,15 @@ ApplicationWindow {
     title: "SynthPatch"
     color: cBg
 
+    // The back button of the phone: one step up, and only leave the app from a page itself
+    onClosing: close => {
+        const here = [null, build, play][page]
+        if (Qt.platform.os === "android" && synth.ready && here && here.deep) {
+            close.accepted = false
+            here.back()
+        }
+    }
+
     header: Item {
         height: 60
         Text {
@@ -32,7 +41,7 @@ ApplicationWindow {
         Txt {
             anchors { right: parent.right; rightMargin: 16; verticalCenter: parent.verticalCenter }
             width: parent.width / 2; horizontalAlignment: Text.AlignRight; dim: true; font.pixelSize: 13
-            text: synth.ready ? synth.active : ""
+            text: synth.ready ? synth.active + (synth.modified ? " *" : "") : ""
         }
     }
 
@@ -41,9 +50,10 @@ ApplicationWindow {
         anchors { fill: parent; leftMargin: 16; rightMargin: 16; bottomMargin: 12 }
         visible: synth.ready
         currentIndex: win.page
-        PlayPage {}
-        TunePage {}
         PatchPage {}
+        BuildPage { id: build }
+        PlayPage { id: play }
+        TunePage {}
         ClimatePage {}
     }
 
@@ -55,16 +65,20 @@ ApplicationWindow {
         RowLayout {
             anchors.fill: parent; spacing: 0
             Repeater {
-                model: ["Play", "Tune", "Patches", "Climate"]
+                model: ["Patches", "Build", "Play", "Tune", "Climate"]
                 AbstractButton {
                     id: tab
                     required property string modelData
                     required property int index
                     readonly property bool here: win.page === index
                     Layout.fillWidth: true; Layout.fillHeight: true
-                    onClicked: win.page = index
+                    onClicked: {
+                        win.page = index
+                        // someone may have turned a knob on the module or on the web page
+                        if (index === 1 || index === 2) synth.readPatch()
+                    }
                     Text {
-                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: 15
+                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: 14
                         font.bold: tab.here; color: tab.here ? win.cText : win.cDim
                     }
                     Rectangle { width: parent.width; height: 3; color: win.cAccent; visible: tab.here }

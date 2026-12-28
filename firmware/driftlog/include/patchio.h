@@ -441,9 +441,12 @@ inline int applyControls(patch::Settings &s, const std::string &text) {
 }
 
 // For the web page: {"out1.mode":3, ..., "seq.notes":[36,48,...]}
-inline std::string toJson(patch::Settings &s) {
+// short = without the notes and hits of the sequencers (v3.51): the app doesn't show those, and over
+// Bluetooth they would take longer than everything else together.
+inline std::string toJson(patch::Settings &s, bool shortOne = false) {
   std::string out = "{";
   forEachField(s, [&](const char *name, const Field &fd) {
+    if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex)) return;
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
     out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"

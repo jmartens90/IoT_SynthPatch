@@ -78,8 +78,10 @@ inline bool parse(const std::string &line, Request &r) {
 // Only what the app needs. Not here on purpose: everything about WiFi passwords, erasing and updating,
 // because what goes over the air is not encrypted.
 inline bool allowed(const Request &r) {
-  static const char *const GETS[] = {"/api/status", "/api/patches", "/api/presets"};
-  static const char *const POSTS[] = {"/api/set", "/api/run", "/api/mute", "/api/patches/load", "/api/presets/load"};
+  static const char *const GETS[] = {"/api/status", "/api/patches", "/api/presets", "/api/patch"};
+  static const char *const POSTS[] = {"/api/set",          "/api/run",          "/api/mute",
+                                      "/api/patch",        "/api/patches/new",  "/api/patches/save",
+                                      "/api/patches/load", "/api/presets/load"};
   const std::string path = r.target.substr(0, r.target.find('?'));
   if (r.verb == "GET")
     for (const char *p : GETS)

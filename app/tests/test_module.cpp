@@ -7,6 +7,7 @@
 
 #include "DemoLink.h"
 #include "Module.h"
+#include "presets.h"
 
 static int checks = 0, wrong = 0;
 #define CHECK(c) (checks++, (c) ? 0 : (wrong++, std::printf("line %d: %s\n", __LINE__, #c)))
@@ -36,23 +37,51 @@ int main(int argc, char **argv) {
     m.enterCode("111111");
     CHECK(until([&] { return !said.isEmpty(); }) && !m.ready());
     m.enterCode("123456");
-    CHECK(until([&] { return m.ready() && m.patches().size() == 11 && !m.live().isEmpty(); }));
+    CHECK(until([&] { return m.ready() && m.patches().size() == 3 + presets::COUNT && m.rigReady() && !m.live().isEmpty(); }));
     CHECK(m.active() == "Vinyl Pad");
 
     auto running = [&] { return m.live()["seq"].toMap()["running"].toBool(); };
     CHECK(running());
     m.run(false);
     CHECK(until([&] { return !running(); }));
-    m.mute(8);
-    CHECK(until([&] { return m.live()["mutes"].toInt() == 0x80; }));
     auto mode = [&](int i) { return m.live()["ch"].toList()[i].toMap()["mode"].toString(); };
     m.keepInTune(1);
     CHECK(until([&] { return mode(1) == "hold"; }));
     m.letDrift(0);
     CHECK(until([&] { return mode(0) == "free"; }));
-    m.loadPatch(m.patches()[2].toMap());  // a saved one, with a space in the name
+    // build something, save it, and find it back after another patch
+    auto value = [&](const char *id) {
+      for (const QVariant &t : m.detail("j7"))
+        if (t.toMap()["id"] == id) return t.toMap()["value"].toString();
+      return QString();
+    };
+    CHECK(!m.modified() && m.choose("j7.mode", 3) && m.modified() && value("j7.mode") == "Envelope");
+    for (int i = 0; i <= 50; i++) m.slide("out7.attack_ms", i / 50.0);  // a finger on the slider
+    m.slide("out7.attack_ms", 0.5);
+    CHECK(value("out7.attack_ms") == "100 ms");
+    m.savePatch("  ");
+    CHECK(said.contains("name"));
+    m.savePatch("Test 7");
+    CHECK(until([&] { return m.active() == "Test 7"; }) && !m.modified() && m.isSaved("test 7") && !m.isSaved("Test 8"));
+    m.newPatch();
+    CHECK(until([&] { return m.modified() && m.active().isEmpty() && value("j7.mode") == "Nothing"; }));
+    m.choose("j7.mode", 4);  // while the module still sends the patch before: the newest tap wins
+    m.readPatch();
+    m.choose("j7.mode", 7);
+    CHECK(until([&] { return !m.live().isEmpty(); }));
+    QElapsedTimer t;
+    t.start();
+    while (t.elapsed() < 600) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    CHECK(value("j7.mode") == "Fixed V");
+    auto load = [&](const char *name) {
+      for (const QVariant &p : m.patches())
+        if (p.toMap()["name"] == name) return m.loadPatch(p.toMap());
+    };
+    load("Test 7");
+    CHECK(until([&] { return m.active() == "Test 7" && value("out7.attack_ms") == "100 ms"; }));
+    load("Slow strings");  // a saved one, with a space in the name
     CHECK(until([&] { return m.active() == "Slow strings"; }));
-    m.loadPatch(m.patches()[3].toMap());  // the first built-in one
+    load("Round Bass");  // a built-in one
     CHECK(until([&] { return m.active() == "Round Bass"; }));
 
     emit link.closed();

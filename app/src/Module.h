@@ -17,6 +17,7 @@
 
 #include "Link.h"
 #include "answers.h"
+#include "rig.h"
 
 class Module : public QObject {
   Q_OBJECT
@@ -28,6 +29,9 @@ class Module : public QObject {
   Q_PROPERTY(QVariantList hums READ hums NOTIFY liveChanged)
   Q_PROPERTY(QVariantList patches READ patches NOTIFY patchesChanged)  // [{name, cat, preset, on}]
   Q_PROPERTY(QString active READ active NOTIFY patchesChanged)
+  Q_PROPERTY(bool modified READ modified NOTIFY patchesChanged)  // changed since it was loaded or saved
+  Q_PROPERTY(bool rigReady READ rigReady NOTIFY rigChanged)      // we have the settings of the patch
+  Q_PROPERTY(int rev READ rev NOTIFY rigChanged)                 // counts the changes: see tiles() below
 
  public:
   explicit Module(Link *link, QObject *parent = nullptr);
@@ -40,19 +44,38 @@ class Module : public QObject {
   QVariantList hums() const { return hums_; }
   QVariantList patches() const { return patches_; }
   QString active() const { return active_; }
+  bool modified() const { return modified_; }
+  bool rigReady() const { return rigReady_; }
+  int rev() const { return rev_; }
 
   Q_INVOKABLE void enterCode(const QString &code);
   Q_INVOKABLE void run(bool on);
-  Q_INVOKABLE void mute(int cv);          // 1..8, on and off in turns
   Q_INVOKABLE void keepInTune(int osc);   // 0, 1: remember the pitch of now and hold it
   Q_INVOKABLE void letDrift(int osc);
   Q_INVOKABLE void loadPatch(const QVariantMap &patch);
   Q_INVOKABLE static QString noteName(double hz);
 
+  // The patch as tiles: rig.h says what the ids are. QML doesn't know when the answer of a function
+  // changes, so the pages write "synth.rev, synth.detail(id)": rev is a property, that it does follow.
+  Q_INVOKABLE QVariantList grid(const QString &section);
+  Q_INVOKABLE QVariantList detail(const QString &id);
+  Q_INVOKABLE QString title(const QString &id);
+  Q_INVOKABLE QVariantList choices(const QString &id);
+  Q_INVOKABLE QVariantMap number(const QString &id);
+  Q_INVOKABLE bool choose(const QString &id, int value);  // false = not possible, and a message says why
+  Q_INVOKABLE void flip(const QString &id);
+  Q_INVOKABLE void slide(const QString &id, double pos);
+  Q_INVOKABLE void nudge(const QString &id, int steps);
+  Q_INVOKABLE void readPatch();                         // the settings of now, from the module
+  Q_INVOKABLE void newPatch();
+  Q_INVOKABLE void savePatch(const QString &name);
+  Q_INVOKABLE bool isSaved(const QString &name) const;  // saving would replace this one
+
  signals:
   void linkChanged();
   void liveChanged();
   void patchesChanged();
+  void rigChanged();
   void message(const QString &text);  // shown for a moment at the bottom
 
  private:
@@ -69,6 +92,9 @@ class Module : public QObject {
   void askPatches();
   void setPatches(const QByteArray &json);
   void rebuild();
+  void changed(const rig::Edits &edits);
+  void sendEdits(bool all);
+  void setRig(const QByteArray &json);
   void drop();  // forget everything that belongs to the lost connection
 
   Link *link_;
@@ -82,4 +108,9 @@ class Module : public QObject {
   QVariantMap live_;
   QVariantList temps_, hums_, saved_, presets_, patches_;
   qint64 lastTrend_ = 0;
+  rig::Rig rig_;
+  rig::Edits edits_;      // changed here, not sent yet. A slider gives many: only the last value of each goes out
+  int editsOut_ = 0;      // questions with edits that wait for their answer
+  int editCount_ = 0, rev_ = 0;
+  bool rigReady_ = false, modified_ = false;
 };

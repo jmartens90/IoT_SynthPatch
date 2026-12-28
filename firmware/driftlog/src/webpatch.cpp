@@ -2,12 +2,13 @@
 //
 //   GET  /patch                        the page (tabs: Sequencer, Song, Outputs, Patches)
 //   GET  /api/patch                    the live patch: {"name":..,"modified":..,"values":{"out1.mode":3,...}}
+//                                      ?short=1: without the notes and hits (for the app, v3.51)
 //   GET  /api/patch/choices            names for the drop-downs ({"out.mode":["Off","LFO",...],...})
 //   POST /api/patch?out1.mode=3&seq.notes=36,48,...   change live settings (any number at once)
 //   GET  /api/patches                  {"active":..,"modified":..,"list":[{"name":..,"bytes":..}]}
 //   POST /api/patches/save?name=       store the live patch as /patches/<name>.txt
 //   POST /api/patches/load?name=       load a stored patch (missing settings = defaults)
-//   GET  /api/presets  POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
+//   GET  /api/presets (?short=1: only the names)   POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
 //   GET  /api/styles                   the patching styles and their cables (presets.h)
 //   GET  /api/monitor  POST /api/monitor?on=1&limit=10&restart=1   the oscillator monitor (oscmon.h)
 //   POST /api/patches/new              the default voice, not stored until you save
@@ -53,6 +54,7 @@ static bool modified = false;  // changed since then
 static String pathOf(const String &name) { return "/patches/" + name + ".txt"; }
 static String songPath(const String &name) { return "/songs/" + name + ".txt"; }
 static void remember();
+static bool saveNow(const String &name);
 static String songName;  // the song in RAM (sequencer source "Song"), "" = none
 
 // Song file -> the spare buffer -> swap: the engine switches at its next tick (song.h).
@@ -117,7 +119,7 @@ static patch::Settings &editCopy() {
 static void sendPatch() {
   patch::Settings &s = editCopy();
   String j = "{\"name\":\"" + active + "\",\"modified\":" + (modified ? "true" : "false") + ",\"values\":";
-  j += patchio::toJson(s).c_str();
+  j += patchio::toJson(s, srv->hasArg("short")).c_str();
   srv->send(200, "application/json", j + "}");
 }
 
@@ -194,6 +196,10 @@ static bool store(const String &name, String cat, String style) {
 static void handleSave() {
   String name;
   if (!nameArg(name)) return;
+  if (!srv->hasArg("cat")) {  // v3.51 the app: category and style stay those of the patch that plays
+    if (saveNow(name)) return handleList();
+    return srv->send(500, "text/plain", "could not write the file (card or flash full?)");
+  }
   if (!store(name, patchio::cleanName(srv->arg("cat").c_str()).c_str(), srv->arg("style"))) {
     srv->send(500, "text/plain", "could not write the file (card or flash full?)");
     return;
@@ -241,6 +247,7 @@ static void applyPatchText(const String &text) {
 }
 
 static void presetList() {
+  const bool names = srv->hasArg("short");
   String j = "[";
   for (int i = 0; i < presets::COUNT; i++) {
     auto esc = [](const char *t) {
@@ -253,6 +260,10 @@ static void presetList() {
       return o;
     };
     const auto &p = presets::LIST[i];
+    if (names) {
+      j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"cat\":\"" + esc(p.category) + "\"}";
+      continue;
+    }
     j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"about\":\"" + esc(p.about) +
          "\",\"wiring\":\"" + esc(p.wiring) +
          "\",\"text\":\"" + esc(p.text) + "\",\"cat\":\"" + esc(p.category) + "\",\"style\":\"" + esc(p.style) + "\"}";
@@ -738,7 +749,7 @@ void requestSave(const std::string &name) {
 SaveState saveState() { return qSaveState; }
 
 // Save asked for on the module. The category and style come from the patch that is playing.
-static void saveNow(const String &name) {
+static bool saveNow(const String &name) {
   String from, cat, style, old;
   {
     QLock lk;
@@ -753,7 +764,7 @@ static void saveNow(const String &name) {
   }
   if (!store(name, cat, style)) {
     qSaveState = SaveState::Failed;
-    return;
+    return false;
   }
   {
     QLock lk;
@@ -762,6 +773,7 @@ static void saveNow(const String &name) {
   }
   remember();
   qSaveState = SaveState::Done;
+  return true;
 }
 
 std::string activeName() {

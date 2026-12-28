@@ -1,48 +1,39 @@
-// Start and stop, the step that plays, and a mute button per CV jack.
+// Start and stop, and the settings of the whole patch: tempo, scale, MIDI and the sequence.
 import QtQuick
 import QtQuick.Layouts
 
-ColumnLayout {
+Item {
     id: p
     readonly property var seq: synth.live.seq || ({})
-    readonly property int mutes: synth.live.mutes || 0
-    spacing: 14
+    readonly property bool deep: editor.trail.length > 0
+    function back() { editor.back() }
 
-    Card {
-        Layout.fillWidth: true; Layout.preferredHeight: 190
-        ColumnLayout {
-            anchors { fill: parent; margins: 16 }
-            RowLayout {
-                Txt { text: p.seq.running ? "Playing" : "Stopped"; dim: true; Layout.fillWidth: true }
-                Txt { text: Math.round(p.seq.bpm || 0) + " BPM"; dim: true }
-            }
-            Text {
-                text: p.seq.step >= 0 && p.seq.step !== undefined ? "Step " + (p.seq.step + 1) : "No sequence"
-                color: win.cText; font.pixelSize: 40; font.family: "serif"
-                Layout.fillHeight: true; verticalAlignment: Text.AlignVCenter
-            }
-            RowLayout {
-                spacing: 10
-                Btn { text: "Start"; on: p.seq.running === true; Layout.fillWidth: true; onClicked: synth.run(true) }
-                Btn { text: "Stop"; on: p.seq.running === false; Layout.fillWidth: true; onClicked: synth.run(false) }
-            }
-        }
-    }
-    Txt { text: "CV jacks"; dim: true }
-    GridLayout {
-        Layout.fillWidth: true; Layout.fillHeight: true
-        columns: 2; columnSpacing: 10; rowSpacing: 10
-        Repeater {
-            model: 8
-            Btn {
-                required property int index
-                readonly property bool muted: (p.mutes >> index) & 1
-                Layout.fillWidth: true; Layout.fillHeight: true; Layout.preferredWidth: 10
-                Layout.maximumHeight: 90
-                text: "CV " + (index + 1) + (muted ? "  muted" : "")
-                on: !muted
-                onClicked: synth.mute(index + 1)
+    ColumnLayout {
+        anchors.fill: parent; spacing: 10
+        visible: !editor.visible
+        Card {
+            Layout.fillWidth: true; Layout.preferredHeight: 122
+            ColumnLayout {
+                anchors { fill: parent; margins: 12 }
+                RowLayout {
+                    Text {
+                        text: p.seq.step >= 0 && p.seq.step !== undefined ? "Step " + (p.seq.step + 1) : "No sequence"
+                        color: win.cText; font.pixelSize: 26; font.family: "serif"; Layout.fillWidth: true
+                    }
+                    Txt { text: (p.seq.running ? "Playing, " : "Stopped, ") + Math.round(p.seq.bpm || 0) + " BPM"; dim: true }
+                }
+                RowLayout {
+                    spacing: 10
+                    Btn { text: "Start"; on: p.seq.running === true; Layout.fillWidth: true; onClicked: synth.run(true) }
+                    Btn { text: "Stop"; on: p.seq.running === false; Layout.fillWidth: true; onClicked: synth.run(false) }
+                }
             }
         }
+        Tiles {
+            Layout.fillWidth: true; Layout.fillHeight: true
+            tiles: synth.rigReady ? (synth.rev, synth.grid("play")) : []
+            onTapped: tile => editor.open(tile)
+        }
     }
+    Editor { id: editor; anchors.fill: parent; visible: trail.length > 0 }
 }
