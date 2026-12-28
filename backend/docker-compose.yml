@@ -1,0 +1,36 @@
+# The whole backend in one command:   docker compose up -d --build
+# Stop (the data stays):              docker compose down
+# See what it does:                   docker compose logs -f backend
+#
+#   backend  our own Python program: collects the module's data, keeps it in a database, has the web page
+#   caddy    the only one you can reach from outside. It adds HTTPS and passes requests on to backend.
+services:
+  backend:
+    build: ./app
+    env_file: .env
+    environment:
+      DB_PATH: /data/synthpatch.db
+    volumes:
+      - ./data:/data               # the database is a file on your computer, so it survives "down"
+    restart: unless-stopped        # starts again after a crash or a restart of the computer
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      retries: 3
+
+  caddy:
+    image: caddy:2-alpine
+    environment:
+      SITE_HOST: ${SITE_HOST:-localhost}
+    ports:
+      - "443:443"
+      - "80:80"                    # only sends you on to https
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data           # the certificate
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+volumes:
+  caddy_data:

@@ -1,0 +1,11 @@
+{
+	# A browser that opens an IP address doesn't tell the server which name it wants: then use this one
+	default_sni {$SITE_HOST}
+}
+
+https://{$SITE_HOST} {
+	tls internal
+	header X-Content-Type-Options nosniff
+	header X-Frame-Options DENY
+	reverse_proxy backend:8000
+}

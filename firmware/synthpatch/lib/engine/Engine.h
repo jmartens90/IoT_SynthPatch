@@ -22,7 +22,7 @@
 #include "Command.h"
 #include "CvOutput.h"
 #include "Modulator.h"
-#include "Signal.h"
+#include "SignalSlot.h"  // not "Signal.h": on Windows that name is the same as the system <signal.h>
 
 namespace synth {
 

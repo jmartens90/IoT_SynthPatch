@@ -22,6 +22,22 @@ constexpr int PIN_TFT_MOSI = 11;
 constexpr int PIN_TFT_MISO = 9;
 constexpr int PIN_TFT_CS = 10;
 constexpr int PIN_SD_CS = 7;
+constexpr int PIN_TFT_DC = 6;   // data / command select
+constexpr int PIN_TFT_RST = 5;
+constexpr int PIN_TFT_BLK = 4;  // backlight (PWM), off = screen dark
+
+// 74HC165 chain on the analog board: menu buttons -> mute buttons -> gate inputs -> ESP
+constexpr int PIN_165_PL = 3;   // parallel load, active LOW
+constexpr int PIN_165_CP = 47;  // clock
+constexpr int PIN_165_Q7 = 48;  // serial data
+// Gate jack J2..J9 (GATE 1..8 on the panel) -> IC6 data input (inverted by an NPN: 0 = gate high)
+constexpr uint8_t GATE_BIT[8] = {0, 4, 1, 5, 2, 6, 3, 7};
+
+// Encoder EC11 + its push switch, MIDI in
+constexpr int PIN_ENC_A = 39;
+constexpr int PIN_ENC_B = 40;
+constexpr int PIN_ENC_SW = 41;  // active LOW
+constexpr int PIN_MIDI_RX = 13; // J20 -> optocoupler Q9 -> UART1 RX
 
 // SHT45 on J21
 constexpr int PIN_I2C_SDA = 38;

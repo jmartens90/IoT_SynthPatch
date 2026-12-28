@@ -10,6 +10,8 @@
 #pragma once
 #include <Arduino.h>
 
+#include "tonemeter.h"
+
 namespace freq {
 
 constexpr uint32_t SAMPLE_RATE = 48000;
@@ -25,8 +27,16 @@ struct Reading {
 constexpr int CHANNELS = 2;
 
 bool begin();
-Reading latest(int ch);        // 0 = J26 (left), 1 = J28 (right)
+Reading latest(int ch);        // 0 = J26 (left), 1 = J28 (right), new every 1 s
+Reading latestFast(int ch);    // same, but a new reading every 0.25 s (for the tuner screen)
+Reading latestQuick(int ch);   // every 50 ms, for the pitch quantizer (needs >= ~40 Hz)
 void setFrontEndGain(float g); // analog front-end gain: 1.0 or 0.27 (jumper J25/J27)
 float frontEndGain();
+
+// v3.48 the tone meter (tonemeter.h): measures one expected note very precisely, for the 88-note test.
+// toneStart() begins again around hz; tonePoints() hands over what came in since the last call.
+void toneStart(int ch, double hz);
+void toneStop();  // both
+int tonePoints(int ch, tonemeter::Point *out, int max);
 
 }  // namespace freq

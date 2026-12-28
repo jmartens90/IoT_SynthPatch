@@ -1,0 +1,52 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SynthPatch backend</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><header><h1>SynthPatch</h1><span id="state"></span><span class="gap"></span><span class="dim" id="who"></span><form method="post" action="/logout"><button>Log out</button></form></header>
+<main>
+<div class="panel bad" id="alarms" hidden></div>
+<div class="tiles" id="tiles"></div>
+<div class="row"><select id="hours"><option value="1">last hour</option><option value="24" selected>last 24 hours</option><option value="168">last 7 days</option><option value="720">last 30 days</option><option value="0">everything</option></select>
+ <select id="which"><option value="0">both oscillators</option><option value="1">oscillator 1</option><option value="2">oscillator 2</option></select><a class="btn" id="csv">Download CSV</a><span class="dim" id="log"></span></div>
+<div class="panel"><h2>Temperature</h2><div class="chart" id="cTemp"></div></div>
+<div class="panel"><h2>Drift</h2><p class="dim" style="margin:0 0 6px">In cents (100 cents = one semitone), without the correction of the module. Moments when the oscillator was played are left out.</p><div class="chart" id="cDrift"></div><table id="stats"></table></div>
+<div class="panel" id="admin" hidden><h2>Control the module</h2><div class="row" id="cmds"></div><h2 style="margin-top:14px">Alarm limits</h2>
+ <div class="row">Temperature below <input id="temp_low" type="number"> above <input id="temp_high" type="number"> &deg;C, pitch off by more than <input id="drift" type="number" min="0"> ct <button id="save">Save</button><span class="dim">empty = no alarm</span></div><p class="bad" id="answer"></p></div>
+<div class="panel"><h2>What happened</h2><table id="events"></table></div>
+</main>
+<script>
+const $=id=>document.getElementById(id),has=v=>v!=null&&isFinite(v),num=(v,d)=>has(v)?v.toFixed(d):'–',sign=(v,d)=>has(v)?(v>0?'+':'')+v.toFixed(d):'–';
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),when=t=>new Date(t*1000).toLocaleString();
+async function get(u){const r=await fetch(u);if(r.status==401)location='/login';if(!r.ok)throw Error(r.status);return r.json();}
+async function post(u,data){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});$('answer').textContent=r.ok?'':(await r.json()).error;live();events();}
+let first=true;
+async function live(){let l;try{l=await get('/api/live');}catch(e){$('state').innerHTML='<span class="bad">The backend doesn\'t answer</span>';return;}
+ $('state').innerHTML=l.online?`Module online${l.syncing?', fetching the log...':''}`:'<span class="bad">Module offline</span>'+(l.age!=null?` <span class="dim">last values ${Math.round(l.age/60)} min old</span>`:'');
+ $('who').textContent=l.user;$('alarms').hidden=!l.alarms.length;$('alarms').textContent=l.alarms.join(' · ');
+ const t=(n,v,x)=>`<div class="panel"><span class="dim">${n}</span><b>${v}</b><span class="dim">${x}</span></div>`;
+ $('tiles').innerHTML=t('Temperature',num(l.temp,2)+' °C','humidity '+num(l.rh,1)+' %')+l.osc.map((o,i)=>t('Oscillator '+(i+1),o.signal?num(o.hz,2)+' Hz':'no signal',o.signal?`${sign(o.err,1)} ct from its target, ${esc(o.mode)}`:esc(o.mode))).join('')+t('Module',has(l.uptime)?(l.uptime/3600).toFixed(1)+' h':'–',`on since the last restart, WiFi ${l.rssi??'–'} dBm, ${esc(l.firmware)}`);
+ $('log').textContent=l.log.rows?`${l.log.rows} records since ${when(l.log.first)}`:'no records yet';
+ if(first){first=false;$('admin').hidden=l.user!='admin';for(const k in l.limits)$(k).value=l.limits[k]??'';
+  $('cmds').innerHTML=[0,1].map(c=>`Oscillator ${c+1} <button data-n="hold" data-c="${c}">Keep in tune</button><button data-n="free" data-c="${c}">Let it drift</button><button data-n="lock" data-c="${c}">This pitch = target</button>`).join(' ')+' Sequencers <button data-n="start">Start</button><button data-n="stop">Stop</button>';}}
+$('cmds').onclick=e=>{const d=e.target.dataset;if(d.n)post('/api/command',{name:d.n,ch:+(d.c||0)});};
+$('save').onclick=()=>post('/api/limits',Object.fromEntries(['temp_low','temp_high','drift'].map(k=>[k,$(k).value===''?null:+$(k).value])));
+async function events(){$('events').innerHTML=(await get('/api/events')).slice(0,20).map(e=>`<tr><td class="dim">${when(e.t)}</td><td>${esc(e.kind)}</td><td>${esc(e.text)}</td></tr>`).join('');}
+function chart(el,pts,series,unit){const W=Math.max(300,el.clientWidth),N=W<600?3:5,H=W<600?200:250,L=50,R=12,T=10,B=26,v=series.flatMap(s=>pts.map(p=>p[s.k])).filter(has);if(!v.length){el.innerHTML='<p class="dim">No measurements in this range.</p>';return;}
+ let lo=Math.min(...v),hi=Math.max(...v);if(hi-lo<.5){lo-=.25;hi+=.25;}const raw=(hi-lo)/4,p=10**Math.floor(Math.log10(raw)),st=[1,2,5,10].find(x=>x*p>=raw)*p;lo=Math.floor(lo/st)*st;hi=Math.ceil(hi/st)*st;
+ const a=pts[0].t,b=Math.max(pts[pts.length-1].t,a+1),X=t=>L+(t-a)/(b-a)*(W-L-R),Y=y=>T+(hi-y)/(hi-lo)*(H-T-B);let g='';
+ for(let y=lo;y<=hi+st/9;y+=st)g+=`<line x1="${L}" x2="${W-R}" y1="${Y(y)}" y2="${Y(y)}" stroke="var(--grid)"/><text x="${L-6}" y="${Y(y)+4}" text-anchor="end">${+y.toFixed(2)}</text>`;
+ for(let i=0;i<=N;i++){const t=a+(b-a)*i/N,d=new Date(t*1000);g+=`<text x="${X(t)}" y="${H-6}" text-anchor="${i==0?'start':i==N?'end':'middle'}">${b-a>172800?d.toLocaleDateString():d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})}</text>`;}
+ // a hole in the data (module off) is a hole in the line
+ const gaps=pts.slice(1).map((q,i)=>q.t-pts[i].t).sort((x,y)=>x-y),gap=3*(gaps[gaps.length>>1]||60);
+ for(const s of series){let d='',up=true,was=0;for(const q of pts){if(!has(q[s.k])){up=true;continue;}if(q.t-was>gap)up=true;d+=(up?'M':'L')+X(q.t).toFixed(1)+' '+Y(q[s.k]).toFixed(1);up=false;was=q.t;}g+=`<path d="${d}" fill="none" stroke="${s.c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;}
+ el.innerHTML=(series.length>1?'<div class="dim">'+series.map(s=>`<i class="key" style="background:${s.c}"></i>${s.n} &nbsp; `).join('')+'</div>':'')+`<svg viewBox="0 0 ${W} ${H}">${g}<line class="x" y1="${T}" y2="${H-B}" stroke="var(--txt)" visibility="hidden"/></svg><div class="tip"></div>`;
+ const svg=el.querySelector('svg'),x=el.querySelector('.x'),tip=el.querySelector('.tip');
+ svg.onpointermove=e=>{const r=svg.getBoundingClientRect(),t=a+((e.clientX-r.left)/r.width*W-L)/(W-L-R)*(b-a),q=pts.reduce((m,n)=>Math.abs(n.t-t)<Math.abs(m.t-t)?n:m);x.setAttribute('x1',X(q.t));x.setAttribute('x2',X(q.t));x.setAttribute('visibility','visible');
+  tip.innerHTML=`<b>${when(q.t)}</b>`+series.map(s=>`<br><i class="key" style="background:${s.c}"></i>${s.n} ${num(q[s.k],2)} ${unit}`).join('');tip.style.display='block';const c=e.clientX-r.left;tip.style.left=Math.max(0,c>r.width/2?c-tip.offsetWidth-14:c+14)+'px';};
+ svg.onpointerleave=()=>{tip.style.display='none';x.setAttribute('visibility','hidden');};}
+async function graphs(){const h=$('hours').value,w=+$('which').value;$('csv').href='/api/export.csv?hours='+h;const d=await get('/api/history?hours='+h);
+ chart($('cTemp'),d.points,[{k:'temp',n:'temperature',c:'var(--v1)'}],'°C');chart($('cDrift'),d.points,[1,2].filter(o=>!w||o==w).map(o=>({k:'drift'+o,n:'oscillator '+o,c:`var(--v${o})`})),'ct');
+ $('stats').innerHTML='<tr class="dim"><td></td><td>lowest</td><td>highest</td><td>per °C</td></tr>'+d.statistics.filter(s=>!w||s.osc==w).map(s=>`<tr><td>oscillator ${s.osc}</td><td>${sign(s.low,1)} ct</td><td>${sign(s.high,1)} ct</td><td>${has(s.cents_per_degree)?sign(s.cents_per_degree,2)+' ct':'temperature hardly changed'}</td></tr>`).join('');}
+onresize=()=>{clearTimeout(window.rs);window.rs=setTimeout(graphs,300);};
+$('hours').onchange=$('which').onchange=graphs;
+// Each one waits for its answer before the next: a slow answer can't pile up
+async function every(f,s){for(;;){if(!document.hidden)try{await f();}catch(e){}await new Promise(r=>setTimeout(r,s*1000));}}
+every(live,5);every(graphs,60);every(events,15);
+</script></body></html>
