@@ -81,7 +81,7 @@ inline bool allowed(const Request &r) {
   static const char *const GETS[] = {"/api/status", "/api/patches", "/api/presets", "/api/patch",
                                      "/api/setlist", "/api/rules", "/api/tool", "/api/wifi"};
   static const char *const POSTS[] = {"/api/set",          "/api/run",          "/api/mute",
-                                      "/api/patch",        "/api/patches/new",  "/api/patches/save",
+                                      "/api/patch",        "/api/patch/start",  "/api/patches/new",  "/api/patches/save",
                                       "/api/patches/load", "/api/presets/load", "/api/setlist/edit",
                                       "/api/setlist/step", "/api/rules",        "/api/tool",
                                       "/api/seqbank",      "/api/wifi/scan"};

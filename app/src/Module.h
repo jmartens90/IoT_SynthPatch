@@ -9,6 +9,7 @@
 // Qt lesson: when a Q_PROPERTY's NOTIFY signal fires, every QML expression that uses the property is
 // worked out again by itself.
 #pragma once
+#include <QElapsedTimer>
 #include <QList>
 #include <QTimer>
 #include <QVariantList>
@@ -32,6 +33,8 @@ class Module : public QObject {
   Q_PROPERTY(bool rigReady READ rigReady NOTIFY rigChanged)      // we have the settings of the patch
   Q_PROPERTY(QVariantList bay READ bay NOTIFY bayChanged)        // the patch bay: [{name, preset}]
   Q_PROPERTY(QVariantMap tool READ tool NOTIFY toolChanged)      // the open tuning tool (toolview.h), empty = none
+  Q_PROPERTY(QVariantList walk READ walk NOTIFY walkChanged)     // the step that sequencer 1 and 2 play now, -1 = none
+  Q_PROPERTY(bool canUndo READ canUndo NOTIFY rigChanged)
   Q_PROPERTY(int rev READ rev NOTIFY rigChanged)                 // counts the changes: see tiles() below
 
  public:
@@ -48,7 +51,9 @@ class Module : public QObject {
   bool rigReady() const { return rigReady_; }
   QVariantList bay() const { return bay_; }
   QVariantMap tool() const { return tool_; }
+  QVariantList walk() const { return {stepNow_[0], stepNow_[1]}; }
   int rev() const { return rev_; }
+  bool canUndo() const { return !undo_.empty(); }
 
   Q_INVOKABLE void enterCode(const QString &code);
   Q_INVOKABLE void askWifi();            // which network the module is on, and which it knows
@@ -73,6 +78,24 @@ class Module : public QObject {
   Q_INVOKABLE void slide(const QString &id, double pos);
   Q_INVOKABLE void nudge(const QString &id, int steps);
   Q_INVOKABLE QVariantMap curve(const QString &id);     // {y, lo, hi, parts}, for Graph.qml
+
+  // The board of the Build page: blocks and cables, see rig.h for their ids
+  Q_INVOKABLE QVariantList nodes();                     // [{id, title, sub, tint, curve, in, out, depth, jack}]
+  Q_INVOKABLE QVariantList cables();                    // [{id, from, to, tint}]
+  Q_INVOKABLE static QVariantList kinds(bool all);      // [{what, name, about, tint}], what you can add
+  Q_INVOKABLE static QVariantList templates();          // [{name, about}]
+  Q_INVOKABLE QVariantList basics(const QString &node);
+  Q_INVOKABLE QString nodeTitle(const QString &id);
+  Q_INVOKABLE QString about(const QString &id);
+  Q_INVOKABLE QString add(const QString &what);         // the id of the new block, "" = not possible
+  Q_INVOKABLE void removeNode(const QString &id);
+  Q_INVOKABLE bool plug(const QString &from, const QString &to);
+  Q_INVOKABLE void cut(const QString &cable);
+  Q_INVOKABLE void startTemplate(const QString &name);
+  Q_INVOKABLE void undo();
+  // Where the blocks are, per patch. Kept on the phone: {id: [x, y]}, 0..1
+  Q_INVOKABLE QVariantMap places() const;
+  Q_INVOKABLE void setPlaces(const QVariantMap &p);
 
   // The sequencers: q = 0 or 1, bank = 0..7
   Q_INVOKABLE QVariantList steps(int q, int bank);      // [{note, name, vel, tied}]
@@ -111,6 +134,7 @@ class Module : public QObject {
   void rigChanged();
   void bayChanged();
   void toolChanged();
+  void walkChanged();
   void message(const QString &text);  // shown for a moment at the bottom
 
  private:
@@ -130,6 +154,12 @@ class Module : public QObject {
   void setPatches(const QByteArray &json);
   void rebuild();
   void changed(const rig::Edits &edits);
+  void syncWalk(qint64 readAt);      // the live values are in: count on from there
+  void countAlong();
+  void queueEdits(const rig::Edits &edits);
+  void remember(const rig::Edits &edits);
+  void forgetUndo();                 // another patch
+  bool did(const rig::Edits &edits);  // a change on the board: false = not possible, and a message says why
   void sendEdits(bool all);
   void setRig(const QByteArray &json, const QByteArray &sequences);
   void askTool();
@@ -153,6 +183,27 @@ class Module : public QObject {
   rig::Rig rig_;
   rig::Edits edits_;      // changed here, not sent yet. A slider gives many: only the last value of each goes out
   int editsOut_ = 0;      // questions with edits that wait for their answer
+  // The sequencers walk on here between two answers of the module. pos = counts, with a fraction
+  struct Walk {
+    double pos = 0, rate = 0;  // rate = counts per ms, 0 = stands still
+    qint64 at = 0;             // when it was there, on time_
+    int sign = 1, steps = 1, dir = 0;
+  };
+  Walk walk_[2];
+  int stepNow_[2] = {-1, -1};
+  QElapsedTimer time_;
+  QTimer count_;
+  // Undo: what each change replaced. known_ is the patch as it was before the change
+  struct Step {
+    rig::Edits old;
+    std::set<std::string> loose;
+    qint64 when;
+  };
+  std::vector<Step> undo_;
+  std::unordered_map<std::string, std::string> known_;
+  std::set<std::string> knownLoose_;
+  QString rigName_;        // of the patch in rig_
+  bool template_ = false;  // the next patch we read is a template: Undo brings the old one back
   int editCount_ = 0, rev_ = 0;
   bool rigReady_ = false, modified_ = false;
 };

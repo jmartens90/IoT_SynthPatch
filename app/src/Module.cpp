@@ -1,5 +1,6 @@
 #include "Module.h"
 
+#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -7,6 +8,12 @@
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
+
+#include "sequencer.h"
+#include "templates.h"
+
+// The settings of this app that hold where the blocks of a patch are
+static QString placesKey(const QString &patch) { return "board/" + (patch.isEmpty() ? QStringLiteral("_") : patch); }
 
 Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
   connect(link_, &Link::status, this, [this](const QString &t) {
@@ -37,6 +44,10 @@ Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
       next();
     }
   });
+  time_.start();
+  count_.setSingleShot(true);
+  count_.setTimerType(Qt::PreciseTimer);
+  connect(&count_, &QTimer::timeout, this, &Module::countAlong);
   poll_.setInterval(1000);
   connect(&poll_, &QTimer::timeout, this, &Module::askLive);
   toolPoll_.setInterval(500);
@@ -61,6 +72,11 @@ void Module::drop() {
   emit toolChanged();
   ready_ = needCode_ = false;
   edits_.clear();
+  forgetUndo();
+  template_ = false;
+  count_.stop();
+  walk_[0] = walk_[1] = Walk();
+  stepNow_[0] = stepNow_[1] = -1;
   editsOut_ = 0;
   rigReady_ = false;
   rev_++;
@@ -178,12 +194,62 @@ void Module::addWifi(const QString &ssid, const QString &password) {
 // ---------------------------------------------------------------- live values
 void Module::askLive() {
   if (!ready_ || !queue_.isEmpty()) return;
-  ask("GET /api/status", [this](int status, const QByteArray &body) {
+  const qint64 asked = time_.elapsed();
+  ask("GET /api/status", [this, asked](int status, const QByteArray &body) {
     const QJsonObject o = QJsonDocument::fromJson(body).object();
     if (status != 200 || o.isEmpty()) return;  // keep the old values, the next second brings new ones
     live_ = o.toVariantMap();
+    syncWalk((asked + time_.elapsed()) / 2);  // the module read them somewhere between asking and now
     emit liveChanged();
   });
+}
+
+// The live values come once per second, a step of a sequencer takes a tenth of that. So we count along:
+// the module says where each sequencer is and how fast it goes, and in between this timer moves it.
+void Module::syncWalk(qint64 readAt) {
+  const QJsonObject seq = QJsonObject::fromVariantMap(live_["seq"].toMap());
+  const QJsonArray walks = seq["walk"].toArray();
+  for (int q = 0; q < 2; q++) {
+    Walk &w = walk_[q];
+    const QJsonArray a = walks.at(q).toArray();
+    if (a.size() < 5 || !seq["running"].toBool()) {
+      w = Walk();
+      // firmware before 3.55: only the step of that moment
+      stepNow_[q] = a.isEmpty() && seq["running"].toBool() ? seq[q ? "step2" : "step"].toInt(-1) : -1;
+      continue;
+    }
+    const double ms = a[2].toDouble();
+    const int sign = ms < 0 ? -1 : 1;
+    const double pos = sign * a[0].toDouble() + a[1].toDouble();
+    const double guess = w.pos + w.rate * double(readAt - w.at);
+    // Bluetooth is not always equally fast. A small difference is that, so follow it slowly
+    const bool close = w.rate > 0 && ms != 0 && sign == w.sign && std::abs(pos - guess) < 1;
+    w.pos = close ? guess + 0.25 * (pos - guess) : pos;
+    w.at = readAt;
+    w.rate = ms == 0 ? 0 : 1 / std::abs(ms);
+    w.sign = sign, w.steps = std::max(1, a[3].toInt()), w.dir = a[4].toInt();
+  }
+  emit walkChanged();
+  countAlong();
+}
+void Module::countAlong() {
+  double wait = 1e9;
+  bool moved = false;
+  for (int q = 0; q < 2; q++) {
+    const Walk &w = walk_[q];
+    if (w.rate <= 0) {
+      if (!live_["seq"].toMap()["walk"].toList().isEmpty() && stepNow_[q] >= 0) stepNow_[q] = -1, moved = true;
+      continue;
+    }
+    const double pos = w.pos + w.rate * double(time_.elapsed() - w.at), count = std::floor(pos);
+    const int step = Sequencer::position(int64_t(count) * w.sign, w.steps, uint8_t(w.dir));
+    if (step != stepNow_[q]) stepNow_[q] = step, moved = true;
+    wait = std::min(wait, (count + 1 - pos) / w.rate);
+  }
+  if (moved) emit walkChanged();
+  // no answer for a while: stop, don't show steps that we only guess
+  if (wait < 1e8 && time_.elapsed() - std::max(walk_[0].at, walk_[1].at) < 6000) count_.start(int(std::ceil(wait)) + 1);
+  else count_.stop();
 }
 
 // ---------------------------------------------------------------- patches
@@ -230,6 +296,11 @@ void Module::loadPatch(const QVariantMap &p) {
   const QByteArray where = preset >= 0 ? "/api/presets/load?i=" + QByteArray::number(preset)
                                        : "/api/patches/load?name=" + QUrl::toPercentEncoding(p["name"].toString());
   edits_.clear();  // of the patch we leave
+  forgetUndo();
+  editCount_++;       // an answer that is still on its way is about the old patch
+  rigReady_ = false;  // the board shows "Reading the patch" until the new one is in
+  rev_++;
+  emit rigChanged();
   ask("POST " + where, [this](int status, const QByteArray &body) {
     if (status != 200) return emit message(tr("Could not load that patch"));
     setPatches(body);  // the answer is the list again, with the new active one
@@ -249,13 +320,22 @@ void Module::savePatch(const QString &name) {
   sendEdits(true);  // what you changed a moment ago belongs in it too
   ask("POST /api/patches/save?name=" + QUrl::toPercentEncoding(clean), [this, clean](int status, const QByteArray &body) {
     if (status != 200) return emit message(body.isEmpty() ? tr("Could not save it") : QString::fromUtf8(body));
+    const QVariantMap where = places();
+    rigName_ = clean;
     setPatches(body);
+    if (!where.isEmpty()) setPlaces(where);  // the new name keeps the board as it is
     emit message(tr("Saved as %1").arg(clean));
   });
 }
 
 void Module::newPatch() {
   edits_.clear();
+  forgetUndo();
+  QSettings().remove(placesKey(QString()));
+  editCount_++;
+  rigReady_ = false;
+  rev_++;
+  emit rigChanged();
   ask("POST /api/patches/new", [this](int status, const QByteArray &body) {
     if (status != 200) return emit message(tr("Could not start a new patch"));
     setPatches(body);
@@ -291,6 +371,19 @@ void Module::setRig(const QByteArray &json, const QByteArray &sequences) {
   for (const QJsonObject &v : {o["values"].toObject(), QJsonDocument::fromJson(sequences).object()["values"].toObject()})
     for (auto it = v.begin(); it != v.end(); ++it) rig_.load(it.key().toStdString(), text(*it).toStdString());
   rig_.loaded();
+  const QString name = o["name"].toString();
+  if (name != rigName_ && !template_) forgetUndo();  // somebody loaded another patch on the module
+  rigName_ = name;
+  auto now = rig_.values();
+  if (template_) {
+    template_ = false;
+    Step step{{}, knownLoose_, 0};
+    for (const auto &k : known_)
+      if (now[k.first] != k.second) step.old.push_back(k);
+    undo_.push_back(std::move(step));
+  }
+  known_ = std::move(now);
+  knownLoose_ = rig_.loose();
   rigReady_ = true;
   rev_++;
   modified_ = o["modified"].toBool();
@@ -314,6 +407,50 @@ void Module::changed(const rig::Edits &all) {
     rev_++;
     emit rigChanged();
   }
+  remember(edits);
+  queueEdits(edits);
+}
+
+// For Undo. The change is in rig_ already, known_ still has the old values
+void Module::remember(const rig::Edits &edits) {
+  Step step{{}, knownLoose_, QDateTime::currentMSecsSinceEpoch()};
+  for (const auto &e : edits) {
+    std::string &old = known_[e.first];
+    const std::string now = rig_.value(e.first);
+    if (old != now) step.old.push_back({e.first, old}), old = now;
+  }
+  if (step.old.empty() && step.loose == rig_.loose()) return;
+  knownLoose_ = rig_.loose();
+  // a slider gives many small changes: together they are one step
+  if (!undo_.empty() && step.old.size() == 1 && step.loose == knownLoose_) {
+    Step &last = undo_.back();
+    if (last.old.size() == 1 && last.old[0].first == step.old[0].first && step.when - last.when < 1500) {
+      last.when = step.when;
+      return;
+    }
+  }
+  undo_.push_back(std::move(step));
+  if (undo_.size() > 50) undo_.erase(undo_.begin());
+}
+void Module::forgetUndo() {
+  undo_.clear();
+  knownLoose_.clear();
+  rig_.setLoose({});
+}
+void Module::undo() {
+  if (undo_.empty() || template_) return;
+  const Step step = std::move(undo_.back());
+  undo_.pop_back();
+  rig_.restore(step.old);
+  rig_.setLoose(step.loose);
+  knownLoose_ = step.loose;
+  for (const auto &e : step.old) known_[e.first] = e.second;
+  rev_++;
+  emit rigChanged();
+  queueEdits(step.old);
+}
+
+void Module::queueEdits(const rig::Edits &edits) {
   if (edits.empty()) return;
   editCount_++;
   for (const auto &e : edits) {
@@ -389,6 +526,71 @@ QVariantMap Module::curve(const QString &id) {
   for (const auto &p : c.parts)
     parts.append(QVariantMap{{"id", text(p.id)}, {"name", text(p.name)}, {"value", text(p.text)}, {"from", p.from}, {"to", p.to}});
   return {{"y", y}, {"lo", c.lo}, {"hi", c.hi}, {"parts", parts}, {"tint", text(rig_.tintOf(id.toStdString()))}};
+}
+
+// ---------------------------------------------------------------- the board
+QVariantList Module::nodes() {
+  QVariantList r;
+  for (const rig::Node &n : rig_.nodes())
+    r.append(QVariantMap{{"id", text(n.id)}, {"title", text(n.title)}, {"sub", text(n.sub)}, {"tint", text(n.tint)},
+                         {"curve", text(n.curve)}, {"in", n.in}, {"out", n.out}, {"depth", n.depth}, {"jack", n.jack}});
+  return r;
+}
+QVariantList Module::cables() {
+  QVariantList r;
+  for (const rig::Cable &c : rig_.cables())
+    r.append(QVariantMap{{"id", text(c.id)}, {"from", text(c.from)}, {"to", text(c.to)}, {"tint", text(c.tint)}});
+  return r;
+}
+QVariantList Module::kinds(bool all) {
+  QVariantList r;
+  for (const rig::Kind &k : rig::Rig::kinds())
+    if (all || k.simple) r.append(QVariantMap{{"what", text(k.what)}, {"name", text(k.name)}, {"about", text(k.about)}, {"tint", text(k.tint)}});
+  return r;
+}
+QVariantList Module::templates() {
+  QVariantList r;
+  for (const auto &t : templates::LIST) r.append(QVariantMap{{"name", t.name}, {"about", t.about}});
+  return r;
+}
+QVariantList Module::basics(const QString &node) { return tiles(rig_.basics(node.toStdString())); }
+QString Module::nodeTitle(const QString &id) { return id.isEmpty() ? QString() : text(rig_.nodeTitle(id.toStdString())); }
+QString Module::about(const QString &id) { return text(rig_.about(id.toStdString())); }
+
+bool Module::did(const rig::Edits &edits) {
+  if (!rig_.problem().empty()) {
+    emit message(text(rig_.problem()));
+    return false;
+  }
+  changed(edits);
+  if (edits.empty()) rev_++, emit rigChanged();  // only on the board: the module doesn't know about it
+  return true;
+}
+QString Module::add(const QString &what) { return did(rig_.add(what.toStdString())) ? text(rig_.newNode()) : QString(); }
+void Module::removeNode(const QString &id) { did(rig_.remove(id.toStdString())); }
+bool Module::plug(const QString &from, const QString &to) { return did(rig_.connect(from.toStdString(), to.toStdString())); }
+void Module::cut(const QString &cable) { did(rig_.cut(cable.toStdString())); }
+
+void Module::startTemplate(const QString &name) {
+  if (template_) return;
+  sendEdits(true);
+  editCount_++;
+  template_ = true;
+  ask("POST /api/patch/start?brief=1&t=" + QUrl::toPercentEncoding(name), [this](int status, const QByteArray &) {
+    if (status != 200) {
+      template_ = false;
+      return emit message(status == 403 || status == 404 ? tr("Templates need firmware 3.55 or newer on the module") : tr("Not possible now"));
+    }
+    rig_.setLoose({});
+    setPlaces({});
+    readPatch();
+  });
+}
+
+QVariantMap Module::places() const { return QSettings().value(placesKey(active_)).toMap(); }
+void Module::setPlaces(const QVariantMap &p) {
+  if (p.isEmpty()) QSettings().remove(placesKey(active_));
+  else QSettings().setValue(placesKey(active_), p);
 }
 
 // ---------------------------------------------------------------- the sequencers

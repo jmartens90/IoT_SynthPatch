@@ -43,12 +43,18 @@ class Sequencer {
     bool useSong = c.source == 1;
     if (useSong && !song) {  // Song chosen, but none loaded: silence
       for (auto &v : v_) v.gate = v.retrig = false;
+      playing_ = false;
       return;
     }
     uint8_t divIdx = useSong ? song->div : c.div;
     uint16_t div = patch::DIV_TICKS[divIdx < patch::DIV_COUNT ? divIdx : patch::DIV_DEFAULT];
     int steps = useSong ? song->steps : (c.steps < 1 ? 1 : (c.steps > longest(more) ? longest(more) : c.steps));
     const bool playing = clk.running() && follow(clk, div, in);
+    div_ = div;
+    steps_ = steps;
+    dir_ = play.direction;
+    playing_ = playing;
+    back_ = in.patched && in.reverse;
     int st = wait_ ? step_ < 0 ? 0 : step_ % steps : position(n_, steps, play.direction);
     // (counted, not compared: a sequence of 1 step also plays a new note every step)
     bool newStep = st != step_ || fired_;
@@ -82,6 +88,24 @@ class Sequencer {
     tick(clk, c, song, play, keyT, none);
   }
   int step() const { return step_; }
+  // v3.55 where it walks now, so that a screen far away can count along by itself: count `n` of a walk
+  // (position() makes a step of it), how far into that count (0..1), and ms per count.
+  // ms = 0: it stands still, below 0: it walks back.
+  struct Walk {
+    int64_t n = 0;
+    float phase = 0, ms = 0;
+    uint16_t steps = 1;
+    uint8_t dir = 0;
+  };
+  Walk walk(const TempoClock &clk) const {
+    Walk w;
+    w.n = n_;
+    w.steps = (uint16_t)steps_;
+    w.dir = dir_;
+    w.phase = clk.phase(div_);
+    if (playing_ && clk.bpm() > 0) w.ms = (back_ ? -1 : 1) * 60000.0f / 24 * div_ / clk.bpm();
+    return w;
+  }
   uint8_t note(int k = 0) const {  // MIDI note, transposed
     int n = v_[k].raw + t_;
     return (uint8_t)(n < 0 ? 0 : n > 127 ? 127 : n);
@@ -184,6 +208,10 @@ class Sequencer {
   float late_ = 0;
   bool wait_ = false, first_ = false, fired_ = false, runWas_ = true, resetWas_ = false;
   int step_ = -1;
+  uint16_t div_ = 6;  // of the last tick, for walk()
+  int steps_ = 1;
+  uint8_t dir_ = 0;
+  bool playing_ = false, back_ = false;
   int t_ = 0;  // transpose now
   Voice v_[2];
 };

@@ -418,7 +418,13 @@ static void handleStatus() {
          ",\"run_in\":" + String(ml.seqRunIn) + ",\"keys\":" + String(ml.keysDown) +
          ",\"pedal\":" + String(ml.pedal ? "true" : "false") +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
-         ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
+         ",\"ext\":" + String(ml.clockExt ? "true" : "false") + ",\"walk\":[";
+    // v3.55 [count, how far into it, ms per count, steps, direction]: the app counts along between two answers
+    for (int q = 0; q < 2; q++) {
+      const Sequencer::Walk &w = ml.walk[q];
+      j += String(q ? ",[" : "[") + String((long)w.n) + "," + String(w.phase, 2) + "," + String(w.ms, 2) + "," + String(w.steps) + "," + String(w.dir) + "]";
+    }
+    j += "]}";
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
     j += ",\"cv\":[";
     for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);

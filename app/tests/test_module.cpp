@@ -100,6 +100,57 @@ int main(int argc, char **argv) {
     m.readBay();  // it comes back from the module
     CHECK(until([&] { return m.grid("patchrules")[0].toMap()["title"] == "Gate 3 goes on"; }));
 
+    // the board: build something, undo all of it, and the module has what it had
+    {
+      load("Vinyl Pad");
+      CHECK(until([&] { return m.active() == "Vinyl Pad" && m.rigReady() && !m.canUndo() && !m.cables().isEmpty(); }));
+      const QVariantList was = m.cables(), nodes = m.nodes();
+      m.cut(was[0].toMap()["id"].toString());
+      CHECK(m.cables().size() == was.size() - 1 && m.canUndo());
+      const QString keys = m.add("button");
+      CHECK(!keys.isEmpty());
+      said.clear();
+      CHECK(!m.plug(keys, "va") && said.contains("needs notes"));
+      CHECK(m.plug(keys, "j8"));
+      for (int k = 0; k < 20; k++) m.slide("out1.attack_ms", k / 20.0);  // one step together
+      int steps = 0;
+      while (m.canUndo()) m.undo(), steps++;
+      CHECK(steps == 4 && m.cables() == was && m.nodes() == nodes);
+      t.restart();
+      while (t.elapsed() < 700) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+      m.readPatch();
+      const int rev = m.rev();
+      CHECK(until([&] { return m.rev() != rev; }) && m.cables() == was && m.nodes() == nodes);
+
+      m.setPlaces({{"m1", QVariantList{0.5, 0.25}}});
+      m.startTemplate("Empty");
+      CHECK(until([&] { return m.cables().isEmpty() && m.canUndo(); }) && m.places().isEmpty());
+      m.undo();
+      CHECK(m.cables() == was && !m.canUndo());
+      m.startTemplate("Two MIDI voices");
+      CHECK(until([&] { return m.nodes().size() == 4 && m.cables().size() == 6; }));
+      m.newPatch();
+      CHECK(until([&] { return m.nodes().isEmpty() && m.rigReady() && !m.canUndo(); }));
+      CHECK(Module::kinds(false).size() == 8 && Module::kinds(true).size() > 16 && Module::templates().size() == 8);
+    }
+
+    // the sequencer counts along between two answers: every step once, 250 ms each
+    {
+      m.run(true);
+      CHECK(until([&] { return m.walk()[0].toInt() >= 0; }));
+      std::vector<int> seen;
+      auto c = QObject::connect(&m, &Module::walkChanged, [&] {
+        const int s = m.walk()[0].toInt();
+        if (seen.empty() || seen.back() != s) seen.push_back(s);
+      });
+      t.restart();
+      while (t.elapsed() < 3000) QCoreApplication::processEvents(QEventLoop::AllEvents, 5);
+      QObject::disconnect(c);
+      CHECK(seen.size() >= 11 && seen.size() <= 14);
+      for (size_t k = 1; k < seen.size(); k++) CHECK(seen[k] == (seen[k - 1] + 1) % 16);
+      CHECK(m.walk()[1].toInt() == -1);
+    }
+
     // the notes of a sequencer go there and back
     t.restart();
     while (t.elapsed() < 700) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);

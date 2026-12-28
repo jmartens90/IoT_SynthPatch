@@ -169,7 +169,9 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
  <p class="hint">Sliders: drag or click (Shift = fine), mouse wheel, double-click to type a value. Every change plays at once; "Save" keeps it in the patch.</p>
 </section>
 <section id="cables">
- <h2>Laid out like the module: buttons and gate jacks on top, CV and V/oct jacks at the bottom. Software modules go in between.</h2>
+ <h2>Laid out like the module: buttons and gate jacks on top, CV and V/oct jacks at the bottom. In between you put the modules you want.</h2>
+ <div class="row" style="margin:12px 0 4px"><button id="undoBtn" onclick="undo()" disabled title="Ctrl+Z">Undo</button><button onclick="startTpl('Empty')">Clear</button>
+  <select id="tplSel" title="takes everything out and puts a ready start in" onchange="if(this.value)startTpl(this.value);this.value=''"></select></div>
  <div class="palette" id="palette"></div>
  <p class="hint small">Drag a function from this bar into the space (or click it) to add a module. Drag a module's title to move it, click it to set it up.
  Drag from an output (a dot on the right or bottom of a block) to an input to patch a cable; click a cable to change or remove it.
@@ -184,7 +186,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 <section id="patches">
  <div class="row" style="margin-top:12px"><input id="newName" placeholder="name" style="width:180px"> <select id="newCat" title="type"></select> <select id="newSty" title="patching style"></select>
   <button class="pri" onclick="save($('newName').value,$('newCat').value,$('newSty').value)">Save current as</button>
-  <button onclick="newPatch()">New (default voice)</button>
+  <button onclick="newPatch()">New (empty)</button>
   <button onclick="dlAll()">Download all</button>
   <label class="hint">Upload patch files <input type="file" id="up" multiple accept=".txt" style="width:auto"></label></div>
  <div class="setl"><b>Patch list</b> <span class="hint">The Next patch and Previous patch buttons walk through this list in this order. Empty = through all patches.</span>
@@ -245,13 +247,35 @@ const NN=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'],note=n=>NN[n%12]
 let V={},C={},P={},S={};
 const opts=(list,start=0,sel)=>list.map((t,i)=>t===null?'':`<option value="${i+start}"${i+start==sel?' selected':''}>${t}</option>`).join('');
 // ---------------------------------------------------------------- talking to the module
-async function send(q){const r=await fetch('/api/patch?'+q,{method:'POST'});if(!r.ok){toast(await r.text());return}P=await r.json();V=P.values;head();}
+async function send(q){const r=await fetch('/api/patch?'+q,{method:'POST'});if(!r.ok){toast(await r.text());return}P=await r.json();V=P.values;keepUndo();head();}
+// v3.55 Undo. SH = the values as they were after the last change. Every answer of the module is compared
+// with it, so whatever changed (one value or a whole template) goes on the pile as its old values.
+let SH=null,UN=[],UT=0,POSH='{}',UNB=false;
+const same=(a,b)=>a===b||String(a)===String(b);
+function undoPush(v,k){UN.push({v,p:POSH,k});if(UN.length>50)UN.shift();UT=Date.now();undoBtn();}
+function keepUndo(){const o={};if(SH&&!UNB)for(const k in V)if(!same(V[k],SH[k])&&SH[k]!==undefined)o[k]=SH[k];SH={...V};
+ if(!Object.keys(o).length)return;const l=UN[UN.length-1];
+ if(l&&!Object.keys(l.v).length&&Date.now()-UT<3000)l.v=o;else undoPush(o);POSH=JSON.stringify(NPOS);}  // adding a module = a place and values: one step
+function slideUndo(k,v){if(!SH)return;const l=UN[UN.length-1];if(l&&l.k==k&&Date.now()-UT<1500)UT=Date.now();else undoPush({[k]:SH[k]},k);SH[k]=v;}  // one move of a slider = one step
+function posUndo(){const n=JSON.stringify(NPOS);if(n!=POSH){undoPush({});POSH=n;}}
+function undoReset(){SH={...V};UN=[];POSH=JSON.stringify(NPOS);undoBtn();}
+function undoBtn(){const b=$('undoBtn');if(b)b.disabled=!UN.length;}
+async function undo(){const u=UN.pop();if(!u||UNB)return;UNB=true;
+ try{NPOS=JSON.parse(u.p);POSH=u.p;localStorage.setItem('npos',u.p);const e=Object.entries(u.v);for(let i=0;i<e.length;i+=40)await setMany(Object.fromEntries(e.slice(i,i+40)));}finally{UNB=false;}
+ $('pop').style.display='none';SEL=null;undoBtn();render();}
+let TPL=[];
+async function startTpl(t){const r=await fetch('/api/patch/start?t='+encodeURIComponent(t),{method:'POST'});if(!r.ok)return toast(await r.text());
+ P=await r.json();V=P.values;const old=POSH;NPOS={};POSH=old;keepUndo();POSH='{}';localStorage.setItem('npos','{}');AP={};SEL=null;head();$('pop').style.display='none';render();
+ toast(t=='Empty'?'Everything is out. Undo brings it back':t+': '+(TPL.find(x=>x.name==t)||{about:''}).about);}
+async function loadTpl(){try{TPL=await (await fetch('/api/templates')).json();}catch(e){TPL=[];}
+ $('tplSel').innerHTML='<option value="">Start with a template&hellip;</option>'+TPL.filter(t=>t.name!='Empty').map(t=>`<option value="${t.name}" title="${t.about}">${t.name}</option>`).join('');}
+addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key=='z'&&location.hash=='#cables'&&!/INPUT|TEXTAREA/.test(e.target.tagName)){e.preventDefault();undo();}});
 const setv=(k,v)=>send(encodeURIComponent(k)+'='+encodeURIComponent(v));
 const setMany=o=>send(Object.entries(o).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&'));
 // While a knob turns: collect the values and send them together, at most every 100 ms and never two
 // requests at once. brief=1 (v3.24.4): the module only answers "ok", not the whole patch (6 KB).
 let pend={},pendT=0;
-function queueSet(k,v){pend[k]=v;V[k]=v;if(!pendT)pendT=setTimeout(flush,100);}
+function queueSet(k,v){pend[k]=v;V[k]=v;slideUndo(k,v);if(!pendT)pendT=setTimeout(flush,100);}
 async function flush(){const o=pend;pend={};let e='';
  try{const r=await fetch('/api/patch?brief=1&'+Object.entries(o).map(([k,v])=>encodeURIComponent(k)+'='+encodeURIComponent(v)).join('&'),{method:'POST'});if(!r.ok)e=await r.text();}catch(x){e='no answer from the module';}
  if(e)toast(e);else if(!P.modified){P.modified=true;head();}
@@ -604,7 +628,6 @@ const amtText=x=>(x.amount>0?'+':'')+(Math.abs(x.amount)>=100?Math.round(x.amoun
 // Ports: {id, x, y, dir: 'out'|'in', kind: 'trig'|'pitch'|'mod'|'modin'|'trigin'|'vin'|'jack', ...}
 const PORTS={};let DRAG=null,SEL=null;
 const NS='http://www.w3.org/2000/svg';
-function blk(x,y,w,title,lines,col){const h=30+lines*24;return `<g class="blk"><rect class="b" x="${x}" y="${y}" width="${w}" height="${h}"/><rect x="${x}" y="${y}" width="${w}" height="3" fill="${col}"/><text class="t" x="${x+10}" y="${y+20}">${title}</text></g>`;}
 function port(id,x,y,dir,kind,label,extra){PORTS[id]=Object.assign({id,x,y,dir,kind},extra||{});
  const tx=dir=='out'?x-12:x+12,anchor=dir=='out'?'end':'start';
  return `<g class="port" data-p="${id}"><text x="${tx}" y="${y+4}" text-anchor="${anchor}">${label}</text><circle class="o" cx="${x}" cy="${y}" r="7"/><circle cx="${x}" cy="${y}" r="3" style="fill:var(--panel2)"/><circle id="pl_${id}" cx="${x}" cy="${y}" r="2" fill="none"/></g>`;}
@@ -615,21 +638,43 @@ function port(id,x,y,dir,kind,label,extra){PORTS[id]=Object.assign({id,x,y,dir,k
 // The drawing always fills the window (v3.24.4): its height is fixed (1120 units, scaled to the window
 // height) and its width PW follows from the shape of the window, so a wide screen gives more room.
 let PW=1240;
-const COLX=i=>330+i*(PW-420)/7;  // the 8 panel columns, spread over the width
-const WS={x0:260,y0:200,x1:1230,y1:880};  // the free space for modules (x1 follows PW)
+const COLX=i=>72+i*(PW-144)/7;  // the 8 panel columns, spread over the width
+const WS={x0:10,y0:200,x1:1230,y1:880};  // the free space for modules (x1 follows PW)
 function fitPatch(sv,H){const w=sv.clientWidth||1240,h=Math.max(780,innerHeight-60);PW=Math.max(1240,Math.round(w*H/h));WS.x1=PW-10;}
 let NPOS=JSON.parse(localStorage.getItem('npos')||'{}');
 const NW=260;  // module width in the editor
 const defPos=i=>i=='q'?{x:WS.x0+20,y:WS.y0+290}:({x:WS.x0+20+(i%3)*Math.floor((WS.x1-WS.x0)/3),y:WS.y0+10+Math.floor(i/3)*140});
 let AP={};  // blocks that were never dragged: placed where there is room, see place()
 // A position saved on a wider window is pulled back inside this one
-const nodePos=id=>{const p=NPOS[id]||AP[id]||defPos(id[0]=='q'?'q':id[0]=='p'?10:id=='s2'?11:id=='s1'?9:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
+const nodePos=id=>{const p=NPOS[id]||AP[id]||defPos(id[0]=='q'?'q':id[0]=='p'?10:id=='s2'?11:id=='s1'?9:FXB[id]?0:+id.slice(1));return {x:Math.min(WS.x1-NW-20,p.x),y:p.y};};  // id: 'm0'..'m7' = module, 's1' 's2' = sequencer, 'p0' = samples
+// v3.55 MIDI in, the clock, pitch hold and the note gates were always there. Now they are blocks like the
+// others: shown when a cable uses them or when you added them. t = their triggers, s = their sources.
+const midiRows=()=>[...[1,2,3,4].flatMap(n=>{const t=[8,9,72,73][n-1],v=[1,2,7,8][n-1],s=[42,43,46,47][n-1];
+  return n<=+V['midi.voices']||trigUsed(t)||srcUsed(s)||voctUsed(v)?[['m'+n+'g','trig',`Voice ${n} gate`,{trig:t}],['m'+n+'p','pitch',`Voice ${n} pitch`,{voct:v,src:s,mv:n}]]:[];}),
+ ['mag','trig','Any note',{trig:10}],['mv1','mod','Velocity',{src:11}],['mmw','mod','Mod wheel',{src:10}],['mpb','mod','Pitch bend',{src:13}],
+ ...[0,1,2,3].filter(k=>srcUsed(48+k)).map(k=>['cc'+k,'mod','',{src:48+k}]),...(mods().some(x=>x.src==1)?[['mcc','mod','CC (set on the cable)',{src:1}]]:[])];
+const clkRows=()=>[['clk','Clock',11],['cdb','Downbeat',63],...[0,1,2,3].map(k=>['co'+k,'',80+k]),...[['cd0','4 bars',64],['cd1','1/2',65],['cd2','1/4',66],['cd3','1/8',67],['cd4','1/16',68],['cd5','1/32',69],['cd6','1/8 triplet',70],['cd7','1/16 triplet',71]].filter(p=>trigUsed(p[2]))];
+const voctUsed=v=>+V['voct.a']==v||+V['voct.b']==v,GIN=['gatein.clock','gatein.reset','gatein.run'];
+const FXB={I0:{n:'MIDI in',c:'--gate',t:[8,9,10,72,73],s:[1,10,11,12,13,42,43,44,45,46,47,48,49,50,51],v:[1,2,7,8],h:()=>68+24*midiRows().length,say:'drag "Voice 1 pitch" to a V/oct jack and "Voice 1 gate" to an envelope'},
+ K0:{n:'Clock',c:'--clk',t:[11,...Array.from({length:9},(_,k)=>63+k),80,81,82,83],s:[],v:[],h:()=>40+24*clkRows().length,say:'drag an output to a trigger, choose how often on the block'},
+ G0:{n:'V/oct note gates',c:'--pitch',t:[14,15],s:[],v:[],h:()=>92,say:'high while the note on that V/oct jack plays, whoever plays it'},
+ H0:{n:'Pitch hold',c:'--pitch',t:[],s:[],v:[],h:()=>68,say:'keeps your oscillator in tune, for a V/oct jack that nothing else plays'}};
+const fxShown=id=>{const b=FXB[id];return !!NPOS[id+'on']||b.t.some(trigUsed)||b.s.some(srcUsed)||b.v.some(voctUsed)||(id=='K0'&&GIN.some(k=>+V[k]));};
+function addFx(id,x,y){if(fxShown(id))return toast(`${FXB[id].n} is already here`);NPOS[id+'on']=1;
+ if(x!==undefined)NPOS[id]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-nodeH(id),y-20))};keepPos();render();toast(`${FXB[id].n} added: ${FXB[id].say}`);}
+// Takes out every cable that comes from these triggers and sources
+async function removeFx(id){const b=FXB[id],o={},g=t=>b.t.includes(+t);delete NPOS[id+'on'];delete NPOS[id];
+ N8.forEach(i=>{if(usesTrig(val(i,'mode'))&&val(i,'mode')!=M.MPIT&&g(val(i,'gate')))o[K(i,'gate')]=NOTRIG;if(g(val(i,'retrig')-1))o[K(i,'retrig')]=0;if(val(i,'op')!=9&&g(val(i,'inb')))o[K(i,'inb')]=NOTRIG;const k=`pad${i+1}.trig`;if(g(V[k]))o[k]=isPly(i)?NOTRIG:i;});
+ TIN.forEach(x=>{if(g(V[x.k]))o[x.k]=NOTRIG;});mods().forEach(x=>{if(b.s.includes(x.src))o[`mod${x.n}.src`]=0;});pinClear(o,b.s);jackClear(o,b.t,b.s);
+ ['voct.a','voct.b'].forEach(k=>{if(b.v.includes(+V[k]))o[k]=0;});if(id=='K0')GIN.forEach(k=>o[k]=0);keepPos();if(Object.keys(o).length)await setMany(o);closePop();}
+function fxPop(ev,id){if(DRAG||Date.now()-dragEnd<300)return;const p=id=='I0'?midiPanel():id=='K0'?clockPanel():'';
+ pop(ev,`<div style="width:300px">${p?p.replace('style="','style="border:none;background:none;width:auto;'):`<b>${FXB[id].n.toUpperCase()}</b><p class="hint small">${id=='G0'?'High while a note plays on that V/oct jack, whoever plays it: MIDI, a sequencer or a module.':'Measures the oscillator on the audio in and corrects its V/oct a little, so it stays on its note. Turn it on under Menu, Tuning, Pitch hold on the module.'}</p>`}<div class="row"><button class="bad" onclick="removeFx('${id}')">Remove ${FXB[id].n}</button></div></div>`);}
 const drumMod=()=>N8.findIndex(i=>val(i,'mode')==M.DRUM);  // the first Drums module also has an output per drum
-const nodeH=id=>id[0]=='x'?92:id[0]=='c'?236:id[0]=='k'?212:id[0]=='u'||id[0]=='s'?140:id[0]=='q'?282:id[0]=='p'?44+24*Math.max(1,8-plys().length):id=='m'+drumMod()?128:92;
+const nodeH=id=>FXB[id]?FXB[id].h():id[0]=='x'?92:id[0]=='c'?236:id[0]=='k'?212:id[0]=='u'||id[0]=='s'?140:id[0]=='q'?282:id[0]=='p'?44+24*Math.max(1,8-plys().length):id=='m'+drumMod()?128:92;
 // The two sequencers are blocks in the editor too: shown when something uses them, or when added
 const seqUsed=n=>trigUsers(11+n).length>0||seqJacks(n).length>0||tinUsed('s'+n)||tinUsers(11+n).length>0||srcUsed(39+n)||(n==2&&!!+V['seq2.on'])||N8.some(i=>V[`pad${i+1}.file`]&&+V[`pad${i+1}.trig`]==11+n)||(n==1&&N8.some(i=>val(i,'mode')==M.SEQP));
 const seqShown=n=>seqUsed(n)||!!NPOS['s'+n+'on'];
-const keepPos=()=>localStorage.setItem('npos',JSON.stringify(NPOS));
+const keepPos=()=>{localStorage.setItem('npos',JSON.stringify(NPOS));posUndo();};
 function addSeq(x,y){const n=!seqShown(1)?1:!seqShown(2)?2:0;if(!n)return toast('Both sequencers are already here');NPOS['s'+n+'on']=1;
  if(x!==undefined)NPOS['s'+n]={x:Math.max(WS.x0,Math.min(WS.x1-NW-20,x-NW/2)),y:Math.max(WS.y0,Math.min(WS.y1-140,y-20))};keepPos();
  if(n==2)setv('seq2.on',1).then(render);else render();toast(`Sequencer ${n} added: drag its gate and pitch to where you want them, click it to edit the steps`);}
@@ -670,13 +715,13 @@ function distFill(){const c='var(--pitch)',on=+V['dist.on'],pc=(k,l,min=0)=>knob
   <div class="row"><button class="bad" onclick="removeDist()">Remove distortion</button></div>`}</div>`;initKnobs($('pop'));}
 function distPop(ev){if(DRAG||Date.now()-dragEnd<300)return;pop(ev,'<div style="width:330px;height:330px"></div>');distFill();}
 // The modules, in groups by what they do
-const PAL=[['Sources',[['c0','MIDI CC'],['k0','MIDI keys + program'],[M.MPIT,'MIDI pitch'],[M.NOISE,'Noise'],[M.FIX,'Fixed voltage']]],
+const PAL=[['Sources',[['I0','MIDI in'],['c0','MIDI CC'],['k0','MIDI keys + program'],[M.MPIT,'MIDI pitch'],[M.NOISE,'Noise'],[M.FIX,'Fixed voltage']]],
  ['Modulation',[[M.LFOG,'LFO'],[M.ENV,'Envelope'],[M.SH,'Sample & hold']]],
- ['Rhythm',[['seq','Sequencer'],['dsq','Drum sequencer'],[M.SEQP,'Seq pitch'],[M.CLK,'Clock out'],[M.EUC,'Euclid rhythm'],[M.DRUM,'Drum pattern']]],
+ ['Rhythm',[['K0','Clock'],['seq','Sequencer'],['dsq','Drum sequencer'],[M.SEQP,'Seq pitch'],[M.CLK,'Clock out'],[M.EUC,'Euclid rhythm'],[M.DRUM,'Drum pattern']]],
  ['Sound',[['ply','Sample player'],['smp','Drum samples'],['x0','Distortion']]],
- ['Utilities',[[M.LOGIC,'Logic gate'],[M.QUANT,'Quantizer'],[M.WOB,'Wobble'],[M.GATE,'Gate copy']]]];
-const PALC={seq:'var(--clk)',dsq:'var(--clk)',smp:'var(--pitch)',ply:'var(--pitch)',x0:'var(--pitch)',c0:'var(--gate)',k0:'var(--gate)'};
-function palAdd(d,x,y){return d=='x0'?addDist(x,y):d=='seq'?addSeq(x,y):d=='smp'?addSmp(x,y):d=='ply'?addPlayer(x,y):d=='dsq'?addDrums(x,y):d=='c0'||d=='k0'?addMidi(d,x,y):+d?addModule(+d,x,y):0;}
+ ['Utilities',[[M.LOGIC,'Logic gate'],[M.QUANT,'Quantizer'],[M.WOB,'Wobble'],[M.GATE,'Gate copy'],['G0','V/oct note gates'],['H0','Pitch hold']]]];
+const PALC={I0:'var(--gate)',K0:'var(--clk)',G0:'var(--pitch)',H0:'var(--pitch)',seq:'var(--clk)',dsq:'var(--clk)',smp:'var(--pitch)',ply:'var(--pitch)',x0:'var(--pitch)',c0:'var(--gate)',k0:'var(--gate)'};
+function palAdd(d,x,y){return FXB[d]?addFx(d,x,y):d=='x0'?addDist(x,y):d=='seq'?addSeq(x,y):d=='smp'?addSmp(x,y):d=='ply'?addPlayer(x,y):d=='dsq'?addDrums(x,y):d=='c0'||d=='k0'?addMidi(d,x,y):+d?addModule(+d,x,y):0;}
 function drawPalette(){const p=$('palette');if(!p)return;p.innerHTML=PAL.map(([g,l])=>`<div class="pg"><b>${g}</b>${l.map(([m,t])=>`<span draggable="true" style="--c:${PALC[m]||MHEX[m]}" data-m="${m}" onclick="palAdd('${m}')">+ ${t}</span>`).join('')}</div>`).join('');
  p.querySelectorAll('span').forEach(e=>e.addEventListener('dragstart',ev=>ev.dataTransfer.setData('text/plain',e.dataset.m)));}
 const isPly=i=>!!+V[`pad${i+1}.solo`],plys=()=>N8.filter(isPly);  // pads with a block of their own, the sample players
@@ -719,15 +764,19 @@ async function addModule(m,x,y){const sw=m==M.LFO||m==M.LFOG||m==M.SH||m==M.NOIS
 async function removeModule(i){const nm=mName(i),o={[K(i,'mode')]:0,[K(i,'gate')]:i};const gone=x=>x.to==i||x.src==14+i||x.src==2+i;mods().filter(gone).forEach(x=>{o[`mod${x.n}.src`]=0;if(!mods().some(y=>shIn(y,x.to)&&!gone(y)))shFree(x.to,o);});N8.forEach(j=>{if(j!=i&&[16+i,24+i,42+i].includes(val(j,'gate')))o[K(j,'gate')]=NOTRIG;});N8.forEach(j=>{if(val(j,'jack')==i&&j!=i)o[K(j,'jack')]=8;});TIN.forEach(x=>{if([16+i,24+i,42+i].includes(+V[x.k]))o[x.k]=NOTRIG;});N8.forEach(j=>{const k=`pad${j+1}.trig`;if([16+i,24+i,42+i].includes(+V[k]))o[k]=isPly(j)?NOTRIG:j;});pinClear(o,[2+i,14+i]);jackClear(o,[16+i,24+i,42+i],[2+i,14+i]);['voct.a','voct.b'].forEach(k=>{if(+V[k]==9+i)o[k]=0;});N8.forEach(j=>{if(j!=i&&val(j,'op')!=9&&[16+i,24+i,42+i].includes(val(j,'inb')))o[K(j,'inb')]=NOTRIG;if(j!=i&&[17+i,25+i,43+i].includes(val(j,'retrig')))o[K(j,'retrig')]=0;});if(val(i,'jack')==8)o[K(i,'jack')]=i;
  await setMany(o);closePop();toast(`${nm} removed`);}
 // v3.26: every block that is shown and has no place yet gets the first free spot, so they never lie on each other
-function place(){const ids=[...[1,2].filter(seqShown).map(n=>'s'+n),...(dseqUsed()?['q0']:[]),...(smpShown()?['p0']:[]),...(+V['dist.on']?['x0']:[]),...(ccShown()?['c0']:[]),...(keyShown()?['k0']:[]),...plys().map(i=>'u'+i),...N8.filter(i=>val(i,'mode')).map(i=>'m'+i)];
+function place(){const ids=[...Object.keys(FXB).filter(fxShown),...[1,2].filter(seqShown).map(n=>'s'+n),...(dseqUsed()?['q0']:[]),...(smpShown()?['p0']:[]),...(+V['dist.on']?['x0']:[]),...(ccShown()?['c0']:[]),...(keyShown()?['k0']:[]),...plys().map(i=>'u'+i),...N8.filter(i=>val(i,'mode')).map(i=>'m'+i)];
  for(const k in AP)if(!ids.includes(k)||NPOS[k])delete AP[k];
  const at=ids.filter(k=>NPOS[k]||AP[k]).map(k=>({...nodePos(k),h:nodeH(k)}));
  for(const k of ids){if(NPOS[k]||AP[k])continue;const h=nodeH(k);
-  spot:for(let y=WS.y0+10;y+h<=WS.y1;y+=16)for(let x=WS.x0+40;x+NW<=WS.x1-20;x+=NW/4)
-   if(at.every(b=>x>=b.x+NW+50||x+NW+50<=b.x||y>=b.y+b.h+16||y+h+16<=b.y)){AP[k]={x,y};at.push({x,y,h});break spot;}}}
+  // sources down the left side, the modules in the columns beside them
+  const src=!'mupx'.includes(k[0]),spots=[],X=[];for(let x=WS.x0+20;x+NW<=WS.x1-20;x+=NW/4)X.push(x);
+  if(src)for(const x of X)for(let y=WS.y0+10;y+h<=WS.y1;y+=16)spots.push([x,y]);
+  else for(const far of [1,0])for(let y=WS.y0+10;y+h<=WS.y1;y+=16)for(const x of X)if(!far||x>=WS.x0+NW+80)spots.push([x,y]);
+  const p=spots.find(([x,y])=>at.every(b=>x>=b.x+NW+50||x+NW+50<=b.x||y>=b.y+b.h+16||y+h+16<=b.y));
+  if(p){AP[k]={x:p[0],y:p[1]};at.push({x:p[0],y:p[1],h});}}}
 function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h='<defs></defs>';const H=1120;fitPatch(sv,H);place();
  // ---- the panel: top row (buttons, gate jacks)
- h+=`<rect class="panelrow" x="${COLX(0)-60}" y="6" width="${COLX(7)-COLX(0)+120}" height="170" rx="3"/><text x="${COLX(0)-50}" y="24" class="small" style="fill:var(--dim);letter-spacing:2px">BUTTONS</text><text x="${COLX(0)-50}" y="100" class="small" style="fill:var(--dim);letter-spacing:2px">GATE IN</text>`;
+ h+=`<rect class="panelrow" x="${COLX(0)-60}" y="6" width="${COLX(7)-COLX(0)+120}" height="170" rx="3"/><text x="${COLX(0)-50}" y="24" class="small" style="fill:var(--dim);letter-spacing:2px">BUTTONS</text>`;
  // the function under a button or next to a gate's name; clicking opens a menu to change it
  const fnText=(k,skip)=>{const f=+V[k+'.func'],n=+V[k+'.semis'];return f==skip?'':FN_SHORT(f)+(isTr(f)?' '+(n>0?'+':'')+n:'');};
  for(let b=0;b<8;b++){const x=COLX(b),fn=fnText('btn'+(b+1),-1);
@@ -736,25 +785,18 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
   h+=port('bt'+b,x,82,'out','trig','',{trig:34+b,src:24+b});}
  for(let g=0;g<8;g++){const x=COLX(g);const gf=fnText('gate'+(g+1),11);h+=`<g class="ctl" style="cursor:pointer" onclick="ctlPop(event,'gate${g}')"><text x="${x}" y="114" text-anchor="middle" style="font-size:${gf.length>8?9:11}px;fill:var(--txt)">GATE ${g+1}${gf?`<tspan style="fill:var(--dim)"> ${gf}</tspan>`:''}</text>
   <circle cx="${x}" cy="134" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/></g>`;h+=port('g'+g,x,160,'out','trig','',{trig:g,gate:g,src:32+g});}
- // ---- software sources (left column)
- const X0=16,W0=200,PX=X0+W0;let y=200;
- // v3.38: the CC outputs and four of the clock outputs have a menu. The single "CC" output and the fixed
- // note lengths of before are only drawn while a patch still uses them.
- const mr=[['m1g','trig','Voice 1 gate',{trig:8}],['m2g','trig','Voice 2 gate',{trig:9}],['mag','trig','Any note',{trig:10}],['m1p','pitch','Voice 1 pitch',{voct:1,src:42,mv:1}],['m2p','pitch','Voice 2 pitch',{voct:2,src:43,mv:2}],
-  ...(+V['midi.voices']>3?[['m3g','trig','Voice 3 gate',{trig:72}],['m4g','trig','Voice 4 gate',{trig:73}],['m3p','pitch','Voice 3 pitch',{voct:7,src:46,mv:3}],['m4p','pitch','Voice 4 pitch',{voct:8,src:47,mv:4}]]:[]),
-  ['mmw','mod','Mod wheel',{src:10}],['mv1','mod','Velocity 1',{src:11}],['mpb','mod','Pitch bend',{src:13}],...[0,1,2,3].map(k=>['cc'+k,'mod','',{src:48+k}]),...(mods().some(x=>x.src==1)?[['mcc','mod','CC (set on the cable)',{src:1}]]:[])];
- h+=blk(X0,y,W0,'MIDI IN',mr.length+1,'var(--gate)')+`<text x="${X0+10}" y="${y+42}" class="small" style="fill:var(--dim)">channel</text>`+fsel(X0+90,y+38,90,'MIDI channel','midi.channel',opts(['all',...Array.from({length:16},(_,k)=>k+1)],0,+V['midi.channel']));
- mr.forEach((p,k)=>{const yy=y+62+k*24;h+=port(p[0],PX,yy,'out',p[1],p[2],p[3]);if(p[0].match(/^cc\d/))h+=lsel(X0+50,yy,134,'which CC','midi.cc'+(+p[0][2]+1),'cc');});y+=54+mr.length*24+12;
- const cr=[['clk','Clock',11],['cdb','Downbeat',63],...[0,1,2,3].map(k=>['co'+k,'',80+k]),...[['cd0','4 bars',64],['cd1','1/2',65],['cd2','1/4',66],['cd3','1/8',67],['cd4','1/16',68],['cd5','1/32',69],['cd6','1/8 triplet',70],['cd7','1/16 triplet',71]].filter(p=>trigUsed(p[2]))];
- h+=blk(X0,y,W0,'CLOCK',cr.length,'var(--clk)');
- cr.forEach((p,k)=>{const yy=y+38+k*24;h+=port(p[0],PX,yy,'out','trig',p[1],{trig:p[2]});if(p[0].slice(0,2)=='co')h+=fsel(X0+94,yy,90,'how often','clock.out'+(+p[0][2]+1),opts(C['out.div'],0,+V['clock.out'+(+p[0][2]+1)]));});
- // its inputs take a gate jack
- [['gck','clock in','gatein.clock'],['grs','reset','gatein.reset'],['grn','run','gatein.run']].forEach((p,k)=>h+=port(p[0],X0,y+38+k*24,'in','gin',p[1],{key:p[2]}));y+=30+cr.length*24+12;
- h+=blk(X0,y,W0,'PITCH HOLD',1,'var(--pitch)');h+=port('ph',PX,y+38,'out','pitch','Hold (tuner)',{voct:0});y+=30+24+12;
- h+=blk(X0,y,W0,'V/OCT NOTE GATES',2,'var(--pitch)');h+=port('vag',PX,y+38,'out','trig','V/oct A gate',{trig:14});h+=port('vbg',PX,y+62,'out','trig','V/oct B gate',{trig:15});
  // ---- the free space + the modules in use
  h+=`<rect x="${WS.x0}" y="${WS.y0-8}" width="${WS.x1-WS.x0}" height="${WS.y1-WS.y0+8}" rx="3" style="fill:none;stroke:var(--line);stroke-dasharray:4 4" id="ws"/>`;
  let used=0;
+ for(const id in FXB){if(!fxShown(id))continue;used++;const {x,y:yy}=nodePos(id),PX=x+NW,b=FXB[id];
+  h+=`<g class="blk mblk" data-n="${id}"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="${nodeH(id)}"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv(b.c)}"/><text x="${x+16}" y="${yy+22}" style="font-weight:800">${b.n.toUpperCase()}</text></g>`;
+  if(id=='I0'){h+=`<text x="${x+16}" y="${yy+46}" class="small" style="fill:var(--dim)">channel</text>`+fsel(x+66,yy+42,56,'MIDI channel','midi.channel',opts(['all',...Array.from({length:16},(_,k)=>k+1)],0,+V['midi.channel']))
+    +`<text x="${x+138}" y="${yy+46}" class="small" style="fill:var(--dim)">voices</text>`+fsel(x+182,yy+42,48,'how many keys at the same time, each with its own pitch','midi.voices',opts([1,2,3,4],1,+V['midi.voices']));
+   midiRows().forEach((p,k)=>{const y=yy+70+k*24;h+=port(p[0],PX,y,'out',p[1],p[2],p[3]);if(/^cc\d/.test(p[0]))h+=lsel(x+90,y,150,'which CC','midi.cc'+(+p[0][2]+1),'cc');});}
+  else if(id=='K0'){clkRows().forEach((p,k)=>{const y=yy+44+k*24;h+=port(p[0],PX,y,'out','trig',p[1],{trig:p[2]});if(p[0].slice(0,2)=='co')h+=fsel(x+138,y,102,'how often','clock.out'+(+p[0][2]+1),opts(C['out.div'],0,+V['clock.out'+(+p[0][2]+1)]));});
+   [['gck','clock in'],['grs','reset'],['grn','run']].forEach((p,k)=>h+=port(p[0],x,yy+44+k*24,'in','gin',p[1],{key:GIN[k]}));}  // its inputs take a gate jack
+  else if(id=='G0')h+=port('vag',PX,yy+44,'out','trig','V/oct A gate',{trig:14})+port('vbg',PX,yy+68,'out','trig','V/oct B gate',{trig:15});
+  else h+=port('ph',PX,yy+44,'out','pitch','out',{voct:0});}
  for(const n of [1,2]){if(!seqShown(n))continue;used++;const {x,y:yy}=nodePos('s'+n),B=playBank(n),k=+V[bKey(n,B,'steps')],ns=allNotes(n,B),off=n==2&&!+V['seq2.on'],song=n==1&&+V['seq.source'],sw=Math.min(10.5,168/k);  // the steps always fit in the block
   h+=`<g class="blk mblk" data-n="s${n}"><rect class="b" x="${x}" y="${yy}" width="${NW}" height="140"/><rect x="${x}" y="${yy}" width="${NW}" height="3" fill="${cssv('--clk')}"/>
    <text x="${x+66}" y="${yy+24}" style="font-weight:800">SEQUENCER ${n}</text><text x="${x+66}" y="${yy+44}" class="small" style="fill:var(--dim)">${off?'off: follows sequencer 1':song?'plays the song':`bank ${B}: ${k} steps`}</text>
@@ -789,7 +831,7 @@ function drawPatch(){const sv=$('pv');for(const k in PORTS)delete PORTS[k];let h
   if(m==M.LOGIC){h+=logicPorts(i,X1,yy);continue;}
   h+=modPorts(i,m,X1,yy);
   if(i==drumMod())['kick','snare','closed','open'].forEach((l,k)=>{const x=X1+46+k*58;h+=`<text x="${x}" y="${yy+103}" text-anchor="middle" class="small">${l}</text>`+port('d'+k,x,yy+114,'out','trig','',{trig:50+k,down:1});});}
- if(!used)h+=`<text x="${(WS.x0+WS.x1)/2}" y="${(WS.y0+WS.y1)/2}" text-anchor="middle" style="fill:var(--dim)">No modules yet: drag one from the bar above</text>`;
+ if(!used)h+=`<text x="${(WS.x0+WS.x1)/2}" y="${(WS.y0+WS.y1)/2}" text-anchor="middle" style="fill:var(--dim)">Empty patch. Start with a template, or drag a module from the bar above</text>`;
  // ---- the panel: bottom rows (CV jacks, V/oct, audio in)
  const yb=H-230;h+=`<rect class="panelrow" x="${COLX(0)-60}" y="${yb}" width="${COLX(7)-COLX(0)+120}" height="222" rx="3"/>`;
  for(let i=0;i<8;i++){const x=COLX(i);h+=`<g class="blk"><circle cx="${x}" cy="${yb+60}" r="11" style="fill:var(--jack);stroke:var(--ring)" stroke-width="4"/><circle id="jl${i}" cx="${x}" cy="${yb+34}" r="5" style="fill:var(--raise2)"/>
@@ -902,7 +944,7 @@ function initPatch(){const sv=$('pv');drawPalette();
   if(!DRAG)return;const q=svgPt(ev),p=DRAG,dx=Math.max(40,Math.abs(q.x-p.x)*.45);
   $('tmp').setAttribute('d',`M${p.x} ${p.y}C${p.x+dx} ${p.y+30} ${q.x-dx} ${q.y+30} ${q.x} ${q.y}`);
   $('tmp').setAttribute('stroke',p.kind=='trig'?CT:p.kind=='pitch'?CP:CM);});
- sv.addEventListener('pointerup',ev=>{if(NDRAG){const n=NDRAG;NDRAG=null;if(n.moved){keepPos();dragEnd=Date.now();}else if(n.i=='x0')distPop(ev);else if(n.i=='c0'||n.i=='k0')midiPop(ev,n.i);else if(n.i[0]=='p')toSmp();else if(n.i[0]=='u')plyPop(ev,+n.i.slice(1));else if(n.i[0]=='q')openSeq(4);else if(n.i[0]=='s')seqPop(ev,+n.i[1]);else modPop(ev,+n.i.slice(1));return;}
+ sv.addEventListener('pointerup',ev=>{if(NDRAG){const n=NDRAG;NDRAG=null;if(n.moved){keepPos();dragEnd=Date.now();}else if(FXB[n.i])fxPop(ev,n.i);else if(n.i=='x0')distPop(ev);else if(n.i=='c0'||n.i=='k0')midiPop(ev,n.i);else if(n.i[0]=='p')toSmp();else if(n.i[0]=='u')plyPop(ev,+n.i.slice(1));else if(n.i[0]=='q')openSeq(4);else if(n.i[0]=='s')seqPop(ev,+n.i[1]);else modPop(ev,+n.i.slice(1));return;}
   if(!DRAG)return;const s=DRAG;DRAG=null;$('tmp').setAttribute('d','');sv.querySelectorAll('.port.ok').forEach(e=>e.classList.remove('ok'));
   const q=svgPt(ev);let best=null,bd=22;for(const t of Object.values(PORTS)){if(t.dir!='in'||!fits(s,t))continue;const d=Math.hypot(t.x-q.x,t.y-q.y);if(d<bd){bd=d;best=t;}}
   dragEnd=Date.now();if(best)connect(s,best,ev);});
@@ -1405,7 +1447,7 @@ async function preset(i){smpLater();await post('/api/presets/load?i='+i);await r
 async function load(n){smpLater();await post('/api/patches/load?name='+encodeURIComponent(n));await reload();}
 async function save(n,cat,sty){if(!n.trim())return toast('Give the patch a name');await post('/api/patches/save?name='+encodeURIComponent(n)+(cat?'&cat='+encodeURIComponent(cat):'')+(sty?'&style='+encodeURIComponent(sty):''));toast('saved as '+n);await reload();}
 async function del(n){if(confirm('Delete patch '+n+'?')){await post('/api/patches/delete?name='+encodeURIComponent(n));await reload();}}
-async function newPatch(){if(confirm('Start a new patch from the default voice (CV1/CV2 = envelopes of V/oct A/B, CV3/CV4 = LFOs)? Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
+async function newPatch(){if(confirm('Start a new, empty patch? Under Patch cables you can start with a template. Save the current one first if you want to keep it.')){await post('/api/patches/new');await reload();}}
 async function dlAll(){const l=await (await fetch('/api/patches')).json();for(const p of l.list){const a=document.createElement('a');a.href='/api/patches/file?name='+encodeURIComponent(p.name);a.download=p.name+'.txt';a.click();await new Promise(r=>setTimeout(r,400));}}
 $('up').onchange=async e=>{for(const f of e.target.files){const n=f.name.replace(/\.txt$/,'');const r=await fetch('/api/patches/upload?name='+encodeURIComponent(n),{method:'POST',headers:{'Content-Type':'text/plain'},body:await f.text()});if(!r.ok)toast(f.name+': '+await r.text());}e.target.value='';list();};
 // ---------------------------------------------------------------- song: MIDI file import (all in the browser, the module only gets the steps)
@@ -1481,10 +1523,10 @@ function tab(){let t=(location.hash||'#rack').slice(1);if(t=='seq'||t=='song'){l
 function closePopQuiet(){$('pop').style.display='none';}
 function render(){const t=(location.hash||'#rack').slice(1);if(t=='rack'||t=='')drawRack();else $('ed').innerHTML='';  // its ids are reused by the pop-up in the cables tab
  if(t=='cables')drawPatch();if(t=='patches')drawList();if(t=='tools'){if(!$('monOn'))drawTools();monPoll();}drawSeqWin();}
-async function reload(){EP=0;EB=[0,0];if(S.seq)delete S.seq.bank,delete S.seq.bank2;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;head();render();drawSongCtl();list();songs();drawList();}
+async function reload(){EP=0;EB=[0,0];if(S.seq)delete S.seq.bank,delete S.seq.bank2;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;undoReset();head();render();drawSongCtl();list();songs();drawList();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab,.ctl'))closePop();});
-(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();
+(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;undoReset();loadTpl();head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage

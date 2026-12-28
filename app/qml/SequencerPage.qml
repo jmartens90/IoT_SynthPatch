@@ -13,7 +13,7 @@ Item {
     property int at: 0           // steps 1-16, 17-32 ...
     readonly property var seq: synth.live.seq || ({})
     readonly property int playing: ((q ? seq.bank2 : seq.bank) || 1) - 1
-    readonly property int now: seq.running && playing === bank ? (q ? seq.step2 : seq.step) : -1
+    readonly property int now: seq.running && playing === bank ? synth.walk[q] : -1
     readonly property var steps: synth.rigReady ? (synth.rev, synth.steps(q, bank)) : []
     readonly property int pages: Math.max(1, Math.ceil(steps.length / 16))
     onPagesChanged: at = Math.min(at, pages - 1)

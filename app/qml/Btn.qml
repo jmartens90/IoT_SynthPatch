@@ -11,6 +11,7 @@ Button {
         color: b.on ? win.cOnText : win.cText
         horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+        fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10   // a small phone: smaller letters before "Adva..."
     }
     background: Rectangle {
         radius: 3

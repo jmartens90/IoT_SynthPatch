@@ -1,4 +1,4 @@
-# The Old Voltage Shack (IoT SynthPatch)
+# The Voltage Shack (IoT SynthPatch)
 
 A Eurorack module that measures how the oscillators next to it drift with the temperature, keeps them in tune, and makes the control voltages for the rest of the rack. Built around an ESP32-S3 on my own boards.
 

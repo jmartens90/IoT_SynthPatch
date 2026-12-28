@@ -574,7 +574,8 @@ struct Settings {
   DistCfg dist;               // v3.39
   GlideCfg glide;             // v3.42
   uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural
-  SeqMoreCfg seqMore[2];      // v3.44. New settings go below, at the END.
+  SeqMoreCfg seqMore[2];      // v3.44
+  uint8_t light;              // v3.55 the screen: 0 = dark, 1 = light. New settings go below, at the END.
 
   Settings() { defaults(); }
   void defaults() {
@@ -628,6 +629,7 @@ struct Settings {
     }
     midi = MidiCfg{0, 2, 36, 2, 1};
     screen = ScreenCfg{80, 2, 0};
+    light = 1;
     wifi = WifiMode::On;
     clock = ClockCfg{ClockSrc::Midi, {0, 0, 0}, 120.0f};
     // A little bass line to start from: C2 C3 G2 A#2 C2 - D#2 F2 (the 0 is a rest)

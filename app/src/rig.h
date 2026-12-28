@@ -15,6 +15,7 @@
 // The names, limits and rules come from the firmware's own patch.h and patchio.h. So a new kind of module
 // shows up here too when the app is built again. No Qt in here: tests/test_rig.cpp tries it on a PC.
 #pragma once
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -63,6 +64,27 @@ struct Number {
   double pos = 0;  // where the slider is, 0..1
 };
 
+// ---- the board of the Build page (rig_board.cpp): blocks with cables between them, like on the web page.
+// The ids of its blocks:
+//   "g3" "j3" "va" "t32" "t33"   the jacks of the panel: gate in, CV out, V/oct, audio in L and R
+//   "m3"                         one of the 8 modules
+//   "k1".."k4"  a MIDI voice     "q1" "q2"  a sequencer     "b3"  a button     "sm"  the samples
+//   "t80"       another trigger, by its number in patch.h (a clock)
+//   "s10"       another value, by its ModSrc (the mod wheel)
+struct Node {
+  std::string id, title, sub, tint, curve;
+  bool in = false, out = false;  // can a cable go in, come out
+  int depth = 0;                 // 0 = a source, 1 = fed by one, 2...: the row it starts in
+  int jack = -1;                 // 0..7: above this CV jack is a good place
+};
+struct Cable {
+  std::string id, from, to, tint;
+};
+struct Kind {  // something you can add
+  std::string what, name, about, tint;
+  bool simple = false;  // false = only with Advanced on
+};
+
 using Edits = std::vector<std::pair<std::string, std::string>>;  // setting -> new value
 
 class Rig {
@@ -87,6 +109,25 @@ class Rig {
   Edits slide(const std::string &id, double pos);
   Edits nudge(const std::string &id, int steps);
   const std::string &problem() const { return problem_; }  // why choose() did nothing, "" = it did
+
+  // ---- the board. Every change gives Edits, problem() says why there are none
+  std::vector<Node> nodes();       // without the jacks
+  std::vector<Cable> cables();
+  static const std::vector<Kind> &kinds();
+  Edits add(const std::string &what);  // a new block without cables, newNode() is its id
+  const std::string &newNode() const { return new_; }
+  Edits remove(const std::string &node);
+  Edits connect(const std::string &from, const std::string &to);
+  Edits cut(const std::string &cable);
+  std::vector<Tile> basics(const std::string &node);  // the few settings you use most
+  std::string nodeTitle(const std::string &id);
+  std::string about(const std::string &node);         // one line of help
+  // blocks that you added and that no cable uses yet: the module doesn't know about those
+  const std::set<std::string> &loose() const { return loose_; }
+  void setLoose(std::set<std::string> l) { loose_ = std::move(l); }
+  std::unordered_map<std::string, std::string> values() const;  // of all settings, for Undo
+  std::string value(const std::string &key) const;              // of one
+  void restore(const Edits &old);                               // put these back as they were
 
   // ---- the drawing of a jack ("j3") or a module ("m3"). Without a line: nothing to draw
   Curve curve(const std::string &id);
@@ -146,7 +187,15 @@ class Rig {
   std::vector<Choice> triggers(int now, int self) const;
   std::vector<Choice> sources(int now, int self) const;
 
+  std::string trigNode(int trig) const;   // the block that this trigger comes from
+  std::string srcNode(int src) const;
+  std::string voctNode(int o) const;      // who plays the notes of V/oct A or B, also through a module
+  bool addCable(const std::string &from, int src, int m, patch::ModParam p, double amount);
+  void drop(const std::string &cable);
+
   patch::Settings s_;
+  std::set<std::string> loose_;
+  std::string new_;
   std::unordered_map<std::string, patchio::Field> index_;  // name -> where it is in s_
   Edits edits_;
   std::string problem_;

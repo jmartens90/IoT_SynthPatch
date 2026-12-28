@@ -1,4 +1,4 @@
-# The Old Voltage Shack, the app
+# The Voltage Shack, the app
 
 The module on your phone, over Bluetooth or over WiFi. The button at the top right shows which one it is, and changes it.
 
@@ -11,7 +11,7 @@ The module on your phone, over Bluetooth or over WiFi. The button at the top rig
 |---|---|
 | Patches | Load a saved or a built-in patch |
 | Patch bay | The patches you want at hand, in your order, and the rules that go to another one by themselves |
-| Build | Tap a jack, a gate or a button and choose what it does. Then save it as a patch in the module |
+| Build | Drag modules onto the board and connect them with cables. Then save it as a patch in the module |
 | Sequencer | The notes of both step sequencers, 8 banks each. Tap a step to change it, or open the bank as a piano roll |
 | Tune | Both oscillators, VCO calibration, piano sweep, monitor, the two 24-hour tests, and how far a running test is (firmware 3.53) |
 
@@ -19,7 +19,17 @@ The module on your phone, over Bluetooth or over WiFi. The button at the top rig
 
 ## Build a patch
 
-Everything is a tile: tap it to open it, *Back* goes one step up. Nothing has to be dragged and nothing scrolls.
+The jacks are along the edges, as on the panel, and the middle starts empty (firmware 3.55 for the templates and *Clear*):
+
+- **Add**: drag a module from the list onto the board, or tap it.
+- **Connect**: drag from the dot under a module to another module or a jack. Or tap the dot, and then where the cable goes.
+- **Change**: tap a module for the few settings you use most, or a cable to pull it out. Drag a module to move it; the phone remembers where it was.
+- **Undo** goes back up to 50 steps, **Clear** empties the board, **Templates** gives a ready start such as a MIDI voice.
+- **Advanced** shows more modules, the buttons of the panel, and the lists below with every setting there is.
+
+Which cable does what is in `src/rig_board.cpp`: the module only has settings, that file reads them as cables and back.
+
+In the lists everything is a tile: tap it to open it, *Back* goes one step up. Nothing scrolls.
 
 - **Jacks**: what the ten outputs give. Tap *CV 3*, choose *Envelope*, and its trigger, attack, decay and so on appear as tiles.
   - The voltage is drawn at the top. Tap a part of the drawing (the attack, the decay) to change it. The drawing comes from the settings and its time isn't to scale; the small mark at the left is the real voltage of now.

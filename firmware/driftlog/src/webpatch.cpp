@@ -40,6 +40,8 @@
 #include "patchio.h"
 #include "patchpage.h"
 #include "presets.h"
+#include "sampler.h"
+#include "templates.h"
 #include "storage.h"
 #include "tuner.h"
 #include "ui_task.h"
@@ -493,12 +495,39 @@ static void handleLoad() {
 static void handleNew() {
   patch::Settings &s = editCopy();
   resetPatchPart(s);
+  templates::clear(s);  // v3.55: a new patch is empty, the default voice is a template now
   modengine::drumRecordCancel();
   ui_task::requestPatch(s);
   active = "";
   modified = true;
   remember();
   handleList();
+}
+
+// v3.55 [{"name":..,"about":..},...] the empty patch and the ready starts
+static void templateList() {
+  String j = "[";
+  for (int i = 0; i < templates::COUNT; i++)
+    j += String(i ? "," : "") + "{\"name\":\"" + templates::LIST[i].name + "\",\"about\":\"" + templates::LIST[i].about + "\"}";
+  srv->send(200, "application/json", j + "]");
+}
+
+// ?t=<template>: take everything out of the live patch and start with that. The patch keeps its name.
+static void startTemplate() {
+  patch::Settings &s = editCopy();
+  const std::string name = srv->arg("t").c_str();
+  if (!templates::start(s, name)) return srv->send(404, "text/plain", "There is no template with that name");
+  if (name == "Drum sampler") {  // the first 8 sounds of the card, so there is something to hear
+    int pad = 0;
+    for (const std::string &file : sampler::files())
+      if (pad < patch::NUM_PADS && file.size() < patch::SAMPLE_NAME_MAX)
+        strlcpy(s.pads[pad++].file, file.c_str(), patch::SAMPLE_NAME_MAX);
+  }
+  modengine::drumRecordCancel();
+  ui_task::requestPatch(s);
+  modified = true;
+  if (srv->hasArg("brief")) return srv->send(200, "text/plain", "ok");  // the phone app reads the patch itself
+  sendPatch();
 }
 
 static void handleDelete() {
@@ -939,6 +968,8 @@ void begin(WebServer &server) {
   server.on("/api/patches/save", HTTP_POST, handleSave);
   server.on("/api/patches/load", HTTP_POST, handleLoad);
   server.on("/api/patches/new", HTTP_POST, handleNew);
+  server.on("/api/templates", HTTP_GET, templateList);
+  server.on("/api/patch/start", HTTP_POST, startTemplate);
   server.on("/api/patches/delete", HTTP_POST, handleDelete);
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);

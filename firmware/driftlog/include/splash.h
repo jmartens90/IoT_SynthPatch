@@ -84,7 +84,7 @@ inline void draw(Canvas &c, float t, float progress, const char *busy) {
   // --- the name, and how far we are
   float w;
   const logo::Drawing name = logo::words(BRAND_NAME, w);
-  constexpr float TALL = 13;
+  constexpr float TALL = 16;
   draw(c, name, (Canvas::W - w * TALL) / 2, 172, TALL, 1.7f, ink);
   const int bar = 180, x = (Canvas::W - bar) / 2;
   c.fillRect(x, 209, bar, 1, rgb(128, 128, 128));

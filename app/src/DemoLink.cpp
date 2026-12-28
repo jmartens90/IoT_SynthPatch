@@ -12,6 +12,7 @@
 #include "patchio.h"
 #include "toolview.h"
 #include "presets.h"
+#include "templates.h"
 
 static const char *preset(const char *name) {
   for (const auto &p : presets::LIST)
@@ -86,7 +87,7 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
     else active_ = name, loadText(saved_[name]), modified_ = false;
   }
   if (path == "/api/patches/save") saved_[name] = patchio::toText(patch_), active_ = name, modified_ = false;
-  if (path == "/api/patches/new") patch_.defaults(), active_.clear(), modified_ = true;
+  if (path == "/api/patches/new") templates::clear(patch_), active_.clear(), modified_ = true;
   if (path == "/api/presets/load") {
     const auto &p = presets::LIST[qBound(0, num("i"), int(presets::COUNT) - 1)];
     active_ = p.name, loadText(p.text), modified_ = true;
@@ -123,6 +124,11 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
   }
   if (path == "/api/seqbank") bank_[(num("s") - 1) & 1] = qBound(1, num("b"), 8);
   if (path == "/api/tool") return tool(r, q);
+  if (path == "/api/patch/start") {
+    if (templates::start(patch_, q.queryItemValue("t", QUrl::FullyDecoded).toStdString())) modified_ = true;
+    else status = 404;
+    return "ok";
+  }
   if (path == "/api/patch" && r.verb == "GET")
     return "{\"name\":\"" + active_.toUtf8() + "\",\"modified\":" + (modified_ ? "true" : "false") +
            ",\"values\":" + QByteArray::fromStdString(patchio::toJson(patch_, q.hasQueryItem("short"), q.queryItemValue("part").toUtf8().constData())) + "}";
@@ -173,7 +179,8 @@ QByteArray DemoLink::statusJson() const {
     ch.append(QJsonObject{{"hz", target_[i] * std::pow(2.0, err / 1200)}, {"signal", true}, {"target", target_[i]},
                           {"err", err}, {"mode", hold_[i] ? "hold" : "free"}});
   }
-  const QJsonObject seq{{"running", running_}, {"step", running_ ? int(t * 4) % 16 : 0}, {"bpm", double(patch_.clock.bpm)}, {"bank", bank_[0]}, {"bank2", bank_[1]}};
+  const QJsonObject seq{{"running", running_}, {"step", running_ ? int(t * 4) % 16 : 0}, {"bpm", double(patch_.clock.bpm)}, {"bank", bank_[0]}, {"bank2", bank_[1]},
+                       {"walk", QJsonArray{QJsonArray{double(int(t * 4)), t * 4 - int(t * 4), running_ ? 250 : 0, 16, 0}, QJsonArray{0, 0, 0, 1, 0}}}};
   QJsonArray cv;
   for (int i = 0; i < 8; i++) cv.append(patch::outCentre(i) + 2.4 * std::sin(t * (0.6 + i * 0.13) + i));
   return QJsonDocument(QJsonObject{{"ch", ch}, {"seq", seq}, {"cv", cv}, {"sht", true},

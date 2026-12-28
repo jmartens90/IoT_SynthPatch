@@ -16,6 +16,7 @@
 
 #include "panel.h"
 #include "patch.h"
+#include "sequencer.h"
 #include "switcher.h"
 #include "voices.h"
 
@@ -56,6 +57,7 @@ struct Live {
   bool pedal;
   uint8_t seqRunIn;           // what the engine has on Run in of sequencer 1 (TRIG_...)
   int seqStep2;               // sequencer 2, -1 = it is off
+  Sequencer::Walk walk[2];    // v3.55 how both sequencers walk, for the phone app
   int drumStep;               // drum sequencer step, -1 = not playing
   uint8_t seqBank[2];         // v3.28: the bank that sequencer 1 / 2 plays, 0..7
   uint8_t drumPat;            // v3.26: the pattern that plays, 0..7

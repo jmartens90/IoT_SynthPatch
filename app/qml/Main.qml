@@ -54,7 +54,7 @@ ApplicationWindow {
         Column {
             anchors { left: mark.right; leftMargin: 9; verticalCenter: parent.verticalCenter }
             spacing: 5
-            Drawing { path: namePath; wide: nameWidth; thick: 2.4; width: 206; height: 14 }
+            Drawing { path: namePath; wide: nameWidth; thick: 2.4; width: Math.min(206, win.width - 172); height: width * 24.4 / 322.8 }
             Txt {
                 dim: true; font.pixelSize: 13; width: 206; visible: text !== ""
                 text: synth.ready ? synth.active + (synth.modified ? " *" : "") : ""

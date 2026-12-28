@@ -519,3 +519,10 @@ screen (`include/splash.h`) until the module has started, 8 seconds at most, and
 `include/logo.h`: the loading screen draws them (`include/splash.h`), and `tools/make_logo.cpp` writes them as SVG paths for the web pages and
 the app (`include/logo_svg.h`, run it again after a change). Bluetooth: `GET /api/wifi` and `POST /api/wifi/scan` are allowed now, and a new
 network goes over a characteristic of its own that only works after pairing with the six-digit code, so its password is encrypted.
+
+**v3.55:** the name is **The Voltage Shack**. The screen has a light and a dark version (*System > Screen > Colours*, light at first).
+Patch cables: MIDI in, the clock, pitch hold and the V/oct note gates are modules like all others, so an empty patch is really empty. New
+buttons *Undo* (also Ctrl+Z) and *Clear*, and templates to start from (`include/templates.h`, `GET /api/templates`,
+`POST /api/patch/start?t=<name>`). `/api/status` tells how the sequencers walk (`seq.walk`: count, part of the step, ms per step, steps,
+direction), so the app can count along by itself between two answers.
+

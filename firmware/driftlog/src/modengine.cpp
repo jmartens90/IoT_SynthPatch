@@ -1459,6 +1459,8 @@ static void task(void *) {
     l.beat = clk.pulse(24);
     l.seqStep = seq.step();
     l.seqStep2 = two2 ? seqB.step() : -1;
+    l.walk[0] = seq.walk(clk);
+    l.walk[1] = two2 ? seqB.walk(clk) : Sequencer::Walk();
     l.drumStep = drums.step();
     l.drumPat = (uint8_t)drumPat;
     l.seqBank[0] = (uint8_t)seqBank[0];

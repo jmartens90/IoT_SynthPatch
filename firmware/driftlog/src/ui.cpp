@@ -184,7 +184,7 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
     int vx = Canvas::W - 10;
     if (selected && editing_) {  // the value being changed sits in a blue box
       c.fillRect(vx - vw - 6, ry + 1, vw + 12, rowH - 2, col::EDIT);
-      c.text(vx, ry + 3, val, col::BLACK, Font::Small, Align::Right);
+      c.text(vx, ry + 3, val, col::INK, Font::Small, Align::Right);
     } else {
       c.text(vx, ry + 3, val, it->valueColour(), Font::Small, Align::Right);
     }
@@ -2414,7 +2414,7 @@ class TunerPage : public Page {
     // Meter: -50 .. +50 cents
     const int mx = 20, mw = Canvas::W - 40, my = 130, mh = 26, mid = mx + mw / 2;
     c.fillRect(mx, my, mw, mh, col::PANEL);
-    c.fillRect(mid - mw * 3 / 100, my, mw * 6 / 100 + 1, mh, rgb(20, 70, 40));  // +-3 cents zone
+    c.fillRect(mid - mw * 3 / 100, my, mw * 6 / 100 + 1, mh, col::INK ? rgb(198, 216, 186) : rgb(20, 70, 40));  // +-3 cents zone
     for (int t : {-50, -25, -10, 0, 10, 25, 50}) {
       int x = mid + t * mw / 100;
       c.vline(x, my + mh, t == 0 ? 8 : 5, col::DIM);
@@ -2429,7 +2429,7 @@ class TunerPage : public Page {
     bool ok = inTune();
     if (ok) {
       c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
-      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::BLACK, Font::Big, Align::Center);
+      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::INK, Font::Big, Align::Center);
     } else {
       c.rect(20, by, Canvas::W - 40, bh, nc);
       std::string s = fmt("%+.1f ct", cents) + (cents < 0 ? "  tune UP" : "  tune DOWN");
@@ -2464,6 +2464,9 @@ class ScreenPage : public MenuPage {
     add(std::make_unique<Number>("Brightness", [sc] { return (float)sc->brightness; },
                                  [sc](float v) { sc->brightness = (uint8_t)v; }, 10, 100, 10, Number::Scale::Linear,
                                  "%", 0));
+    Settings *s = &ui.settings();
+    add(std::make_unique<Choice>("Colours", std::vector<std::string>{"Dark", "Light"}, [s] { return (int)s->light; },
+                                 [s](int v) { s->light = (uint8_t)v; }));
     add(std::make_unique<Choice>("Turn off after", names(AUTO_OFF_NAMES), [sc] { return (int)sc->autoOff; },
                                  [sc](int v) { sc->autoOff = v; }));
     add(std::make_unique<Choice>("Rotate 180", std::vector<std::string>{"No", "Yes"}, [sc] { return (int)sc->flip; },
@@ -2523,10 +2526,10 @@ class QrPage : public Page {
     if (size_ > 0) {
       int sc = std::min(avail, 170) / (size_ + 4);  // + quiet zone of 2 modules each side; room for text
       int w = sc * (size_ + 4);
-      c.fillRect(6, top, w, w, col::TEXT);  // light background (white-ish)
+      c.fillRect(6, top, w, w, rgb(255, 255, 255));  // always white, or a phone cannot read it
       for (int y = 0; y < size_; y++)
         for (int x = 0; x < size_; x++)
-          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, col::BLACK);
+          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, rgb(0, 0, 0));
       int tx = 6 + w + 10;
       c.text(tx, top + 10, line1, col::DIM);
       c.text(tx, top + 32, line2, col::TEXT);
@@ -2596,7 +2599,7 @@ class TextEntryPage : public Page {
       int x = cx + k * 34;
       if (me) {
         c.fillRect(x - 24, 82, 48, 50, col::ACCENT);
-        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::BLACK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
+        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::INK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
       } else {
         c.text(x, 98, s.size() > 1 ? s.substr(0, 3) : s, i < 2 ? col::ACCENT : col::DIM, Font::Small, Align::Center);
       }
@@ -3414,6 +3417,7 @@ void Ui::menu() {
 }
 
 void Ui::draw(Canvas &c, const UiLive &l) {
+  col::use(settings().light);
   current()->draw(c, l, *this);
   if (!warn_) return;
   // v3.41: an oscillator is further off than the limit of the monitor. On top of whatever page is open.

@@ -1,11 +1,13 @@
 // Building a patch by tapping: rig.cpp against the firmware's own settings and patches.
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <random>
 #include <set>
 
 #include "presets.h"
 #include "rig.h"
+#include "templates.h"
 
 using namespace patch;
 using namespace rig;
@@ -198,6 +200,100 @@ int main() {
       }
       if (k % 20 == 0) all();
     }
+  }
+  // ---- the board (rig_board.cpp)
+  auto cab = [&](const std::string &from, const std::string &to) {
+    for (const Cable &c : r.cables())
+      if (c.from == from && c.to == to) return c.id;
+    return std::string();
+  };
+  auto has = [&](const std::string &id) {
+    for (const Node &n : r.nodes())
+      if (n.id == id) return true;
+    return false;
+  };
+  auto empty = [&](const char *t) {
+    module.defaults(), templates::start(module, t), r.setLoose({});
+    r.clear();
+    patchio::forEachField(module, [&](const char *k, const patchio::Field &fd) { r.load(k, patchio::valueText(fd)); });
+    r.loaded();
+  };
+  empty("Empty");
+  CHECK(r.nodes().empty() && r.cables().empty());
+  // a MIDI voice, by hand
+  CHECK(same(r, module, r.add("keys")) && r.newNode() == "k1" && has("k1") && r.cables().empty());
+  CHECK(ok(r.add("m3")) && r.newNode() == "m1" && r.cables().empty() && s.out[0].trigger == TRIG_NONE);
+  CHECK(ok(r.connect("k1", "va")) && s.voct[0] == VoctFunc::Voice1);
+  CHECK(ok(r.connect("k1", "m1")) && s.out[0].trigger == TRIG_MIDI1);
+  CHECK(ok(r.connect("m1", "j1")) && s.port[0].jackMod == 0 && r.cables().size() == 3);
+  CHECK(cab("k1", "va") == "va" && cab("k1", "m1") == "out1.gate" && cab("m1", "j1") == "j1");
+  // an LFO into it moves the decay, a second cable from the same one is refused
+  CHECK(ok(r.add("m2")) && r.newNode() == "m8" && ok(r.connect("m8", "m1")) && cab("m8", "m1") == "c1" && s.mods[0].param == ModParam::Decay);
+  CHECK(r.connect("m8", "m1").empty() && !r.problem().empty());
+  // the pitch through a Wobble
+  CHECK(ok(r.add("m17")));
+  const std::string wb = r.newNode();
+  CHECK(ok(r.connect("k1", wb)) && ok(r.connect(wb, "va")) && cab(wb, "va") == "va" && s.voct[0] >= VoctFunc::Mod1);
+  CHECK(ok(r.choose("out1.gate", TRIG_VOCTA)) && cab("k1", "m1") == "out1.gate");  // V/oct A = still those keys
+  // a direct cable to a jack, and out again. The block stays
+  CHECK(ok(r.connect("g3", "j2")) && cab("g3", "j2") == "j2" && ok(r.cut("j2")) && cab("g3", "j2").empty());
+  CHECK(ok(r.cut("va")) && s.voct[0] == VoctFunc::Drift && has(wb) && ok(r.remove(wb)) && !has(wb) && has("k1"));
+  // what can't be
+  for (auto x : {std::make_pair("m1", "m1"), std::make_pair("j1", "m1"), std::make_pair("m1", "g1"), std::make_pair("g1", "va"), std::make_pair("m1", "k1")})
+    CHECK(r.connect(x.first, x.second).empty() && !r.problem().empty());
+  CHECK(ok(r.add("m13")) && ok(r.connect("g1", r.newNode())));
+  {
+    const std::string l = r.newNode();
+    CHECK(ok(r.connect("g2", l)) && s.rhythm[l[1] - '1'].inB == 1 && s.out[l[1] - '1'].trigger == 0);
+  }
+  CHECK(ok(r.add("seq")) == false && r.newNode() == "q1" && ok(r.connect("g4", "q1")) && s.seqPort[0].run == 3);
+  CHECK(ok(r.connect("g5", "q1")) && s.seqPort[0].reset == 4 && ok(r.cut("seq.run")) && s.seqPort[0].run == TRIG_NONE);
+  // every template and every ready patch: each cable has two ends, and pulling all of them out works
+  auto board = [&](const char *name) {
+    const auto n = r.nodes();
+    std::set<std::string> ids;
+    for (const Node &x : n) {
+      CHECK(ids.insert(x.id).second && !x.title.empty() && !r.about(x.id).empty() && x.depth <= 3);
+      for (const Tile &t : r.basics(x.id)) CHECK(!t.title.empty() && !t.value.empty());
+    }
+    for (const Cable &c : r.cables())
+      for (const std::string &e : {c.from, c.to})
+        if (!ids.count(e) && !std::strchr("gjvt", e[0])) std::printf("%s: cable %s ends at %s\n", name, c.id.c_str(), e.c_str()), wrong++;
+  };
+  for (const auto &t : templates::LIST) {
+    empty(t.name), board(t.name);
+    CHECK(!*t.text == r.cables().empty() || !std::strcmp(t.name, "Drum sampler"));
+  }
+  for (const auto &p : presets::LIST) {
+    loadPreset(module, p.text), r.setLoose({}), r.clear();
+    patchio::forEachField(module, [&](const char *k, const patchio::Field &fd) { r.load(k, patchio::valueText(fd)); });
+    r.loaded(), board(p.name);
+    for (const Cable &c : r.cables()) CHECK(same(r, module, r.cut(c.id)));
+    if (!r.cables().empty()) std::printf("%s: %s stays\n", p.name, r.cables()[0].id.c_str()), wrong++;
+    for (const Node &n : r.nodes()) CHECK(same(r, module, r.remove(n.id)));
+    if (!r.nodes().empty()) std::printf("%s: %s stays\n", p.name, r.nodes()[0].id.c_str()), wrong++;
+  }
+  // connect, cut, add and remove at random
+  empty("Empty");
+  for (int k = 0; k < 6000; k++) {
+    std::vector<std::string> ids = {"g1", "g8", "j1", "j4", "j7", "va", "vb", "t32"};
+    for (const Node &n : r.nodes()) ids.push_back(n.id);
+    const auto c = r.cables();
+    const auto &kinds = Rig::kinds();
+    const int what = rnd() % 10;
+    Edits e;
+    if (what < 3) e = r.add(kinds[rnd() % kinds.size()].what);
+    else if (what < 8) e = r.connect(ids[rnd() % ids.size()], ids[rnd() % ids.size()]);
+    else if (what < 9 && !c.empty()) {
+      const Cable x = c[rnd() % c.size()];
+      e = r.cut(x.id);
+      CHECK(cab(x.from, x.to) != x.id);
+    } else e = r.remove(ids[rnd() % ids.size()]);
+    if (!same(r, module, e)) {
+      std::printf("board: the module has something else after step %d\n", k), wrong++;
+      break;
+    }
+    if (k % 50 == 0) board("random");
   }
   std::printf("rig: %d checks, %d wrong\n", checks, wrong);
   return wrong ? 1 : 0;
