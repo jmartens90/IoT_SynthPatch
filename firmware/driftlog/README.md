@@ -529,3 +529,5 @@ direction), so the app can count along by itself between two answers.
 **v3.56:** the log for the phone app: `GET /api/log?from=<unix time>` gives one line per minute, at most 6 hours per answer, and the time
 where the next question starts (`include/logpart.h`). That one, `GET /api/samples` and `POST /api/samples/play` are allowed over Bluetooth.
 
+**v3.56.1:** the wave and the envelope on the CV pages are 3 pixels thick instead of 1.
+

@@ -441,6 +441,7 @@ class HomePage : public Page {
     c.text(Canvas::W - 10, 30, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
            muted ? col::BAD : mc, Font::Small, Align::Right);
     const int x0 = 12, y0 = 66, w = Canvas::W - 24, h = 92;  // the picture
+    static constexpr int CURVE = 3;  // how thick the wave or envelope is, in pixels (v3.56.1)
     c.rect(x0 - 2, y0 - 2, w + 4, h + 4, col::LINE);
     bool trig = m >= 0 && (l.trig >> m) & 1;
     const float v = l.cv[i];
@@ -461,10 +462,7 @@ class HomePage : public Page {
           default: s = ph < 0.5f ? 1 : -1; break;
         }
         int y = yOf(std::min(hi, std::max(lo, mid + o.offset + o.depth * s)));
-        if (py >= 0) {
-          c.line(x0 + x - 1, py, x0 + x, y, wc);
-          if (edit_ >= 2) c.line(x0 + x - 1, py + 1, x0 + x, y + 1, wc);  // twice as thick while edited
-        }
+        if (py >= 0) c.line(x0 + x - 1, py, x0 + x, y, wc, edit_ >= 2 ? CURVE + 1 : CURVE);
         py = y;
       }
       // The number: its rate, or the value being edited
@@ -497,11 +495,7 @@ class HomePage : public Page {
       auto seg = [&](int part, int ax, int ay, int bx, int by) {
         bool on = edit_ == part;
         uint16_t sc = edit_ == 0 ? mc : on ? col::ACCENT : col::LINE;
-        c.line(ax, ay, bx, by, sc);
-        if (on) {
-          c.line(ax, ay - 1, bx, by - 1, sc);
-          c.line(ax + 1, ay, bx + 1, by, sc);
-        }
+        c.line(ax, ay, bx, by, sc, on ? CURVE + 1 : CURVE);
       };
       seg(1, x0, yOf(0), xa, yOf(peak));
       // v3.43: the natural curve in 8 short lines, fast first and then slower

@@ -65,7 +65,7 @@ class Canvas {
   void rect(int x, int y, int w, int h, uint16_t c);  // outline
   void hline(int x, int y, int w, uint16_t c) { fillRect(x, y, w, 1, c); }
   void vline(int x, int y, int h, uint16_t c) { fillRect(x, y, 1, h, c); }
-  void line(int x0, int y0, int x1, int y1, uint16_t c);  // any angle (Bresenham)
+  void line(int x0, int y0, int x1, int y1, uint16_t c, int thick = 1);  // any angle (Bresenham), thick in pixels
   void fillCircle(int cx, int cy, int r, uint16_t c);
   void pixel(int x, int y, uint16_t c) {
     if (x >= 0 && y >= 0 && x < W && y < H) px_[y * W + x] = c;
