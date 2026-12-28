@@ -496,3 +496,8 @@ A sweep takes 3 to 5 minutes. Each note is measured with a tone meter (include/t
 until the result is sure to 0.3 ct, so low notes get more time. Nothing is corrected. The results go to `/multi/<start>.key` on the SD
 card (0.7 MB per day), or to the flash without a card. It goes on after a power cut. CSV: `/multioctave.csv?session=..` (add
 `&summary=1` for one line per sweep), `session=allkeys` for every 88-key test. Tests with six notes stay readable.
+
+**v3.49:** graphs for the drift tests (web page, Tools > choose a test > Graphs), for six notes and for 88 keys: error per key, octave
+and semitone widths, up against down, ct per degree per key, a heatmap of key and temperature, drift over time with and without C4,
+C2..C7 against temperature, and a table with numbers per key. The module only sends the measurements
+(`/api/octdrift/graph?session=..&from=<sweep>`), the browser does the calculations. Open graphs follow a running test.

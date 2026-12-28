@@ -159,6 +159,14 @@ int main() {
       }
       CHECK(summaryLine(line, sizeof line, 1797000000, *w, o) < 330 && commas(line) == commas(SUMMARY_HEAD) && std::string(line).find("nan") == std::string::npos);
     }
+  {  // the short line for the graphs: 6 fields and one per key
+    static char big[GRAPH_LINE];
+    CHECK(graphLine(big, sizeof big, h, 0) < 600);
+    CHECK(commas(big) == 5 + KEYS && std::string(big).find("nan") == std::string::npos);
+    static octdrift::Sweep six;
+    for (octdrift::Step &st : six.step) st.osc[0].hz = 100;
+    CHECK(graphLine(big, sizeof big, six, 0) > 10 && commas(big) == 5 + 6 && std::string(big).back() == '\n');
+  }
   rawLine(line, sizeof line, 1797000000, later, base, 3, 0);
   printf("%s", line);
   // a missing reference: the ones around it are used. No reference at one side: empty, but the rest stays

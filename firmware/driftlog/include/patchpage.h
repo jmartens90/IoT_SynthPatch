@@ -25,12 +25,12 @@ const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 :root{--bg:#f4f1ea;--panel:#fbfaf6;--panel2:#ebe7de;--raise:#e6e1d6;--raise2:#d8d2c5;--line:#cfc8ba;--txt:#17150f;--dim:#6d685e;
  --hi:#c0392b;--lfo:#4f6d7a;--env:#7a6a3c;--gate:#5d7a4a;--clk:#8a7a5a;--pitch:#3f5f86;--mod:#6e5a73;--fix:#4a463f;--off:#a49e92;
  --seg:#ddd7cb;--jack:#17150f;--ring:#8f897d;--grid:#ddd7cb;--cell:#efebe3;--cell2:#e2ddd2;--root:#efe0da;--rootoff:#dfd2cc;--now:#e3ded3;
- --note:#17150f;--noteoff:#8f897d;--notenow:#c0392b;--bad:#b03a2e;--good:#3f7a3a;--shadow:transparent;
+ --note:#17150f;--noteoff:#8f897d;--notenow:#c0392b;--bad:#b03a2e;--good:#3f7a3a;--shadow:transparent;--v1:#c0392b;--v2:#2a62b0;
  --serif:Georgia,"Iowan Old Style","Palatino Linotype","Times New Roman",serif}
 :root[data-theme=dark]{--bg:#141311;--panel:#1c1b18;--panel2:#121110;--raise:#26241f;--raise2:#302d27;--line:#34312b;--txt:#f1ede4;--dim:#9a948a;
  --hi:#e0533f;--lfo:#8fb0bd;--env:#c4b07a;--gate:#9dbb86;--clk:#c9b68c;--pitch:#8aa6c9;--mod:#b49cb8;--fix:#d8d3c8;--off:#6e6a62;
  --seg:#2e2b26;--jack:#000;--ring:#8a857b;--grid:#2e2b26;--cell:#1f1e1a;--cell2:#191815;--root:#2a201d;--rootoff:#221b19;--now:#2b2924;
- --note:#f1ede4;--noteoff:#77726a;--notenow:#e0533f;--bad:#ff8a7a;--good:#9dbb86;--shadow:transparent}
+ --note:#f1ede4;--noteoff:#77726a;--notenow:#e0533f;--bad:#ff8a7a;--good:#9dbb86;--shadow:transparent;--v1:#e0533f;--v2:#5a8fd6}
 *{box-sizing:border-box}
 body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt);user-select:none}
 header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;position:sticky;top:0;z-index:20;min-height:48px}
@@ -93,6 +93,7 @@ button.bad{color:var(--bad)}input{width:80px}select{cursor:pointer}
 .pg{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-right:18px}.pg b{font-size:12px;color:var(--dim);font-weight:600}.palette span:hover{border-color:var(--txt);border-left-color:var(--c)}.panelrow{fill:var(--panel2);stroke:var(--line)}
 #pop{position:fixed;z-index:50;background:var(--panel);border:1px solid var(--txt);border-radius:3px;padding:14px;display:none;min-width:250px}
 h3.lnk,.lnk{cursor:pointer}
+.gr{width:100%;display:block}.gr text{fill:var(--dim);font-size:12px}.gtip{display:none;position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:3px;padding:6px 9px;font-size:12px;white-space:nowrap}.gtip i{display:inline-block;width:10px;height:3px;margin-right:6px;vertical-align:middle}
 #detail{position:fixed;inset:0;z-index:60;background:rgba(0,0,0,.45);display:none;overflow:auto}#detail .dbox{max-width:760px;margin:60px auto;background:var(--panel);border:1px solid var(--txt);border-radius:3px;padding:18px 22px}
 #detail table{width:100%;border-collapse:collapse}#detail td{padding:5px 6px;border-bottom:1px solid var(--line);vertical-align:top}#detail td.k{white-space:nowrap;font-weight:700;width:110px}#detail pre{max-height:260px;overflow:auto;font-size:12px}
 #pop .x{position:absolute;right:10px;top:6px;cursor:pointer;color:var(--dim);font-size:16px}
@@ -1258,15 +1259,91 @@ function drawDrift(){if(!OD||!$('octOut'))return;const o=OD,run=o.state==2;
  // The settings are only drawn again when the state changes, so typing isn't disturbed
  if(octForm!==''+o.state||!$('octHead')){octForm=''+o.state;$('octOut').innerHTML=(run?'':`<div class="row"><select id="octK" onchange="octKind()"><option value="0">6 notes, C2 to C7</option><option value="1"${o.keys?' selected':''}>all 88 keys, A0 to C8</option></select> &nbsp; every <input id="octI" type="number" min="1" max="60" value="${o.interval/60}" style="width:64px"> min &nbsp; for <input id="octH" type="number" min="0" max="336" value="${o.duration/3600}" style="width:64px"> hours <span class="hint">0 = until you stop it</span> &nbsp; settle <input id="octS" type="number" min="250" max="5000" step="250" value="${o.settle}" style="width:76px"> ms</div>`)+
   `<div id="octHead"></div><div class="btns">${o.state==0?'<button onclick="octDo(\'tune\')">Tune both to C4 at 0 V</button>':''}${run?'':'<button class="pri" onclick="octStart()">Start the test</button>'}${o.state?`<button class="bad" onclick="octStop()">Stop</button>`:''}<button onclick="openOct()">Open on the module</button></div><div id="octTab"></div>
-  <div class="row"><select id="octSes" onchange="octLinks()"></select><a id="octRaw"><button>&#8595; All measurements</button></a><a id="octSum"><button>&#8595; Summary</button></a><button class="bad" onclick="octDel()">Delete this test</button></div>`;}
+  <div class="row"><select id="octSes" onchange="octLinks()"></select><a id="octRaw"><button>&#8595; All measurements</button></a><a id="octSum"><button>&#8595; Summary</button></a><button class="pri" onclick="graphLoad()">Graphs</button><button class="bad" onclick="octDel()">Delete this test</button></div><div id="octG"></div>`;graphDraw();}
  const now=o.now.map((c,i)=>`VCO ${i+1} <b>${c==null?'no signal':Math.abs(c)<100?ct2(c)+' ct':(c/1200).toFixed(2)+' octaves'}</b>`).join(' &nbsp; ');
  $('octHead').innerHTML=(run?`<p><b>${hm(o.elapsed)}${o.duration?' / '+hm(o.duration):''}</b> ${o.duration?'('+hm(Math.max(0,o.duration-o.elapsed))+' to go)':''} &nbsp; ${o.done}${o.planned?' / '+o.planned:''} sweeps${o.failed?`, <span class="bad">${o.failed} with a bad measurement</span>`:''} &nbsp; ${o.step>=0?'measures '+(o.keys?keyName(o.key)+(o.down?' going down, ':' going up, ')+(o.step+1)+' of '+o.steps:OCTN[o.step]):'next in '+Math.floor(o.next/60)+':'+String(o.next%60).padStart(2,'0')}</p>`:o.state==1?`<p>Both jacks give 0 V: turn the oscillators to C4. &nbsp; ${now}</p>`:'')+
   `<p class="hint">${o.temp==null?'no temperature sensor':o.temp.toFixed(2)+' &deg;C, '+o.rh+' %'}${run&&o.step<0?' &nbsp; at C4 now: '+now:''}</p>${o.note?`<p class="bad">${o.note}</p>`:''}`;
  $('octTab').innerHTML=o.keys&&(run||o.done)?octKeys(o):o.osc.length?`<p class="hint">Last sweep, in cents. Drift = since the first good sweep, tracking = the same without the shift of C4.</p><div style="overflow-x:auto"><table><tr class="hint"><td></td>${[1,2].map(n=>`<td>VCO ${n} Hz</td><td>error</td><td>drift</td><td>tracking</td>`).join('')}</tr>${[1,2,3,4,5,6].map(i=>`<tr><td><b>${OCTN[i]}</b></td>${o.osc.map(v=>{const m=v.notes[i],c=m[5]?'':' class="bad"';return `<td${c}>${m[0]==null?'no signal':m[0].toFixed(3)}</td><td${c}>${ct2(m[1])}</td><td${c}>${ct2(m[2])}</td><td${c}>${ct2(m[3])}</td>`;}).join('')}</tr>`).join('')}</table>
   <table><tr class="hint"><td>octave is off by</td><td>C2-C3</td><td>C3-C4</td><td>C4-C5</td><td>C5-C6</td><td>C6-C7</td><td>all five</td><td>drift of that</td></tr>${o.osc.map((v,i)=>`<tr><td>VCO ${i+1}</td>${v.octaves.map(x=>`<td>${ct2(x)}</td>`).join('')}<td>${ct2(v.span)}</td><td>${ct2(v.spandrift)}</td></tr>`).join('')}</table></div>`:'';
  const sel=$('octSes'),ids=o.sessions.join();if(sel.dataset.ids!==ids){sel.dataset.ids=ids;sel.innerHTML=[...o.sessions].reverse().map(s=>`<option value="${s}">${o.full.includes(s)?'88 keys':'6 notes'}, ${new Date(s*1000).toLocaleString()}</option>`).join('')+(o.sessions.length-o.full.length>1?'<option value="all">all tests with 6 notes</option>':'')+(o.full.length>1?'<option value="allkeys">all tests with 88 keys</option>':'');}
- sel.parentNode.style.display=o.sessions.length?'':'none';octLinks();}
+ sel.parentNode.style.display=o.sessions.length?'':'none';octLinks();if(run&&GD&&GD.s==o.session&&o.done>GD.done&&o.step<0)graphMore();}
 function octLinks(){const s=$('octSes').value;$('octRaw').href='/multioctave.csv?session='+s;$('octSum').href='/multioctave.csv?summary=1&session='+s;}
+// ---- graphs of a drift test. GD = the data: s = session, done = sweeps when loaded, keys = MIDI notes,
+// w = the sweeps: {id,t,temp,down,o:[{c4,rel:[..]},{..}]}. Cents, null = no good measurement.
+let GD=null,GV='err',GO=0,GH=[],GB=false;
+const GVS=[['err','Error per key, last sweep'],['oct','Width of the octaves, last sweep'],['semi','Width of the semitones, average'],['updown','Going up compared with going down'],['perc','Change per degree, per key'],['heat','Heatmap: key and temperature'],
+ ['pitch','Over time: drift of each C'],['track','Over time: the same, without C4'],['width','Over time: width of the octaves'],['span','Over time: C2 to C7 together'],['scat','C2 to C7 against temperature'],['tab','Numbers per key']];
+function graphAdd(txt){const l=txt.trim().split('\n');const k=l.shift()=='1';if(!GD.keys.length)GD.keys=k?Array.from({length:88},(_,i)=>21+i):[36,48,60,72,84,96];
+ for(const x of l){const v=x.split(',').map(a=>a===''?null:+a);let w=GD.w[GD.w.length-1];if(!w||w.id!=v[0]||w.o[v[4]])GD.w.push(w={id:v[0],t:v[1],temp:v[2],down:v[3],o:[]});w.o[v[4]]={c4:v[5],rel:v.slice(6)};}
+ GD.w=GD.w.filter(w=>w.o[0]&&w.o[1]);}
+async function graphLoad(){const s=$('octSes').value;if(s[0]=='a')return toast('Choose one test');if(GB)return;GB=true;$('octG').innerHTML='<p class="hint">Reading the test, a long one takes a while...</p>';
+ try{const r=await fetch('/api/octdrift/graph?session='+s);if(!r.ok)throw 0;const t=await r.text();GD={s:+s,done:OD.done,keys:[],w:[]};graphAdd(t);}catch(e){GD=null;toast('Could not read this test');}GB=false;graphDraw();}
+async function graphMore(){if(GB||document.hidden)return;GB=true;const g=GD;try{const n=g.w.length?g.w[g.w.length-1].id+1:0,d=OD.done,r=await fetch(`/api/octdrift/graph?session=${g.s}&from=${n}`);if(r.ok){const t=await r.text();if(GD==g){graphAdd(t);g.done=d;graphDraw();}}}catch(e){}GB=false;}
+const avg=a=>a.length?a.reduce((x,y)=>x+y,0)/a.length:null,isN=v=>v!=null&&isFinite(v),sub=(a,b)=>isN(a)&&isN(b)?a-b:null;
+// Straight line through points [x,y]: slope, start, and r (how well it fits, 1 = perfect)
+function fitLine(p){p=p.filter(q=>isN(q[0])&&isN(q[1]));const n=p.length;if(n<3)return null;const mx=avg(p.map(q=>q[0])),my=avg(p.map(q=>q[1]));let xx=0,xy=0,yy=0;for(const[x,y]of p)xx+=(x-mx)**2,xy+=(x-mx)*(y-my),yy+=(y-my)**2;return xx>0?{k:xy/xx,c:my-xy/xx*mx,r:yy>0?xy/Math.sqrt(xx*yy):0}:null;}
+const relOf=(w,o,m)=>w.o[o].rel[GD.keys.indexOf(m)],absOf=(w,o,m)=>{const r=relOf(w,o,m),c=w.o[o].c4;return isN(r)&&isN(c)?r+c:null;};
+const firstOf=f=>{for(const w of GD.w){const v=f(w);if(isN(v))return v;}return null;};
+// The temperature must have moved a bit, or a slope means nothing
+const tempSpan=()=>{const t=GD.w.map(w=>w.temp).filter(isN);return t.length?Math.max(...t)-Math.min(...t):0;};
+function niceStep(d,n){const p=10**Math.floor(Math.log10(d/n)),f=d/n/p;return(f<=1?1:f<=2?2:f<=5?5:10)*p;}
+const GVC=['var(--v1)','var(--v2)'];
+// One graph as SVG. S = [{n: name, c: colour, p: [[x,y],..], dots}], o = {x: name of an x value, xt: ticks, yn: unit}
+function gChart(S,o){const W=1000,H=340,L=52,R=o.ends?72:16,T=14,B=30,P=S.flatMap(s=>s.p).filter(q=>isN(q[1])&&isN(q[0]));if(!P.length)return '<p class="hint">No good measurements for this graph yet.</p>';
+ let x0=Math.min(...P.map(q=>q[0])),x1=Math.max(...P.map(q=>q[0])),y0=Math.min(0,...P.map(q=>q[1])),y1=Math.max(0,...P.map(q=>q[1]));if(x1==x0)x0-=.5,x1+=.5;if(y1-y0<.5){y0-=.25;y1+=.25;}
+ const st=niceStep(y1-y0,5);y0=Math.floor(y0/st)*st;y1=Math.ceil(y1/st-1e-9)*st;
+ const X=v=>L+(v-x0)/(x1-x0)*(W-L-R),Y=v=>T+(y1-v)/(y1-y0)*(H-T-B);let g='';
+ for(let i=0;i<=Math.round((y1-y0)/st);i++){const v=y0+i*st;g+=`<line x1="${L}" x2="${W-R}" y1="${Y(v)}" y2="${Y(v)}" stroke="${Math.abs(v)<st/9?'var(--off)':'var(--grid)'}"/><text x="${L-6}" y="${Y(v)+4}" text-anchor="end">${+v.toFixed(3)}</text>`;}
+ for(const[v,n]of o.xt(x0,x1))g+=`<text x="${X(v)}" y="${H-10}" text-anchor="middle">${n}</text><line x1="${X(v)}" x2="${X(v)}" y1="${H-B}" y2="${H-B+4}" stroke="var(--off)"/>`;
+ const ends=[];for(const s of S){if(s.dots)g+=s.p.filter(q=>isN(q[0])&&isN(q[1])).map(q=>`<circle cx="${X(q[0]).toFixed(1)}" cy="${Y(q[1]).toFixed(1)}" r="4" fill="${s.c}" stroke="var(--panel)" stroke-width="1"/>`).join('');
+  else{let d='',up=true;for(const q of s.p){if(!isN(q[1])){up=true;continue;}d+=(up?'M':'L')+X(q[0]).toFixed(1)+' '+Y(q[1]).toFixed(1);up=false;}
+   g+=`<path d="${d}" fill="none" stroke="${s.c}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${s.dash?' stroke-dasharray="6 4"':''}/>`;const q=s.p.filter(q=>isN(q[1])).pop();if(q)ends.push({y:Y(q[1]),n:s.n,c:s.c});}}
+ if(o.ends){ends.sort((a,b)=>a.y-b.y);let last=-99;for(const e of ends){const y=Math.max(e.y,last+13);last=y;}
+  let over=Math.max(0,last-(H-B)),prev=-99;for(const e of ends){const y=Math.max(e.y-over,prev+13);prev=y;g+=`<line x1="${W-R+2}" x2="${W-R+12}" y1="${e.y}" y2="${y}" stroke="${e.c}" stroke-width="2"/><text x="${W-R+16}" y="${y+4}">${e.n}</text>`;}}
+ GH.push({S:S.filter(s=>!s.dash),o,X,Y,x0,x1,L,R,W,H,T,B});const id=GH.length-1;
+ return (S.length>1&&!o.ends?`<div class="row hint">${S.filter(s=>!s.dash).map(s=>`<span><i style="display:inline-block;width:14px;height:3px;vertical-align:middle;background:${s.c}"></i> ${s.n}</span>`).join(' &nbsp; ')}</div>`:'')+
+  `<div style="position:relative"><svg viewBox="0 0 ${W} ${H}" class="gr" onpointermove="gHover(event,${id})" onpointerleave="gLeave(${id})">${g}<line id="gx${id}" y1="${T}" y2="${H-B}" stroke="var(--txt)" stroke-width="1" visibility="hidden"/></svg><div class="gtip" id="gt${id}"></div></div>`;}
+function gTip(id,e,h){const t=$('gt'+id),b=t.parentNode.getBoundingClientRect(),x=e.clientX-b.left;t.innerHTML=h;t.style.display='block';t.style.left=Math.max(0,x>b.width/2?x-t.offsetWidth-14:x+14)+'px';t.style.top='14px';}
+function gLeave(id){$('gt'+id).style.display='none';const l=$('gx'+id);if(l)l.setAttribute('visibility','hidden');}
+function gHover(e,id){const g=GH[id],b=e.currentTarget.getBoundingClientRect(),v=g.x0+((e.clientX-b.left)/b.width*g.W-g.L)/(g.W-g.L-g.R)*(g.x1-g.x0);let best=null;
+ for(const s of g.S)for(const q of s.p)if(isN(q[1])&&isN(q[0])&&(best==null||Math.abs(q[0]-v)<Math.abs(best-v)))best=q[0];if(best==null)return;
+ const l=$('gx'+id);l.setAttribute('x1',g.X(best));l.setAttribute('x2',g.X(best));l.setAttribute('visibility','visible');
+ gTip(id,e,`<b>${g.o.x(best)}</b>`+g.S.map(s=>{const q=s.p.find(q=>q[0]==best&&isN(q[1]));return q?`<br><i style="background:${s.c}"></i>${s.n} &nbsp; ${ct2(q[1])} ${g.o.yn}`:'';}).join(''));}
+function gHeatTip(e,id){const d=e.target.dataset;if(d.t)gTip(id,e,d.t);else gLeave(id);}
+const keyTicks=(a,b)=>GD.keys.filter(m=>m%12==0&&m>=a&&m<=b).map(m=>[m,keyName(m)]);
+const hourTicks=(a,b)=>{const d=b-a,s=[.25,.5,1,2,4,6,12,24,48].find(s=>d/s<=10)||96,r=[];for(let v=Math.ceil(a/s)*s;v<=b;v+=s)r.push([v,v+' h']);return r;};
+const tempTicks=(a,b)=>{const s=niceStep(b-a,8),r=[];for(let v=Math.ceil(a/s)*s;v<=b+1e-9;v+=s)r.push([v,+v.toFixed(2)+'&deg;']);return r;};
+function graphDraw(){const el=$('octG');if(!el)return;if(!GD){el.innerHTML='';return;}GH=[];const K=GD.keys,all=K.length>6,W=GD.w,h=w=>(w.t-W[0].t)/3600,one=['heat','pitch','track','width'].includes(GV);
+ const views=GVS.filter(v=>all||!['semi','updown','heat'].includes(v[0]));if(!views.some(v=>v[0]==GV))GV='err';
+ let body='',say='';
+ if(!W.length)body='<p class="hint">No finished sweep yet.</p>';
+ else{const last=W[W.length-1],perKey={x:keyName,xt:keyTicks,yn:'ct'},both=f=>[0,1].map(o=>({n:'VCO '+(o+1),c:GVC[o],p:K.map(m=>[m,f(o,m)])})),
+   cs=K.filter(m=>m%12==0),shade=i=>{const k=cs.length>1?i/(cs.length-1):1;return k<.5?`color-mix(in oklab,var(--pitch) ${45+110*k}%,var(--panel))`:`color-mix(in oklab,var(--txt) ${170*(k-.5)}%,var(--pitch))`;},
+   time={x:v=>v.toFixed(1)+' h, '+(W.reduce((a,w)=>Math.abs(h(w)-v)<Math.abs(h(a)-v)?w:a).temp??'?')+' &deg;C',xt:hourTicks,yn:'ct',ends:1},warm=tempSpan()>=.5;
+  const step=(o,n)=>m=>avg(W.map(w=>sub(relOf(w,o,m+n),relOf(w,o,m))).filter(isN));
+  const range='<p class="hint">For this one the temperature has to change by at least 0.5 &deg;C during the test. So far: '+tempSpan().toFixed(2)+' &deg;C.</p>';
+  if(GV=='err'){say='How far each key is off when C4 is exactly in tune. A flat line at 0 is perfect.';body=gChart(both((o,m)=>relOf(last,o,m)),perKey);}
+  if(GV=='oct'){say='Each point is the octave that starts on that key. Above 0 it is too wide, below 0 too narrow.';body=gChart(both((o,m)=>sub(relOf(last,o,m+12),relOf(last,o,m))),perKey);}
+  if(GV=='semi'){say='The step from each key to the next one, off from 100 ct, averaged over all sweeps. Single peaks point at the DAC or the oscillator, not at temperature.';body=gChart(both((o,m)=>step(o,1)(m)),perKey);}
+  if(GV=='updown'){const pair=(o,m)=>avg(W.map((w,i)=>i&&w.down!=W[i-1].down?(w.down?-1:1)*(sub(relOf(w,o,m),relOf(W[i-1],o,m))??NaN):null).filter(isN));say='Each sweep going up minus its neighbour going down, averaged. Near 0 means the direction doesn\'t matter.';body=gChart(both((o,m)=>pair(o,m)),perKey);}
+  if(GV=='perc'){say='How much each key moves when it gets one degree warmer, C4 included. A straight sloping line means one correction for the scale is enough.';body=warm?gChart(both((o,m)=>{const f=fitLine(W.map(w=>[w.temp,absOf(w,o,m)]));return f?f.k:null;}),{...perKey,yn:'ct/&deg;C'}):range;}
+  if(GV=='pitch'||GV=='track'){const f=GV=='pitch'?absOf:relOf;say=GV=='pitch'?'Drift since the first sweep.':'Drift since the first sweep, with the shift of C4 taken off. This is what stays when you only correct one note.';
+   body=gChart(cs.filter(m=>GV=='pitch'||m!=60).map(m=>{const b=firstOf(w=>f(w,GO,m));return{n:keyName(m),c:shade(cs.indexOf(m)),p:W.map(w=>[h(w),sub(f(w,GO,m),b)])};}),time);}
+  if(GV=='width'){say='How much each octave got wider or narrower since the first sweep.';body=gChart(cs.slice(0,-1).map((m,i)=>{const f=w=>sub(relOf(w,GO,m+12),relOf(w,GO,m)),b=firstOf(f);return{n:keyName(m)+'-'+keyName(m+12),c:shade(i),p:W.map(w=>[h(w),sub(f(w),b)])};}),time);}
+  const span=(w,o)=>sub(relOf(w,o,96),relOf(w,o,36)),base=[0,1].map(o=>firstOf(w=>span(w,o)));
+  if(GV=='span'){say='How much the five octaves from C2 to C7 got wider or narrower since the first sweep.';body=gChart([0,1].map(o=>({n:'VCO '+(o+1),c:GVC[o],p:W.map(w=>[h(w),sub(span(w,o),base[o])])})),time);}
+  if(GV=='scat'){if(!warm)body=range;else{const S=[],t=[];for(const o of[0,1]){const p=W.map(w=>[w.temp,sub(span(w,o),base[o])]).filter(q=>isN(q[0])&&isN(q[1])),f=fitLine(p);S.push({n:'VCO '+(o+1),c:GVC[o],p,dots:1});if(f){const x=p.map(q=>q[0]),a=Math.min(...x),b=Math.max(...x);S.push({n:'line VCO '+(o+1),c:GVC[o],dash:1,p:[[a,f.c+f.k*a],[b,f.c+f.k*b]]});t.push(`VCO ${o+1}: ${ct2(f.k/5)} ct per octave per &deg;C, r = ${f.r.toFixed(3)}`);}}
+    say='One dot per sweep: C2 to C7, change since the first sweep. '+t.join('. ')+'.';body=gChart(S,{x:v=>v+' &deg;C',xt:tempTicks,yn:'ct'});}}
+  if(GV=='heat'){if(!warm)body=range;else body=gHeat();say='Error of each key with C4 taken off, averaged per piece of the temperature range. Red = too high, blue = too low.';}
+  if(GV=='tab'){say='Over the whole test, in cents, C4 included. Drift = highest minus lowest. Spread = standard deviation.';const c=(o,m)=>{const v=W.map(w=>absOf(w,o,m)).filter(isN);if(!v.length)return '<td>&ndash;</td>'.repeat(5);const a=avg(v),lo=Math.min(...v),hi=Math.max(...v),f=warm&&fitLine(W.map(w=>[w.temp,absOf(w,o,m)]));return[lo,hi].map(x=>`<td>${ct2(x)}</td>`).join('')+`<td>${(hi-lo).toFixed(2)}</td><td>${Math.sqrt(avg(v.map(x=>(x-a)**2))).toFixed(2)}</td><td>${f?ct2(f.k):'&ndash;'}</td>`;};
+   body=`<div style="max-height:380px;overflow:auto"><table><tr class="hint"><td></td>${[1,2].map(n=>`<td>VCO ${n} lowest</td><td>highest</td><td>drift</td><td>spread</td><td>ct/&deg;C</td>`).join('')}</tr>${K.map(m=>`<tr><td><b>${keyName(m)}</b></td>${c(0,m)}${c(1,m)}</tr>`).join('')}</table></div>`;}}
+ el.innerHTML=`<div class="row"><select id="gView" onchange="GV=this.value;graphDraw()">${views.map(v=>`<option value="${v[0]}"${v[0]==GV?' selected':''}>${v[1]}</option>`).join('')}</select>${one?`<span class="seg">${[0,1].map(o=>`<span class="${o==GO?'on':''}" onclick="GO=${o};graphDraw()">VCO ${o+1}</span>`).join('')}</span>`:''}<span class="hint">${W.length} sweeps, ${new Date(GD.s*1000).toLocaleString()}</span></div><p class="hint">${say}</p>${body}`;}
+// Keys from left to right, temperature from bottom to top
+function gHeat(){const W=GD.w.filter(w=>isN(w.temp)),K=GD.keys,t=W.map(w=>w.temp),a=Math.min(...t),n=Math.min(12,Math.max(3,Math.round(tempSpan()/.25))),d=(tempSpan()||1)/n,rows=Array.from({length:n},(_,i)=>W.filter(w=>Math.min(n-1,Math.floor((w.temp-a)/d))==i));
+ const V=rows.map(r=>K.map((m,i)=>avg(r.map(w=>w.o[GO].rel[i]).filter(isN)))),top=Math.max(.5,...V.flat().filter(isN).map(Math.abs)),cw=(1000-68)/K.length,ch=Math.min(34,300/n);GH.push(0);const id=GH.length-1;let g='';
+ V.forEach((r,j)=>{const y=(n-1-j)*ch;g+=`<text x="54" y="${y+ch/2+4}" text-anchor="end">${(a+(j+.5)*d).toFixed(2)}&deg;</text>`;r.forEach((v,i)=>{if(isN(v))g+=`<rect x="${(60+i*cw).toFixed(1)}" y="${y}" width="${(cw-1).toFixed(1)}" height="${ch-1}" fill="color-mix(in oklab,var(--${v>0?'v1':'v2'}) ${(100*Math.abs(v)/top).toFixed(0)}%,var(--cell2))" data-t="<b>${keyName(K[i])}, ${(a+(j+.5)*d).toFixed(2)} &deg;C</b><br>${ct2(v)} ct"/>`;});});
+ K.forEach((m,i)=>{if(m%12==0)g+=`<text x="${60+(i+.5)*cw}" y="${n*ch+16}" text-anchor="middle">${keyName(m)}</text>`;});
+ return `<div class="row hint"><span>-${top.toFixed(1)} ct</span><i style="width:160px;height:10px;background:linear-gradient(90deg,var(--v2),var(--cell2),var(--v1))"></i><span>+${top.toFixed(1)} ct</span></div><div style="position:relative"><svg viewBox="0 0 1000 ${n*ch+24}" class="gr" onpointermove="gHeatTip(event,${id})" onpointerleave="gLeave(${id})">${g}</svg><div class="gtip" id="gt${id}"></div></div>`;}
 const keyName=k=>['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'][k%12]+(Math.floor(k/12)-1);
 // Each test has its own usual times
 function octKind(){const k=$('octK').value=='1';$('octI').value=k?10:5;$('octS').value=k?500:2000;}

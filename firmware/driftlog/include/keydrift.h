@@ -149,6 +149,49 @@ inline Stats stats(const Sweep &w, int o) {
   return r;
 }
 
+// ---- for the graphs on the web page (v3.49): one short line per oscillator per sweep. Only good measurements:
+// sweep, unix time, temperature, down, oscillator, average error of C4, and then the error of every key with
+// that of C4 taken off. Not measured = empty. The page calculates the rest.
+constexpr int GRAPH_LINE = 1000;
+struct GraphLine {  // puts values in a line, with commas between them
+  char *out;
+  int size, n;
+  void add(double v, int decimals) {
+    n += std::isfinite(v) && std::fabs(v) < 1e5 ? snprintf(out + n, size - n, ",%.*f", decimals, v) : snprintf(out + n, size - n, ",");
+    n = std::min(n, size - 2);
+  }
+  int close() {
+    out[n++] = '\n', out[n] = 0;
+    return n;
+  }
+};
+inline int graphLine(char *out, int size, const Sweep &w, int o) {
+  double temp = 0, c4 = 0;
+  int nt = 0, nc = 0;
+  for (int s = 0; s < STEPS; s++) {
+    if (w.step[s].tempC100 != INT16_MIN) temp += w.step[s].tempC100 / 100.0, nt++;
+    if (isRef(s) && w.step[s].osc[o].valid()) c4 += errorCents(w, o, s), nc++;
+  }
+  GraphLine g{out, size, snprintf(out, size, "%lu,%lu", (unsigned long)w.id, (unsigned long)w.t)};
+  g.add(nt ? temp / nt : NAN, 2), g.add(w.down(), 0), g.add(o, 0), g.add(nc ? c4 / nc : NAN, 2);
+  for (int k = FIRST; k <= LAST_KEY; k++) g.add(goodRelative(w, o, k), 2);
+  return g.close();
+}
+// The same for the test with six notes
+inline int graphLine(char *out, int size, const octdrift::Sweep &w, int o) {
+  double temp = 0;
+  int nt = 0;
+  for (const octdrift::Step &s : w.step)
+    if (s.tempC100 != INT16_MIN) temp += s.tempC100 / 100.0, nt++;
+  auto good = [&](int s) { return w.step[s].osc[o].valid(); };
+  const bool refs = good(0) && good(octdrift::LAST);
+  GraphLine g{out, size, snprintf(out, size, "%lu,%lu", (unsigned long)w.id, (unsigned long)w.t)};
+  g.add(nt ? temp / nt : NAN, 2), g.add(0, 0), g.add(o, 0);
+  g.add(refs ? (octdrift::errorCents(w, o, 0) + octdrift::errorCents(w, o, octdrift::LAST)) / 2 : NAN, 2);
+  for (int s : octdrift::LADDER) g.add(refs && good(s) ? octdrift::relativeCents(w, o, s) : NAN, 2);
+  return g.close();
+}
+
 // ---- CSV
 constexpr const char *RAW_HEAD =
     "unix_time,utc,session_id,sweep_id,direction,step,oscillator,is_reference,temp_c,rh_pct,midi,note,requested_cv,dac_code,"

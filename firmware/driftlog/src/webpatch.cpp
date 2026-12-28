@@ -418,6 +418,39 @@ static void octCsv() {
   srv->sendContent("");
 }
 
+// The numbers behind the graphs (keydrift::graphLine). First line: 1 = all 88 keys, 0 = six notes.
+// from = a sweep: only the newer ones, so a page that stays open gets little.
+static void octGraph() {
+  const uint32_t want = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  const int64_t from = srv->hasArg("from") ? srv->arg("from").toInt() : 0;
+  bool found = false, keys = false;
+  for (const octdrift::Session &x : octdrift::sessions())
+    if (x.id == want) found = true, keys = x.keys;
+  if (!found) return srv->send(404, "text/plain", "no such drift test");
+  srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  srv->send(200, "text/plain", "");
+  struct Line {
+    char s[keydrift::GRAPH_LINE];
+  };
+  static Line &line = inPsram<Line>();
+  String chunk = keys ? "1\n" : "0\n";
+  chunk.reserve(4096);
+  auto put = [&](int n) {
+    chunk.concat(line.s, n);
+    if (chunk.length() > 3000) srv->sendContent(chunk), chunk = "";
+  };
+  auto sweep = [&](const auto &w) {
+    if ((int64_t)w.id < from || !srv->client().connected()) return;
+    for (int o = 0; o < keydrift::OSCS; o++) put(keydrift::graphLine(line.s, sizeof line.s, w, o));
+  };
+  octdrift::FileHead h;
+  uint32_t why;
+  if (keys) octdrift::readKeys(want, h, why, sweep);
+  else octdrift::read(want, h, sweep);
+  if (chunk.length()) srv->sendContent(chunk);
+  srv->sendContent("");
+}
+
 static void presetLoad() {
   int i = srv->arg("i").toInt();
   if (i < 0 || i >= presets::COUNT) {
@@ -834,6 +867,7 @@ void begin(WebServer &server) {
   server.on("/api/octdrift", HTTP_GET, sendOct);
   server.on("/api/octdrift", HTTP_POST, setOct);
   server.on("/multioctave.csv", octCsv);
+  server.on("/api/octdrift/graph", HTTP_GET, octGraph);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
   server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button
