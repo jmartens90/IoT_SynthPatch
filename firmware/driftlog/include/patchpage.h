@@ -146,6 +146,7 @@ h3.lnk,.lnk{cursor:pointer}
 .grp-h{font:italic 400 17px var(--serif);color:var(--txt);margin:20px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
 canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var(--bad)}.ok{color:var(--good)}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
+#clipDrop{border:2px dashed var(--grid);border-radius:3px;padding:22px;text-align:center;line-height:2;margin:10px 0}.cliptab{width:100%}.cliptab td{padding:7px 10px 7px 0;vertical-align:top}
 </style></head><body>
 <header><h1>)HTML" BRAND_SVG R"HTML(</h1>
 <nav><a href="#rack" id="track">Rack</a><a href="#cables" id="tcables">Patch cables</a><a href="#patches" id="tpatches">Patches</a><a href="#tools" id="ttools">Tools</a><a href="/">Drift log</a></nav>
@@ -215,6 +216,7 @@ table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 </div>
 <div id="drums"><div class="seqtop" id="drTop"></div><div class="pscroll"><div class="dgrid" id="drGrid"></div></div>
  <p class="hint">Click a cell to put a hit there, drag to paint. Record: press it (here or on the module), it waits for the next downbeat, then everything you play lands on the nearest step, each drum on its own row. Under a drum's name you see what plays it: from the start GATE 1 plays drum 1, GATE 2 drum 2 and so on (change it at the sample pads in the rack). The grid shows a recording when it is finished.</p></div>
+<div id="clips"></div><input type="file" id="clipFile" accept=".mid,.midi,.alc,.als" multiple style="display:none">
 <div id="song">
  <h2>Song (long sequence)</h2>
  <div class="row">Sequencer plays <select id="sSrc"></select> Gate <input id="sGate2" type="number" min="5" max="100">%
@@ -1054,8 +1056,9 @@ const Q=k=>bKey(SQ,bankOf(),k),QN=()=>sqAll().n.slice(SP*16,SP*16+16);
 let SP=0;
 function sqAll(){const v=V[Q('v')]||'';return {n:allNotes(SQ,bankOf()),
  v:Array.from({length:64},(_,i)=>parseInt(v[i^1],16)||0)};}
-const sqText=a=>({[Q('notes')]:a.n.slice(0,16).join(','),[Q('x')]:a.n.slice(16).map(n=>n.toString(16).padStart(2,'0')).join('').replace(/(00)+$/,''),
- [Q('v')]:a.v.map((_,i)=>a.v[i^1].toString(16)).join('').replace(/(00)+$/,'')});
+const noteText=(q,b,a)=>({[bKey(q,b,'notes')]:a.n.slice(0,16).join(','),[bKey(q,b,'x')]:a.n.slice(16).map(n=>n.toString(16).padStart(2,'0')).join('').replace(/(00)+$/,''),
+ [bKey(q,b,'v')]:a.v.map((_,i)=>a.v[i^1].toString(16)).join('').replace(/(00)+$/,'')});
+const sqText=a=>noteText(SQ,bankOf(),a);
 const sendAll=a=>setMany(sqText(a)).then(()=>drawRoll2());
 function seqPage(p){SP=p;drawSeqTop();fitRoll();drawRoll2();}
 const bFull=(n,b)=>(V[bKey(n,b,'notes')]||[]).some(x=>x)||!!V[bKey(n,b,'x')];
@@ -1070,7 +1073,7 @@ function drawSeqTop(){syncScale();knN=1000;const pages=Math.ceil(+V[Q('steps')]/
  <div class="seg">${KEYS.map((k,i)=>`<span class="${i==rollKey?'on':''}" onclick="setKey(${i})">${k}</span>`).join('')}</div>
  <div class="seg">${Object.keys(SCALES).map(k=>`<span class="${k==rollScale?'on':''}" onclick="setScale('${k}')">${k}</span>`).join('')}</div>
  <div class="seqrow"><div><label>bank</label><div class="seg" id="sqBank">${[1,2,3,4,5,6,7,8].map(b=>`<span class="${b==bankOf()?'on':''}" style="${bFull(SQ,b)?'font-weight:800':'opacity:.6'}" onclick="bankSel(${b})">${b}</span>`).join('')}</div></div>
-  <button onclick="bankCopy()">Copy to a free one</button><button onclick="bankButton()">Panel button 8 = next bank</button><span class="hint">${N8.some(b=>+V[`btn${b+1}.func`]==14)?'Next bank is on button '+N8.filter(b=>+V[`btn${b+1}.func`]==14).map(b=>b+1).join(', ')+': both sequencers and the drums move together':'Empty banks are skipped'}</span></div>
+  <button onclick="bankCopy()">Copy to a free one</button><button onclick="saveBank()">Save as MIDI clip</button><button onclick="bankButton()">Panel button 8 = next bank</button><span class="hint">${N8.some(b=>+V[`btn${b+1}.func`]==14)?'Next bank is on button '+N8.filter(b=>+V[`btn${b+1}.func`]==14).map(b=>b+1).join(', ')+': both sequencers and the drums move together':'Empty banks are skipped'}</span></div>
  <div class="seqrow">
   <div><label>clock</label><div class="seg">${C['clock.source'].map((n,k)=>`<span class="${k==+V['clock.source']?'on':''}" onclick="setv('clock.source',${k}).then(drawSeqTop)">${n}</span>`).join('')}</div></div>
   <div><label>step</label><select onchange="setv('${Q('div')}',this.value)">${opts(C['seq.div'],0,+V[Q('div')])}</select></div>
@@ -1124,11 +1127,11 @@ function transpose(d){const a=sqAll();a.n=a.n.map(n=>n?Math.min(119,Math.max(24,
 function randomize(){const r=rollRows().filter(n=>n<rollBase+24);sendNotes(QN().map(()=>Math.random()<.15?0:r[Math.floor(Math.random()*r.length)]));}  // notes of the key + scale shown
 function clearSeq(){sendAll({n:Array(64).fill(0),v:Array(64).fill(0)});}
 // ---- the window with sequencer 1, sequencer 2 and the song; opened from the rack and the patch cables
-let SEQWIN=0;  // 0 = closed, 1 / 2 = that sequencer, 3 = song
+let SEQWIN=0;  // 0 = closed, 1 / 2 = that sequencer, 3 = song, 4 = drums, 5 = clips
 function openSeq(n){SEQWIN=n;if(n<3){SQ=n;EB[n-1]=playBank(n);}closePopQuiet();$('seqdlg').style.display='block';drawSeqWin();}
 function closeSeq(){SEQWIN=0;$('seqdlg').style.display='none';render();}
-function drawSeqWin(){if(!SEQWIN)return;$('seqTabs').innerHTML=['Sequencer 1','Sequencer 2','Song / MIDI file','Drum sequencer'].map((t,k)=>`<span class="${k+1==SEQWIN?'on':''}" onclick="openSeq(${k+1})">${t}</span>`).join('');
- $('seq').style.display=SEQWIN<3?'':'none';$('song').style.display=SEQWIN==3?'':'none';$('drums').style.display=SEQWIN==4?'':'none';if(SEQWIN==4)return drawDrums();if(SEQWIN<3){drawSeqTop();fitRoll();drawRoll2();}else{drawSongCtl();showSong();}}
+function drawSeqWin(){if(!SEQWIN)return;$('seqTabs').innerHTML=['Sequencer 1','Sequencer 2','Song / MIDI file','Drum sequencer','Clips from Ableton'].map((t,k)=>`<span class="${k+1==SEQWIN?'on':''}" onclick="openSeq(${k+1})">${t}</span>`).join('');
+ $('seq').style.display=SEQWIN<3?'':'none';$('song').style.display=SEQWIN==3?'':'none';$('drums').style.display=SEQWIN==4?'':'none';$('clips').style.display=SEQWIN==5?'':'none';if(SEQWIN==4)return drawDrums();if(SEQWIN==5)return drawClips();if(SEQWIN<3){drawSeqTop();fitRoll();drawRoll2();}else{drawSongCtl();showSong();}}
 // ---- the drum sequencer (v3.25): 8 lanes of 'x' and '-' (drum.1 .. drum.8), one per sample pad
 let REC=[0,0,-1],recT=0,DP=null;  // REC = state, beat, number of takes; DP = painting: {l, on}
 // v3.26: 8 patterns. EP = the one in the window, 1..8. Pattern 1 is drum.1 .. drum.8, the others patN.1 .. patN.8
@@ -1148,7 +1151,7 @@ function drawDrums(){if(!EP)EP=playPat();const n=+V[pSteps(EP)],mu=+V['drum.mute
   <div><label>for</label><div class="seg">${sel([[0,'until I stop'],[4,'4 beats'],[8,'8'],[16,'16'],[32,'32']],'drum.recbeats')}</div></div>
   <div><label>recording</label><div class="seg">${sel([[0,'adds to the pattern'],[1,'starts a new one']],'drum.recnew')}</div></div></div>
  <div class="seqrow"><div class="seg">${sel([[0,'Off'],[1,'On']],'drum.on')}</div>
-  <div><label>pattern</label><div class="seg" id="drPat">${[1,2,3,4,5,6,7,8].map(p=>`<span class="${p==EP?'on':''}" style="${pFull(p)?'font-weight:800':'opacity:.6'}" onclick="patSel(${p})">${p}</span>`).join('')}</div></div><button onclick="patCopy()">Copy to a free one</button>
+  <div><label>pattern</label><div class="seg" id="drPat">${[1,2,3,4,5,6,7,8].map(p=>`<span class="${p==EP?'on':''}" style="${pFull(p)?'font-weight:800':'opacity:.6'}" onclick="patSel(${p})">${p}</span>`).join('')}</div></div><button onclick="patCopy()">Copy to a free one</button><button onclick="saveDrums()">Save as MIDI clip</button>
   <div><label>length</label><div class="seg">${sel([[16,'1 bar'],[32,'2'],[48,'3'],[64,'4']],pSteps(EP))}</div></div>
   <div><label>steps of</label><select onchange="setv('drum.div',this.value).then(drawDrums)">${opts(C['drum.div'],0,+V['drum.div'])}</select></div>
   <div><label>plays the sample pads</label><div class="seg">${sel([[1,'yes'],[0,'no, triggers only']],'drum.pads')}</div></div>
@@ -1466,9 +1469,9 @@ function parseMidi(buf){const d=new DataView(buf);let p=0;
    if(st===0xFF){const ty=d.getUint8(p++),l=vlq();if(ty===3)for(let i=0;i<l;i++)name+=String.fromCharCode(d.getUint8(p+i));p+=l;continue}
    if(st===0xF0||st===0xF7){p+=vlq();continue}
    const ty=st&0xF0,ch=st&15,a=d.getUint8(p++),b=(ty===0xC0||ty===0xD0)?0:d.getUint8(p++);
-   if(ty===0x90&&b>0){(open[ch*128+a]=open[ch*128+a]||[]).push(notes.length);notes.push({n:a,ch,s:tick,e:-1})}
+   if(ty===0x90&&b>0){(open[ch*128+a]=open[ch*128+a]||[]).push(notes.length);notes.push({n:a,v:b,ch,s:tick,e:-1})}
    else if(ty===0x80||(ty===0x90&&b===0)){const q=open[ch*128+a];if(q&&q.length)notes[q.shift()].e=tick}}
-  notes.forEach(x=>{if(x.e<0)x.e=tick});tracks.push({name:name||('Track '+(t+1)),notes});p=end;}
+  notes.forEach(x=>{if(x.e<0)x.e=tick});tracks.push({name:name||('Track '+(t+1)),notes,end:tick});p=end;}
  return {ppq,tracks};}
 const SPB={16:8,14:4,15:6,11:2,13:3};  // steps per quarter note for each grid
 let MID=null;
@@ -1515,6 +1518,75 @@ async function songs(){const l=await (await fetch('/api/songs')).json();
 async function songLoad(n){await post('/api/songs/load?name='+encodeURIComponent(n));await setv('seq.source',1);songs();}
 async function songDel(n){if(confirm('Delete song '+n+'?')){await post('/api/songs/delete?name='+encodeURIComponent(n));songs();}}
 function bind(id,key){const e=$(id);e.value=V[key];e.onchange=()=>setv(key,e.value);}
+// ---------------------------------------------------------------- v3.57 clips from and to Ableton Live (all in the browser)
+// Three kinds of files: .mid (Export MIDI Clip), .alc (a clip from Live's own library) and .als (a whole Live Set). The
+// last two are XML, packed with gzip. Whatever it was, it becomes a list of clips: {name, len, notes:[{n,v,s,e}]},
+// with the times in beats from the start of the clip. A bank is one note at a time and at most 64 steps.
+let CLIPS=[],CGRID=14;
+const kid=(e,t)=>e?[...e.children].find(c=>c.tagName==t):null,kval=(e,t)=>{const k=kid(e,t);return k?k.getAttribute('Value')||'':'';};
+function midClips(buf,file){const m=parseMidi(buf),ts=m.tracks.filter(t=>t.notes.length);
+ return ts.map(t=>{const end=Math.max(t.end,...t.notes.map(x=>x.e))/m.ppq;return {name:ts.length>1?t.name:file.replace(/\.\w+$/,''),len:Math.max(1,Math.ceil(end-0.01)),notes:t.notes.map(x=>({n:x.n,v:x.v,s:x.s/m.ppq,e:x.e/m.ppq}))};});}
+async function liveClips(buf,file){const b=new Uint8Array(buf);let t;
+ if(b[0]==0x1f&&b[1]==0x8b){if(!window.DecompressionStream)throw 'this browser is too old to open Live files, use a .mid file';t=await new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text();}else t=new TextDecoder().decode(b);
+ const x=new DOMParser().parseFromString(t,'text/xml');if(!x.querySelector('Ableton'))throw 'not a file of Ableton Live';
+ return [...x.getElementsByTagName('MidiClip')].map(c=>{const lp=kid(c,'Loop'),a=+kval(lp,'LoopStart')||0,z=+kval(lp,'LoopEnd')||0,tr=c.closest('MidiTrack'),nm=kval(c,'Name'),notes=[];
+  for(const k of c.getElementsByTagName('KeyTrack')){const n=+kval(k,'MidiKey');for(const q of k.getElementsByTagName('MidiNoteEvent')){const s=+q.getAttribute('Time')-a,d=+q.getAttribute('Duration');
+   if(q.getAttribute('IsEnabled')!='false'&&s>=-0.001&&s<z-a)notes.push({n,v:Math.round(+q.getAttribute('Velocity')||100),s:Math.max(0,s),e:Math.min(s+d,z-a)});}}
+  const track=tr?kval(kid(tr,'Name'),'EffectiveName'):'';return {name:nm||track||file.replace(/\.\w+$/,''),track:nm?track:'',len:z-a,notes};}).filter(c=>c.notes.length&&c.len>0);}
+// The step length that suits most clips: 1/16, triplets if the notes are clearly there, 1/8 if that makes a long clip fit
+function clipGrid(cs){const all=cs.flatMap(c=>c.notes),off=q=>all.reduce((a,x)=>a+Math.abs(x.s*q-Math.round(x.s*q))/q,0)/(all.length||1);
+ if(off(6)<off(4)*0.5&&off(4)>0.01)return 15;return cs.some(c=>c.len>16)&&all.every(x=>Math.abs(x.s*2-Math.round(x.s*2))<0.12)?11:14;}
+// One clip -> the 64 notes and velocities of a bank
+function clipSteps(c,grid,pick){const q=SPB[grid],full=Math.max(1,Math.ceil(c.len*q-0.01)),steps=Math.min(64,full),n=Array(64).fill(0),v=Array(64).fill(0);let chords=0,prev=null;
+ const ev=c.notes.map(x=>{let s=Math.round(x.s*q),e=Math.max(s+1,Math.round(x.e*q));const w=s>=full;if(w){s=0;e=1;}return {x,s,e,w};});  // w = played just before the end: the first step of the next round, if that is free
+ for(let i=0;i<steps;i++){let a=ev.filter(o=>o.s<=i&&i<o.e);if(a.some(o=>!o.w))a=a.filter(o=>!o.w);if(new Set(a.map(o=>o.x.n)).size>1)chords++;
+  a.sort((p,r)=>pick=='low'?p.x.n-r.x.n||r.s-p.s:pick=='last'?r.x.s-p.x.s:r.x.n-p.x.n||r.s-p.s);const o=a[0];
+  if(o){n[i]=Math.min(127,Math.max(1,o.x.n));v[i]=o===prev?15:Math.min(14,Math.max(1,Math.round(o.x.v/9)));}prev=o||null;}
+ return {n,v,steps,full,chords};}
+// Drums: the first 8 pads of a Drum Rack (C1 = note 36 and up) are the 8 rows
+function clipDrums(c,grid){const q=SPB[grid],full=Math.max(1,Math.ceil(c.len*q-0.01)),steps=Math.min(64,full),l=N8.map(()=>Array(64).fill('-'));let lost=0;
+ for(const x of c.notes){const s=Math.round(x.s*q)%full,k=x.n-36;if(k<0||k>7)lost++;else if(s<steps)l[k][s]='x';}
+ return {l:l.map(a=>a.join('').replace(/-+$/,'')),steps,full,lost};}
+async function openClips(files){const got=[];for(const f of files){try{const b=await f.arrayBuffer();got.push(...(/\.midi?$/i.test(f.name)?midClips(b,f.name):await liveClips(b,f.name)));}catch(e){toast(f.name+': '+(typeof e=='string'?e:'cannot read this file'));}}
+ if(got.length){CLIPS=got;CGRID=clipGrid(got);
+  const free=[1,2,3,4,5,6,7,8].filter(b=>!bFull(SQ,b)).map(b=>`${SQ}.${b}`),fd=[1,2,3,4,5,6,7,8].filter(p=>!pFull(p)).map(p=>'d.'+p),few=got.length<=8;
+  got.forEach(c=>{c.to=few?((/drum|kit|perc|beat/i.test(c.name+' '+(c.track||''))?fd:free).shift()||''):'';});}
+ else if(files.length)toast('No MIDI clips with notes in there');
+ openSeq(5);}
+const CLIPTO=()=>[[1,'Sequencer 1, bank '],[2,'Sequencer 2, bank '],['d','Drum pattern ']].map(([s,t])=>`<optgroup label="${t.replace(/(, bank)? $/,'')}">`+[1,2,3,4,5,6,7,8].map(b=>`<option value="${s}.${b}">${t}${b}${(s=='d'?pFull(b):bFull(s,b))?' (replace)':''}</option>`).join('')+'</optgroup>').join('');
+function drawClips(){const g=+CGRID,bars=x=>+(x/SPB[g]/4).toFixed(2),pick=localStorage.cpick||'high';
+ $('clips').innerHTML=`<div id="clipDrop"><b>Drop a clip or a whole Live Set here</b><br><span class="hint">.mid, .alc or .als. You can drop it anywhere on this page.</span><br><button onclick="$('clipFile').click()">Choose a file</button></div>
+ ${CLIPS.length?`<div class="seqrow"><div><label>one step is</label><select id="clGrid" onchange="CGRID=+this.value;drawClips()">${[[14,'1/16'],[15,'1/16T'],[11,'1/8'],[13,'1/8T'],[16,'1/32']].map(([k,t])=>`<option value="${k}"${k==g?' selected':''}>${t}</option>`).join('')}</select></div>
+  <div><label>of a chord it plays</label><select id="clPick" onchange="localStorage.cpick=this.value;drawClips()">${[['high','the highest note'],['low','the lowest note'],['last','the newest note']].map(([k,t])=>`<option value="${k}"${k==pick?' selected':''}>${t}</option>`).join('')}</select></div>
+  <span style="flex:1"></span><button class="pri" id="clSend" onclick="sendClips()">Send to the module</button></div>
+ <table class="cliptab">${CLIPS.map((c,i)=>{const d=c.to[0]=='d',r=d?clipDrums(c,g):clipSteps(c,g,pick),w=[];if(r.full>64)w.push(`only the first ${bars(64)} of ${bars(r.full)} bars fit`);if(r.lost)w.push(`${r.lost} note${r.lost>1?'s':''} outside C1-G1 (in Live) left out`);if(r.chords)w.push('has chords');
+  return `<tr><td><b>${esc(c.name)}</b>${c.track?`<br><small class="hint">${esc(c.track)}</small>`:''}</td><td class="hint">${bars(r.full)} bar${bars(r.full)==1?'':'s'}, ${c.notes.length} notes${w.length?'<br>'+w.join(', '):''}</td>
+  <td><select data-c="${i}" onchange="CLIPS[${i}].to=this.value;drawClips()"><option value="">do not send</option>${CLIPTO()}</select></td></tr>`;}).join('')}</table>`:''}
+ <p class="hint">In Live: right-click a MIDI clip and choose Export MIDI Clip, or save your set and drop the .als file. To go back, choose Save as MIDI clip at a sequencer bank or a drum pattern, and drag that file into Live.</p>`;
+ document.querySelectorAll('.cliptab select').forEach(s=>s.value=CLIPS[+s.dataset.c].to);}
+async function sendClips(){const l=CLIPS.filter(c=>c.to);if(!l.length)return toast('Choose where a clip goes');if(new Set(l.map(c=>c.to)).size<l.length)return toast('Two clips go to the same place');
+ const o={},pick=localStorage.cpick||'high';
+ for(const c of l){const [s,b]=c.to.split('.');
+  if(s=='d'){const r=clipDrums(c,CGRID);N8.forEach(k=>o[pKey(k,+b)]=r.l[k]);o[pSteps(+b)]=r.steps;o['drum.div']=CGRID;o['drum.on']=1;}
+  else{const r=clipSteps(c,CGRID,pick),t=noteText(+s,+b,r);Object.assign(o,t);o[bKey(+s,+b,'steps')]=r.steps;o[bKey(+s,1,'div')]=CGRID;if(s=='1')o['seq.source']=0;else o['seq2.on']=1;}}
+ $('clSend').disabled=true;const e=Object.entries(o);for(let i=0;i<e.length;i+=24)await setMany(Object.fromEntries(e.slice(i,i+24)));  // in pieces: a request may not get too long
+ const [s,b]=l[0].to.split('.');if(s=='d'){openSeq(4);await patSel(+b);}else{openSeq(+s);SP=0;await bankSel(+b);}
+ const n=+s;toast(l.length+(l.length>1?' clips are':' clip is')+' in the module. '+(s!='d'&&vSeq(0)!=n&&vSeq(1)!=n?'To hear it, choose a V/oct at "pitch goes to".':'Save the patch to keep '+(l.length>1?'them.':'it.')));}
+// ---- a bank as a .mid file: 96 ticks per beat, one track, as long as the bank so that it loops in Live
+const STEPT=d=>[384,192,96,72,64,48,36,32,24,18,16,12,9,8,6,4,3][d]*4;
+function midiBytes(name,len,notes){const vl=n=>{const r=[n&127];while(n>>=7)r.unshift(n&127|128);return r;},u=(n,k)=>Array.from({length:k},(_,i)=>n>>>8*(k-1-i)&255),ev=[],nm=[...name].map(c=>c.charCodeAt(0)&127);
+ for(const x of notes)ev.push([x.s,1,[0x90,x.n,x.v]],[Math.min(x.e,len),0,[0x80,x.n,0]]);ev.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);  // at the same moment: first the notes that end
+ const t=[0,0xFF,3,...vl(nm.length),...nm];let at=0;for(const [k,,b] of ev){t.push(...vl(k-at),...b);at=k;}t.push(...vl(len-at),0xFF,0x2F,0);
+ return new Uint8Array([77,84,104,100,...u(6,4),...u(0,2),...u(1,2),...u(96,2),77,84,114,107,...u(t.length,4),...t]);}
+function saveMid(name,len,notes){if(!notes.length)return toast('There are no notes here yet');const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([midiBytes(name,len,notes)],{type:'audio/midi'}));a.download=name+'.mid';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+function bankNotes(){const a=sqAll(),k=+V[Q('steps')],t=STEPT(+V[Q('div')]),g=Math.max(50,+V[Q('gate')])/100,r=[];
+ for(let i=0;i<k;i++){if(!a.n[i])continue;const l=r[r.length-1];if(a.v[i]==15&&i&&l&&l.n==a.n[i]&&l.i==i-1){l.i=i;l.e+=t;}else r.push({n:a.n[i],v:a.v[i]&&a.v[i]<15?a.v[i]*9:100,s:i*t,e:Math.round((i+g)*t),i});}return r;}
+const saveBank=()=>saveMid(`Sequencer ${SQ} bank ${bankOf()}`,V[Q('steps')]*STEPT(+V[Q('div')]),bankNotes());
+function saveDrums(){const t=STEPT(+V['drum.div']),k=+V[pSteps(EP)],r=[];for(let s=0;s<k;s++)N8.forEach(l=>{if(dHit(l,s))r.push({n:36+l,v:100,s:s*t,e:s*t+(t>>1)});});saveMid('Drum pattern '+EP,k*t,r);}
+$('clipFile').onchange=async e=>{await openClips([...e.target.files]);e.target.value='';};
+const hasFiles=e=>e.dataTransfer&&[...e.dataTransfer.types].includes('Files')&&!(e.target.matches&&e.target.matches('input[type=file]'));
+addEventListener('dragover',e=>{if(hasFiles(e))e.preventDefault();});
+addEventListener('drop',e=>{if(!hasFiles(e))return;e.preventDefault();const f=[...e.dataTransfer.files].filter(x=>/\.(midi?|alc|als)$/i.test(x.name));if(f.length)openClips(f);else toast('Drop a .mid, .alc or .als file');});
 function drawSongCtl(){$('sSrc').innerHTML=opts(C['seq.source']);bind('sSrc','seq.source');bind('sGate2','seq.gate');
  $('vA2').innerHTML=$('vB2').innerHTML=opts(C['voct.a']);bind('vA2','voct.a');bind('vB2','voct.b');}
 // ---------------------------------------------------------------- tabs

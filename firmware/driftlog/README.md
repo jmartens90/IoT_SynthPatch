@@ -214,6 +214,19 @@ text (`/patches/<name>.txt` on the flash, `name=value` per line, see `include/pa
 patches still load after an update that adds settings. REST API: see the top of `src/webpatch.cpp`.
 Envelope times are in ms (screen and web), sustain is a %.
 
+## Clips from and to Ableton Live (v3.57)
+
+Web page `/patch` → open a sequencer → **Clips from Ableton**, or drop the file anywhere on the page:
+
+- `.mid`: in Live, right-click a MIDI clip and choose *Export MIDI Clip*.
+- `.als`: a whole Live Set. The page lists all its MIDI clips. `.alc`, a clip from Live's library, works too.
+- For every clip you choose a bank of sequencer 1 or 2, or a drum pattern (C1 to G1 in Live = drum 1 to 8).
+- A bank plays one note at a time and has at most 64 steps: 4 bars of 1/16 or 8 bars of 1/8. Of a chord you choose
+  the highest, lowest or newest note. All banks of a sequencer share one step length. Longer pieces: use a song.
+- Back to Live: *Save as MIDI clip* at a sequencer bank or a drum pattern, then drag that `.mid` file into Live.
+
+The browser does all of it (`include/patchpage.h`, "clips from and to Ableton Live"); the module only gets the steps.
+
 ## Songs: long sequences from MIDI files (v3.6)
 
 Web page `/patch` → **Song** tab. Pick a `.mid` file; the browser reads it (nothing is sent until
@@ -530,4 +543,6 @@ direction), so the app can count along by itself between two answers.
 where the next question starts (`include/logpart.h`). That one, `GET /api/samples` and `POST /api/samples/play` are allowed over Bluetooth.
 
 **v3.56.1:** the wave and the envelope on the CV pages are 3 pixels thick instead of 1.
+
+**v3.57:** clips from Ableton Live into the banks and drum patterns, and back as a `.mid` file.
 
