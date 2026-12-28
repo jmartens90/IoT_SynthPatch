@@ -5,13 +5,13 @@ ESP32-S3-WROOM-1-N16R2 firmware for IoT_SYNTHPATCH, built with [PlatformIO](http
 | Folder | What |
 |---|---|
 | [`bringup/`](bringup) | Hardware test shell used with [docs/bringup-test-plan.md](../docs/bringup-test-plan.md). One image, one command per subsystem. Breadboard dev kit wiring: [bringup/BREADBOARD.md](bringup/BREADBOARD.md) |
-| [`driftlog/`](driftlog) | Two-week test for two oscillators: frequency count on J26/J28, pitch hold via J23/J22, log of frequency, correction, temperature and humidity, web graphs + CSV download. v3 adds the TFT menu, LFOs/envelopes/MIDI (2 voices) on the CV outs, a tuner, screen and WiFi sleep. |
-| [`synthpatch/`](synthpatch) | The application. Stage A1 (LFO/envelope engine, plain C++17, runs and tests on a PC) is in; ESP32 integration, TFT, sensors and MQTT follow. |
+| [`driftlog/`](driftlog) | **The firmware of the module.** Measures two oscillators, corrects their pitch, logs everything with the temperature, and has the screen menu, the web page, MIDI, sequencers and drum samples. [Tour of the code](../docs/code-tour.md) |
+| [`synthpatch/`](synthpatch) | The LFO and envelope classes that driftlog uses, in plain C++17, with a demo and tests for the PC |
 
 ## Install
 
 1. Install VS Code + the PlatformIO extension, or `pip install platformio`.
-2. Open `firmware/bringup` (the folder with `platformio.ini`).
+2. Open `firmware/driftlog` (the folder with `platformio.ini`), or `firmware/bringup` to test a new board first.
 3. Build: `pio run`. The first build downloads the ESP32 toolchain (~1 GB).
 
 ## Flash
@@ -42,8 +42,8 @@ Stage 10 wifi set <ssid> <pass> | wifi on | wifi status | wifi forget
 ## Secrets
 
 WiFi credentials are typed into the shell and stored in the ESP32's NVS flash, never in the source.
-Later firmware reads broker credentials from `include/secrets.h`, which is git-ignored; copy
-`include/secrets.example.h` to create it.
+driftlog reads the first WiFi network and the OTA password from `include/secrets.h`, which is git-ignored;
+copy `include/secrets.example.h` to create it. More networks can be added on the module's own page `/wifi`.
 
 ## Notes from the schematics
 

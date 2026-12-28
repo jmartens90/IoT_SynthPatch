@@ -104,7 +104,7 @@ This version uses the LFO/envelope classes in `firmware/synthpatch/lib/engine`, 
 
 ```
 git fetch origin
-git checkout origin/claude/project-thread-v95200 -- firmware/driftlog firmware/synthpatch
+git checkout origin/main -- firmware/driftlog firmware/synthpatch
 platformio run -d firmware/driftlog -e ota -t upload
 ```
 

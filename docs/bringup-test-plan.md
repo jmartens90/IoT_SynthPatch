@@ -13,7 +13,7 @@ with a ±12 V "smoke stopper", USB-C cable (data), USB power meter, oscilloscope
 a patch cable or two, MIDI keyboard + TRS-A adapter, any VCO or a phone headphone output for the audio input.
 
 **Record evidence as you go.** Photos and short clips of the passing stages are your backup video
-for the course demo (see [iot-project-plan.md](iot-project-plan.md#demo-and-video-shot-list)).
+for the course demo (see [project.md](project.md#how-each-requirement-is-met)).
 
 ---
 
