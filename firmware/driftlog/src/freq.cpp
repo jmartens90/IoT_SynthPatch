@@ -150,12 +150,77 @@ static inline void sample(int ch, Counter &c, float x) {
   }
 }
 
+// ---- v3.48 the tone meter. toneStart() only leaves a request: the meter belongs to the capture task
+static constexpr int TONE_ROOM = 16;  // points: 0.4 s, and they are fetched every 5 ms
+struct Tone {
+  tonemeter::Meter meter;               // capture task only
+  bool ask = false;                // the rest is guarded by mtx
+  double hz = 0;                   // 0 = off
+  tonemeter::Point points[TONE_ROOM];
+  int n = 0;
+};
+static Tone tones[CHANNELS];
+static volatile bool toneAsk = false;
+
+void toneStart(int ch, double hz) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  Tone &t = tones[ch & 1];
+  t.hz = hz, t.ask = true, t.n = 0;
+  toneAsk = true;
+  xSemaphoreGive(mtx);
+}
+void toneStop() {
+  for (int ch = 0; ch < CHANNELS; ch++) toneStart(ch, 0);
+}
+int tonePoints(int ch, tonemeter::Point *out, int max) {
+  Tone &t = tones[ch & 1];
+  if (!t.n) return 0;
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  const int n = std::min(t.n, max);
+  std::copy(t.points, t.points + n, out);
+  std::copy(t.points + n, t.points + t.n, t.points);
+  t.n -= n;
+  xSemaphoreGive(mtx);
+  return n;
+}
+static void toneRequests() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  toneAsk = false;
+  for (Tone &t : tones) {
+    if (!t.ask) continue;
+    t.ask = false;
+    if (t.hz > 0) t.meter.start(t.hz, SAMPLE_RATE);
+    else t.meter.stop();
+  }
+  xSemaphoreGive(mtx);
+}
+static void tonePoint(Tone &t, const tonemeter::Point &p) {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  if (!t.ask && t.n < TONE_ROOM) t.points[t.n++] = p;  // ask: this is still the note before
+  xSemaphoreGive(mtx);
+}
+
 static void captureTask(void *) {
   static int32_t buf[CHUNK * 2];
   for (;;) {
     size_t got = 0;
     i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
+    if (toneAsk) toneRequests();
+    // The buffers hold 43 ms. A longer pause (the flash was being written) means samples are gone. The
+    // phase then jumps, so the tone meter begins again.
+    static uint32_t lastMs = 0;
+    const uint32_t ms = millis();
+    if (ms - lastMs > 38)
+      for (Tone &t : tones)
+        if (t.meter.on()) t.meter.start(t.meter.hz(), SAMPLE_RATE);
+    lastMs = ms;
+    for (int ch = 0; ch < CHANNELS; ch++) {
+      tonemeter::Point p;
+      if (tones[ch].meter.on())
+        for (int i = 0; i < frames; i++)
+          if (tones[ch].meter.add((float)buf[2 * i + ch] / 2147483648.0f, p)) tonePoint(tones[ch], p);
+    }
     for (int i = 0; i < frames; i++)  // interleaved: [L, R, L, R, ...]
       for (int ch = 0; ch < CHANNELS; ch++) {
         float x = (float)buf[2 * i + ch] / 2147483648.0f;

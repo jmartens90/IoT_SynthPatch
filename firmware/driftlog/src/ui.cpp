@@ -2054,8 +2054,14 @@ class OctDriftPage : public MenuPage {
         ->showIf([this] { return st_.state == State::Off; });
     add(std::make_unique<Action>("Start the test", [this](Ui &u) { msg_ = u.host().octStart(cfg_); }))
         ->showIf([this] { return st_.state != State::Running; });
+    add(std::make_unique<Choice>("Notes", std::vector<std::string>{"6: C2 to C7", "all 88 keys"}, [this] { return (int)cfg_.keys; },
+                                 [this](int v) {  // each test has its own usual times
+      const uint32_t hours = cfg_.durationS;
+      cfg_ = octdrift::Plan::standard(v == 1);
+      cfg_.durationS = hours;
+    }))->showIf([this] { return st_.state != State::Running; });
     add(std::make_unique<Choice>("Show", std::vector<std::string>{"overview", "notes", "octaves"}, [this] { return view_; },
-                                 [this](int v) { view_ = v; }))->showIf([this] { return st_.have; });
+                                 [this](int v) { view_ = v; }))->showIf([this] { return st_.have && !st_.cfg.keys; });
     add(std::make_unique<Number>("Every", [this] { return cfg_.intervalS / 60.0f; },
                                  [this](float v) { cfg_.intervalS = (uint32_t)std::lround(v) * 60; }, 1, 60, 1,
                                  Number::Scale::Linear, "min", 0))->showIf([this] { return st_.state != State::Running; });
@@ -2096,7 +2102,10 @@ class OctDriftPage : public MenuPage {
       const uint32_t all = octdrift::planned(s.cfg);
       row("Sweeps " + std::to_string(s.done) + (all ? " / " + std::to_string(all) : "") +
               (s.failed ? ", " + std::to_string(s.failed) + " bad" : ""),
-          s.step >= 0 ? std::string("measures ") + octdrift::NOTE_NAMES[s.step] : "next " + clock(s.nextS), s.failed ? col::WARN : col::DIM);
+          s.step < 0      ? "next " + clock(s.nextS)
+          : !s.cfg.keys ? std::string("measures ") + octdrift::NOTE_NAMES[s.step]
+                        : noteName(s.key) + (s.down ? " down " : " up ") + std::to_string(s.step + 1) + "/" + std::to_string(s.steps),
+          s.failed ? col::WARN : col::DIM);
     } else if (s.state == State::Tuning) {
       row("Turn both oscillators to C4", "0 V", col::TEXT);
       for (int o = 0; o < 2; o++) {
@@ -2111,7 +2120,11 @@ class OctDriftPage : public MenuPage {
     } else {
       row(s.have ? "Last test" : "Not started yet", s.have ? std::to_string(s.done) + " sweeps" : "", col::DIM);
     }
-    if (s.have) table(c, s, ry);
+    if (s.cfg.keys && s.state == State::Running) {
+      keyTable(c, s, ry);
+    } else if (s.have) {
+      table(c, s, ry);
+    }
     else if (s.state == State::Off) {
       row("C2 to C7 on both oscillators, with raw", "", col::DIM);
       row("voltages. V/oct to the VCOs, their", "", col::DIM);
@@ -2135,6 +2148,31 @@ class OctDriftPage : public MenuPage {
     return ry + 5 - y;
   }
   static std::string ct(double v) { return std::isnan(v) ? "--" : fmt("%+.1f", (float)v); }
+
+  // The 88 keys: how the measuring goes, and three numbers of the last sweep
+  void keyTable(Canvas &c, const octdrift::Status &s, int &ry) const {
+    ry += 3;
+    auto line = [&](const char *name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(200, ry, a, colour, Font::Small, Align::Right);
+      c.text(300, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto fine = [](float v) { return std::isnan(v) ? std::string("--") : fmt("%+.2f", v); };
+    auto part = [&](int o) {
+      const uint32_t all = s.good[o] + s.bad[o];
+      return all ? fmt("%.1f %%", 100.0f * s.good[o] / all) : std::string("--");
+    };
+    line("", "VCO1", "VCO2", col::DIM);
+    line("Good notes", part(0), part(1), s.bad[0] + s.bad[1] ? col::WARN : col::TEXT);
+    line("C4 drift", ct(s.refDrift[0]), ct(s.refDrift[1]), col::TEXT);
+    line("RMS error", fine(s.rms[0]), fine(s.rms[1]), col::TEXT);
+    line("ct / octave", fine(s.perOct[0]), fine(s.perOct[1]), col::TEXT);
+    const std::string took = s.tookS ? "1 sweep = " + clock(s.tookS) + ", " : "";
+    c.text(8, ry, took + (s.fileKb < 1000 ? std::to_string(s.fileKb) + " KB" : fmt("%.1f MB", s.fileKb / 1024.0f)) + (s.sd ? " on SD" : " on flash") +
+                      (s.missed ? ", " + std::to_string(s.missed) + " missed" : ""), col::DIM);
+    ry += 16;
+  }
 
   void table(Canvas &c, const octdrift::Status &s, int &ry) const {
     ry += 3;
@@ -2179,7 +2217,7 @@ class OctDriftPage : public MenuPage {
 
   Ui &ui_;
   octdrift::Status st_;
-  octdrift::Config cfg_;
+  octdrift::Plan cfg_;
   int view_ = 0;
   std::string msg_;
 };

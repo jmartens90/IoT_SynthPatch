@@ -304,11 +304,20 @@ static void sendOct() {
   j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
       ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
       ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
+      ",\"keys\":" + String((int)s.cfg.keys) + ",\"steps\":" + String(s.steps) + ",\"key\":" + String(s.key) + ",\"down\":" + String((int)s.down) +
+      ",\"missed\":" + String(s.missed) + ",\"took\":" + String(s.tookS) + ",\"good\":[" + String(s.good[0]) + "," + String(s.good[1]) +
+      "],\"bad\":[" + String(s.bad[0]) + "," + String(s.bad[1]) + "],\"rms\":[" + jnum(s.rms[0], 2) + "," + jnum(s.rms[1], 2) + "],\"peroct\":[" +
+      jnum(s.perOct[0], 2) + "," + jnum(s.perOct[1], 2) + "],\"c4drift\":[" + jnum(s.refDrift[0], 2) + "," + jnum(s.refDrift[1], 2) +
+      "],\"sd\":" + String((int)s.sd) + ",\"kb\":" + String(s.fileKb) + ",\"free\":" + String(s.freeMb10 / 10.0, 1) +
       ",\"planned\":" + String(octdrift::planned(s.cfg)) + ",\"step\":" + String(s.step) +
       ",\"temp\":" + jnum(s.climateOk ? s.tempC : NAN, 2) + ",\"rh\":" + jnum(s.climateOk ? s.rh : NAN, 1) +
       ",\"now\":[" + jnum(s.nowCt[0], 1) + "," + jnum(s.nowCt[1], 1) + "],\"note\":\"" + s.note + "\",\"sessions\":[";
   bool first = true;
-  for (uint32_t id : octdrift::sessions()) j += (first ? "" : ",") + String(id), first = false;
+  for (const octdrift::Session &x : octdrift::sessions()) j += (first ? "" : ",") + String(x.id), first = false;
+  j += "],\"full\":[";  // which of them are 88-note tests
+  first = true;
+  for (const octdrift::Session &x : octdrift::sessions())
+    if (x.keys) j += (first ? "" : ",") + String(x.id), first = false;
   j += "],\"osc\":[";
   for (int o = 0; s.have && o < octdrift::OSCS; o++) {
     j += o ? ",{\"notes\":[" : "{\"notes\":[";
@@ -323,11 +332,11 @@ static void sendOct() {
   }
   srv->send(200, "application/json", j + "]}");
 }
-static void setOct() {  // do=start (interval = min, hours, settle = ms) | tune | stop | delete (session)
+static void setOct() {  // do=start (keys = 1: all 88, interval = min, hours, settle = ms) | tune | stop | delete (session)
   const String what = srv->arg("do");
   const char *err = "";
   if (what == "start") {
-    octdrift::Config c;
+    octdrift::Plan c = octdrift::Plan::standard(srv->arg("keys") == "1");
     if (srv->hasArg("interval")) c.intervalS = lroundf(srv->arg("interval").toFloat() * 60);
     if (srv->hasArg("hours")) c.durationS = lroundf(srv->arg("hours").toFloat() * 3600);
     if (srv->hasArg("settle")) c.settleMs = srv->arg("settle").toInt();
@@ -345,42 +354,64 @@ static void setOct() {  // do=start (interval = min, hours, settle = ms) | tune 
   delay(60);  // the control task does it: then the answer shows it
   sendOct();
 }
-// The whole test as text, made line by line from the small file on the flash. summary=1: one line per
-// oscillator per sweep. session=all: every test, one after the other. Works while a test runs.
+// The whole test as text, made line by line from the small file. summary=1: one line per oscillator per
+// sweep. session=all: every test with six notes, session=allkeys: every one with 88. Works while a test runs.
 static void octCsv() {
-  const bool sum = srv->arg("summary") == "1", all = srv->arg("session") == "all";
-  auto list = octdrift::sessions();
-  const uint32_t want = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : list.empty() ? 0 : list.back();
-  if (!all && std::find(list.begin(), list.end(), want) == list.end()) return srv->send(404, "text/plain", "no such drift test");
+  const bool sum = srv->arg("summary") == "1", allSix = srv->arg("session") == "all", allKeys = srv->arg("session") == "allkeys";
+  const auto list = octdrift::sessions();
+  const uint32_t want = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : list.empty() ? 0 : list.back().id;
+  bool found = false, keys = allKeys;
+  for (const octdrift::Session &x : list)
+    if (allSix || allKeys ? x.keys == allKeys : x.id == want) found = true, keys = x.keys;
+  if (!found) return srv->send(404, "text/plain", "no such drift test");
   char name[96], when[20] = "all";
-  if (!all) {  // the local time it began
+  if (!allSix && !allKeys) {  // the local time it began
     const time_t t = want;
     struct tm g;
     localtime_r(&t, &g);
     strftime(when, sizeof when, "%Y%m%d_%H%M", &g);
   }
-  snprintf(name, sizeof name, "attachment; filename=\"multioctave_%s_%s.csv\"", sum ? "summary" : "drift", when);
+  snprintf(name, sizeof name, "attachment; filename=\"%s_%s_%s.csv\"", keys ? "full_keyboard" : "multioctave", sum ? "summary" : "drift", when);
   srv->sendHeader("Content-Disposition", name);
   srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv->send(200, "text/csv", "");
   String chunk;
   chunk.reserve(4096);
-  chunk = sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
+  chunk = keys ? (sum ? keydrift::SUMMARY_HEAD : keydrift::RAW_HEAD) : sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
+  char line[400];
+  auto put = [&](int n) {
+    chunk.concat(line, n);
+    if (chunk.length() > 3600) srv->sendContent(chunk), chunk = "";
+  };
   static octdrift::Baseline &base = inPsram<octdrift::Baseline>();
-  for (uint32_t id : list) {
-    if (!all && id != want) continue;
+  static keydrift::Baseline &keyBase = inPsram<keydrift::Baseline>();
+  octdrift::FileHead h;
+  for (const octdrift::Session &x : list) {
+    if (allSix || allKeys ? x.keys != allKeys : x.id != want) continue;
+    if (keys) {
+      keyBase = keydrift::Baseline();
+      uint32_t why;
+      octdrift::readKeys(x.id, h, why, [&](const keydrift::Sweep &w) {
+        if (!srv->client().connected()) return;  // the download was cancelled
+        if (!sum) keyBase.add(w);
+        for (int s = 0; s < (sum ? 1 : keydrift::STEPS); s++)
+          for (int o = 0; o < keydrift::OSCS; o++)
+            put(sum ? keydrift::summaryLine(line, sizeof line, x.id, w, o) : keydrift::rawLine(line, sizeof line, x.id, w, keyBase, s, o));
+      });
+      // Finished or cut off? As the last line of the summary, so a program can tell the difference
+      if (sum) {
+        const bool runs = octdrift::active() && octdrift::status().session == x.id;
+        put(snprintf(line, sizeof line, "%lu,,,,,,,,,,,,,,,,,,,%s\n", (unsigned long)x.id,
+                     why == 1 ? "test_finished" : why == 2 ? "test_stopped" : runs ? "test_running" : "test_interrupted"));
+      }
+      continue;
+    }
     base = octdrift::Baseline();
-    octdrift::FileHead h;
-    octdrift::read(id, h, [&](const octdrift::Sweep &w) {
+    octdrift::read(x.id, h, [&](const octdrift::Sweep &w) {
       base.add(w);
-      char line[320];
-      auto put = [&](int n) {
-        chunk.concat(line, n);
-        if (chunk.length() > 3700) srv->sendContent(chunk), chunk = "";
-      };
       for (int s = 0; s < (sum ? 1 : octdrift::STEPS); s++)
         for (int o = 0; o < octdrift::OSCS; o++)
-          put(sum ? octdrift::summaryLine(line, sizeof line, id, w, base, o) : octdrift::rawLine(line, sizeof line, id, w, base, s, o));
+          put(sum ? octdrift::summaryLine(line, sizeof line, x.id, w, base, o) : octdrift::rawLine(line, sizeof line, x.id, w, base, s, o));
     });
   }
   if (chunk.length()) srv->sendContent(chunk);

@@ -119,7 +119,7 @@ int main() {
   CHECK(due(1000, cfg, 3, 1000 + 300 * 9 + 40) == 9);  // off for a while: straight to the current one
   cfg.durationS = 0;
   CHECK(due(1000, cfg, 999, 1000 + 300 * 1000) == 1000 && !finished(1000, cfg, 99999999));
-  CHECK(checked({1, 0, 0}).intervalS == 60 && checked({300, 9, 99999}).settleMs == 5000);
+  CHECK(checked(Config{1, 0, 0}).intervalS == 60 && checked(Config{300, 9, 99999}).settleMs == 5000);
 
   printf(bad ? "octdrift: %d FAILED\n" : "octdrift: all tests passed\n", bad);
   return bad;

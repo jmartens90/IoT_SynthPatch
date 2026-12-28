@@ -30,11 +30,27 @@ struct Config {
   uint32_t durationS = 86400;  // 0 = until you stop it
   uint32_t settleMs = 2000;
 };
+// v3.48: which test. All 88 keys (keydrift.h) take about 3 minutes and find out the waiting time themselves
+struct Plan : Config {
+  bool keys = false;
+  static Plan standard(bool keys) {
+    Plan p;
+    p.keys = keys;
+    if (keys) p.intervalS = 600, p.settleMs = 500;
+    return p;
+  }
+};
 inline Config checked(Config c) {
   c.intervalS = std::min<uint32_t>(3600, std::max<uint32_t>(60, c.intervalS));
   c.durationS = std::min<uint32_t>(14 * 86400, c.durationS);
   c.settleMs = std::min<uint32_t>(5000, std::max<uint32_t>(250, c.settleMs));
   return c;
+}
+
+inline Plan checked(Plan p) {
+  static_cast<Config &>(p) = checked(static_cast<Config>(p));
+  if (p.keys) p.intervalS = std::max<uint32_t>(240, p.intervalS);
+  return p;
 }
 
 // ---- what goes into the file: 288 bytes per sweep, 83 KB for 24 hours
@@ -321,11 +337,20 @@ class Runner {
 enum class State : uint8_t { Off, Tuning, Running };
 struct Status {
   State state = State::Off;
-  Config cfg;
+  Plan cfg;
   uint32_t session = 0;     // of the test that runs, or of the last one
   uint32_t elapsedS = 0, nextS = 0;
   uint32_t done = 0, failed = 0;  // failed = with at least one bad measurement
+  uint32_t missed = 0;      // sweeps that didn't happen: the one before took too long, or the module was off
   int step = -1;            // the note that is being measured, -1 = waits at C4
+  // Only for the 88 keys (cfg.keys), and then last, drift ... stay empty
+  int steps = STEPS, key = 60;
+  bool down = false;
+  uint32_t good[OSCS] = {0, 0}, bad[OSCS] = {0, 0};  // keys measured in this test
+  uint32_t tookS = 0;       // the last sweep
+  float rms[OSCS] = {NAN, NAN}, perOct[OSCS] = {NAN, NAN}, refDrift[OSCS] = {NAN, NAN};  // of the last sweep
+  bool sd = false;          // where it is kept
+  uint32_t fileKb = 0, freeMb10 = 0;  // freeMb10 = tenths of a MB
   bool climateOk = false;
   float tempC = 0, rh = 0;
   float nowCt[OSCS] = {NAN, NAN};  // measured now, against C4 (NAN = no signal)

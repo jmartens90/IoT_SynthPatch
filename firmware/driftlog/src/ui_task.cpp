@@ -173,7 +173,7 @@ class FirmwareHost : public UiHost {
   void monitorRestart(int input) override { tuner::tuners[input].restartMonitor(); }
   OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
   octdrift::Status octStatus() override { return octdrift::status(); }
-  std::string octStart(const octdrift::Config &c) override { return octdrift::start(c); }
+  std::string octStart(const octdrift::Plan &c) override { return octdrift::start(c); }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }

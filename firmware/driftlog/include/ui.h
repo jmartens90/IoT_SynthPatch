@@ -124,7 +124,7 @@ class UiHost {
   virtual OscMon monitor(int input) = 0;
   // v3.47 the multi-octave drift test (octdrift.h). start and tune: "" = ok, else why not
   virtual octdrift::Status octStatus() = 0;
-  virtual std::string octStart(const octdrift::Config &c) = 0;
+  virtual std::string octStart(const octdrift::Plan &c) = 0;
   virtual std::string octTune() = 0;
   virtual void octStop() = 0;
   virtual void toggleMute(int out) = 0;

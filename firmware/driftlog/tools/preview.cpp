@@ -23,7 +23,7 @@ class FakeHost : public UiHost {
   OscMon monitor(int i) override { return mon[i]; }
   octdrift::Status octS;
   octdrift::Status octStatus() override { return octS; }
-  std::string octStart(const octdrift::Config &c) override {
+  std::string octStart(const octdrift::Plan &c) override {
     octS.cfg = c, octS.state = octdrift::State::Running;
     return "";
   }
@@ -502,6 +502,23 @@ int main(int argc, char **argv) {
   ui.press(), ui.turn(1), ui.press(), ui.draw(c, l);
   save(c, dir + "54_oct_octaves.ppm");
   ui.home();
+  {  // v3.48: all 88 keys
+    const octdrift::Status six = host.octS;
+    octdrift::Status &s = host.octS;
+    s.cfg = octdrift::Plan::standard(true), s.step = 40, s.steps = 97, s.key = 61, s.down = true, s.tookS = 193, s.missed = 1, s.fileKb = 1520, s.sd = true;
+    s.good[0] = 9120, s.bad[0] = 32, s.good[1] = 9152;
+    s.rms[0] = 0.82f, s.rms[1] = 0.41f, s.perOct[0] = -0.3f, s.perOct[1] = 0.12f, s.refDrift[0] = 4.2f, s.refDrift[1] = 3.9f;
+    ui.openTool(Ui::Tool::OctDrift);
+    ui.draw(c, l);
+    save(c, dir + "58_keys_run.ppm");
+    s = octdrift::Status();
+    ui.home(), ui.openTool(Ui::Tool::OctDrift);
+    ui.draw(c, l);
+    ui.turn(1), ui.turn(1), ui.draw(c, l);
+    save(c, dir + "59_keys_off.ppm");
+    ui.home();
+    s = six;
+  }
   ui.openTool(Ui::Tool::OctDrift);
   ui.turn(1), ui.press(), ui.turn(1), ui.press();
   if (host.octS.state != octdrift::State::Off) printf("the drift test did NOT stop\n");

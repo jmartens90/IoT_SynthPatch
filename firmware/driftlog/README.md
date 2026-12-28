@@ -489,3 +489,10 @@ calibration and piano sweep stay visible during the test. `/api/status` engine.p
 the note and the reason. A wave that is too low to measure is no longer called "no signal".
 
 **v3.47.3:** new defaults: calibration Speed slow and Max jitter 10 ct, drift test Settle 2000 ms and "unstable" from 10 ct.
+
+**v3.48:** the multi-octave drift test can also play **all 88 keys** (Notes = all 88 keys). Every 10 minutes one sweep from A0 to C8
+(-3.25..+4 V), the next one back down, both oscillators at once, with C4 as a reference at the start, after every 12 keys and at the end.
+A sweep takes 3 to 5 minutes. Each note is measured with a tone meter (include/tonemeter.h): it follows the phase of the expected note,
+until the result is sure to 0.3 ct, so low notes get more time. Nothing is corrected. The results go to `/multi/<start>.key` on the SD
+card (0.7 MB per day), or to the flash without a card. It goes on after a power cut. CSV: `/multioctave.csv?session=..` (add
+`&summary=1` for one line per sweep), `session=allkeys` for every 88-key test. Tests with six notes stay readable.
