@@ -1,4 +1,5 @@
 // The app's reader against the module's own bleproto.h: do they understand each other?
+#include <algorithm>
 #include <cstdio>
 
 #include "answers.h"

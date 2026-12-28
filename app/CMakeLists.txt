@@ -57,6 +57,8 @@ set_target_properties(SynthPatchApp PROPERTIES
     MACOSX_BUNDLE TRUE
 )
 
+# The tests run on the PC, so a phone build leaves them out
+if(NOT ANDROID)
 # ctest --test-dir build. This one needs no Qt
 enable_testing()
 add_executable(test_answers tests/test_answers.cpp)
@@ -68,3 +70,4 @@ add_executable(test_module tests/test_module.cpp src/Link.h src/DemoLink.h src/D
 target_include_directories(test_module PRIVATE src ../firmware/driftlog/include)
 target_link_libraries(test_module PRIVATE Qt6::Core)
 add_test(NAME module COMMAND test_module)
+endif()
