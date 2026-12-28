@@ -21,6 +21,7 @@ jobs:
 
   # The app for the phone: open this run on GitHub and download "SynthPatch-apk" at the bottom
   apk:
+    if: github.event_name == 'push'  # a pull request would only make the same one again, with another key
     runs-on: ubuntu-24.04
     env:
       NDK: 26.1.10909125
@@ -55,5 +56,10 @@ jobs:
           apk=$(find build-android -name "*.apk" | head -1)
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$apk" SynthPatch.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android SynthPatch.apk
+      - name: What is in it
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging SynthPatch.apk | grep -E "^package|dkVersion|uses-permission|native-code|launchable"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs SynthPatch.apk | head -3
+          unzip -l SynthPatch.apk | grep -E "libSynthPatchApp|libQt6Bluetooth|QuickControls2"
       - uses: actions/upload-artifact@v4
         with: { name: SynthPatch-apk, path: SynthPatch.apk }
