@@ -105,6 +105,7 @@ These come from the module's own recordings, in December 2026.
 | Buffering while offline | Log on the module, `sync_log()` | Stop the backend for ten minutes, start it: no hole in the graph |
 | Recovering by itself | Collector, WiFi of the module | Switch the WiFi off and on |
 | HTTPS | Caddy | The padlock, and `http://` that turns into `https://` |
+| Safe access from outside | Tailscale, a private network between your own devices. No open port in the router ([steps](../backend/README.md#from-outside-your-home)) | Phone on 4G/5G, WiFi visibly off: the dashboard opens |
 | Users with roles | `users.py` | Log in as `viewer`: no buttons |
 | Firmware updates over WiFi | `-e ota` and `/update` | Flash it during the demo |
 | Logging and monitoring | "What happened", `/api/crash` | Show the list after the WiFi test |
@@ -116,5 +117,9 @@ These come from the module's own recordings, in December 2026.
 | CI | `.github/workflows` | The green check on GitHub |
 | Historical values | Dashboard, module, app | Last 7 days |
 | Several protocols | HTTP and Bluetooth (`blelink.cpp`, `app/`), MIDI in | Phone in flight mode with Bluetooth on: the app still works |
+
+### On another network
+
+For a demo away from home, the PC and the module both join the hotspot of a phone (2.4 GHz). Add it to the module beforehand, in the app. The module then has another address: read it at *Menu > System > WiFi*, put it in `MODULE_URL` in `backend/.env`, and run `docker compose up -d`. The Tailscale address stays the same.
 
 An extra only counts when it's shown in the demo, so film each of these as soon as it works.
