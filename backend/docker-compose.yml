@@ -12,6 +12,8 @@ services:
       DB_PATH: /data/synthpatch.db
     volumes:
       - ./data:/data               # the database is a file on your computer, so it survives "down"
+    ports:
+      - "127.0.0.1:8000:8000"      # only for this computer itself, for Tailscale (README: From outside your home)
     restart: unless-stopped        # starts again after a crash or a restart of the computer
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=3)"]

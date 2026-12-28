@@ -40,6 +40,22 @@ The browser warns about the certificate the first time. The connection is encryp
 
 After a crash or a restart of the computer everything starts by itself, as long as Docker starts (Docker Desktop: Settings > General > Start Docker Desktop when you sign in).
 
+## From outside your home
+
+With [Tailscale](https://tailscale.com/download), a private network between your own devices. Nothing in the router changes and nobody else can reach the login page.
+
+1. Install Tailscale on this computer and on the phone, with the same account.
+2. In the [admin page](https://login.tailscale.com/admin/dns), under DNS, switch on *MagicDNS* and *HTTPS Certificates*. The name of the computer then appears in a public list of certificates, so rename it first if you don't want that.
+3. On this computer:
+
+   ```
+   tailscale serve --bg --https=8443 http://127.0.0.1:8000
+   ```
+   It answers with the address, such as `https://my-pc.my-network.ts.net:8443`. This one has a real certificate, so the browser doesn't warn. It stays on after a restart. To switch it off: the same command with `off` behind it.
+4. To reach the module's own page and the app too: `tailscale set --advertise-routes=192.168.129.57/32` (the address of the module), and allow that route in the admin page: this computer, *Subnets*, *Review*.
+
+Use `serve` and not `funnel`: funnel would put the page on the public internet.
+
 ## Trying it without Docker
 
 Needs Python 3.10 or newer. This is without HTTPS, so it only listens on this computer. In PowerShell, from this folder:
