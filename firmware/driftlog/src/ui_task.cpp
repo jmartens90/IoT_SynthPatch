@@ -280,6 +280,24 @@ static FirmwareHost host;
 static volatile uint8_t toolWanted = 0;  // a Ui::Tool
 void requestTool(int tool) { toolWanted = (uint8_t)tool; }
 
+// v3.52: the tool that is open, for the phone app. The ui task writes the answer, a few times per second
+// and only while somebody asks for it; the web task reads it. Both hold the WebLock.
+static volatile uint32_t toolAskedMs = 0;  // 0 = never
+static volatile bool toolClose = false;
+static std::string toolText = "{\"tool\":0}", toolUse;
+static int toolUseD = 0;
+std::string toolJson() {
+  toolAskedMs = millis() | 1;
+  WebLock lk;
+  return toolText;
+}
+void useTool(const std::string &label, int d) {
+  WebLock lk;
+  toolUse = label;
+  toolUseD = d;
+}
+void closeTool() { toolClose = true; }
+
 // ---------------------------------------------------------------- screen on / off
 void setScreen(bool on) {
   if (on == screenOn) return;
@@ -539,6 +557,21 @@ static void task(void *) {
       lastInputMs = now;
       ui.openTool((Ui::Tool)tool);
     }
+    // v3.52 the phone app looks at a tool: then the screen stays on, because the measuring is done by the page
+    const bool appLooks = toolAskedMs && now - toolAskedMs < 5000;
+    {
+      if (toolClose && ui.tool() != Ui::Tool::None) ui.home();
+      toolClose = false;
+      std::string label;
+      int d;
+      {
+        WebLock lk;
+        label.swap(toolUse);
+        d = toolUseD;
+      }
+      if (!label.empty()) ui.useTool(label, d);
+      if (appLooks && screenOn && ui.tool() != Ui::Tool::None) lastInputMs = now;
+    }
     {  // v3.41: the oscillator monitor. A new warning wakes the screen, once; it goes away by itself in tune
       static int warned = 0;
       static uint32_t lookMs = 0;
@@ -600,7 +633,17 @@ static void task(void *) {
 
     // --- draw
     if (canvas.ok()) {
-      ui.draw(canvas, collect());
+      static uint32_t toolMs = 0;
+      if (appLooks && now - toolMs > 250) {
+        toolMs = now;
+        ToolView v;
+        ui.drawTool(canvas, collect(), v);
+        std::string j = ui.tool() == Ui::Tool::None ? "{\"tool\":0}" : v.json((int)ui.tool());
+        WebLock lk;
+        toolText.swap(j);
+      } else {
+        ui.draw(canvas, collect());
+      }
       tft.push(canvas, firstFrame);
       frames++;
       if (firstFrame) {

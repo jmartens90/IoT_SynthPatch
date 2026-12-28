@@ -25,6 +25,7 @@
 #include "octdrift.h"
 #include "oscmon.h"
 #include "patch.h"
+#include "toolview.h"
 #include "vcotable.h"
 #include "voctcode.h"
 
@@ -300,6 +301,9 @@ class MenuPage : public Page {
   void press(Ui &ui) override;
   bool back(Ui &ui) override;
   void enter(Ui &) override { editing_ = false; }
+  // v3.52 the same page for the phone app
+  void drawFor(Canvas &c, const UiLive &l, Ui &ui, ToolView &v);
+  void use(Ui &ui, const std::string &label, int d);
 
   // Adds an item; the page takes ownership. Returns a plain pointer for showIf(...) chaining.
   Item *add(std::unique_ptr<Item> item) {
@@ -317,6 +321,7 @@ class MenuPage : public Page {
   std::vector<std::unique_ptr<Item>> items_;
   int sel_ = 0, top_ = 0;
   bool editing_ = false;
+  ToolView *view_ = nullptr;
 };
 
 // ---------------------------------------------------------------- the UI itself
@@ -338,6 +343,10 @@ class Ui {
   void showOutput(int cv, const std::string &note = "");
 
   void draw(Canvas &c, const UiLive &l);
+  // v3.52: one of the tools (openTool) for the phone app: what its page says and which lines it has
+  Tool tool() const;  // the one that is open, None = another page
+  void drawTool(Canvas &c, const UiLive &l, ToolView &v);  // draw() that also writes it down
+  void useTool(const std::string &label, int d);  // d = 0: push that line, else turn its value
   void warn(int oscMask) { warn_ = oscMask; }  // v3.41: bit 0 / 1 = oscillator 1 / 2 is out of tune, 0 = fine again
 
   // Used by pages and items

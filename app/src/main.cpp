@@ -21,7 +21,7 @@ int main(int argc, char *argv[]) {
 
   QCommandLineParser args;
   args.addOption({"demo", "a pretend module instead of Bluetooth (code 123456)"});
-  args.addOption({"page", "start on page 0..4", "n", "0"});
+  args.addOption({"page", "start on page 0..4 (patches, patch bay, build, sequencer, tune)", "n", "0"});
   args.addOption({"dark", "dark colours, whatever the phone uses"});
   args.addOption({"size", "size of the window on a PC, to try a small phone", "w x h", "400x800"});
   args.process(app);

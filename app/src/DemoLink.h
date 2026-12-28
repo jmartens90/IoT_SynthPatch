@@ -3,10 +3,13 @@
 #pragma once
 #include <QElapsedTimer>
 #include <QMap>
+#include <QStringList>
+#include <QUrlQuery>
 
 #include "Link.h"
 #include "bleproto.h"
 #include "patch.h"
+#include "switcher.h"
 
 class DemoLink : public Link {
   Q_OBJECT
@@ -19,6 +22,7 @@ class DemoLink : public Link {
   QByteArray handle(const bleproto::Request &r, int &status);
   QByteArray statusJson() const;
   QByteArray patchesJson() const;
+  QByteArray tool(const bleproto::Request &r, const QUrlQuery &q);
 
   bleproto::LineReader reader_;
   bleproto::Lock lock_;
@@ -30,5 +34,10 @@ class DemoLink : public Link {
   void loadText(const std::string &text);
   patch::Settings patch_;              // the same settings as in the module, with the same names (patchio.h)
   bool modified_ = false;
+  QStringList bay_{"S:My bass", "P:Vinyl Pad", "P:Key Runner"};
+  switcher::Rule rules_[switcher::RULES];
+  int bank_[2] = {1, 1};
+  int tool_ = 0;           // the open tuning tool, 0 = none
+  QStringList toolLine_;
   QMap<QString, std::string> saved_;   // name -> the patch as text
 };

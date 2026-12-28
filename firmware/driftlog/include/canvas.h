@@ -68,6 +68,15 @@ class Canvas {
   int text(int x, int y, const std::string &s, uint16_t c, Font f = Font::Small, Align a = Align::Left) {
     return text(x, y, s.c_str(), c, f, a);
   }
+  // v3.52: while this is set, every text is also written down here, so that the phone app can show the
+  // same page (toolview.h)
+  struct Written {
+    int16_t x, y;  // of the left end, or of the right end for Align::Right
+    uint16_t colour;
+    bool big, right;
+    std::string text;
+  };
+  std::vector<Written> *writeDown = nullptr;
   static int charW(Font f);
   static int charH(Font f);
   static int textW(const char *s, Font f) { return charW(f) * (int)strlen_(s); }

@@ -23,6 +23,7 @@
 #include <ctype.h>
 
 #include <memory>
+#include <cstring>
 #include <string>
 
 #include "patch.h"
@@ -443,10 +444,12 @@ inline int applyControls(patch::Settings &s, const std::string &text) {
 // For the web page: {"out1.mode":3, ..., "seq.notes":[36,48,...]}
 // short = without the notes and hits of the sequencers (v3.51): the app doesn't show those, and over
 // Bluetooth they would take longer than everything else together.
-inline std::string toJson(patch::Settings &s, bool shortOne = false) {
+// part = only the settings whose name starts with this ("seq" = both sequencers with all their notes, v3.52)
+inline std::string toJson(patch::Settings &s, bool shortOne = false, const char *part = "") {
   std::string out = "{";
   forEachField(s, [&](const char *name, const Field &fd) {
     if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex)) return;
+    if (std::strncmp(name, part, std::strlen(part)) != 0) return;
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
     out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"

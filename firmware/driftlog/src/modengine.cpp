@@ -369,6 +369,8 @@ static int noteReq = -1;     // v3.44: record / stop on sequencer 0 or 1 was pre
 static patch::SeqTake take;  // a finished note recording, until takeNotes()
 static bool takeNew = false;
 static int takeSeq = 0, takeBank = 0;
+static switcher::Rule rulesNew[switcher::RULES];  // v3.52, see setRules()
+static uint32_t rulesVersion = 0;
 static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch, -1 = none
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
@@ -457,6 +459,8 @@ static void task(void *) {
   static bool prevTrig[patch::TRIG_COUNT] = {};  // all trigger sources at the last tick, for the
                                                  // inputs of the sequencers (they run before the sources)
   uint8_t prevDrumOut = 0;
+  static switcher::Watch watch[switcher::RULES];  // v3.52: the rules that switch patches and banks
+  uint32_t rulesSeen = 0;
   bool recWas = false;  // it was armed or recording at the last tick
   static Sequencer seq, seqB;  // sequencer 1 (or the song) and sequencer 2 (v3.22)
   static patch::SeqMoreNow smore[2];  // v3.44: steps 17..64 and the velocities of the bank that plays
@@ -773,6 +777,41 @@ static void task(void *) {
           const bool now = src[k] < patch::TRIG_COUNT && prevTrig[src[k]], up = now && !seqPortWas[q][k];
           seqPortWas[q][k] = now;
           if (up) nextSeq[q] = allBank = patch::bankStep(cfg, q, nextSeq[q] >= 0 ? nextSeq[q] : seqBank[q], k ? -1 : 1);
+        }
+      }
+      // v3.52 the rules (switcher.h). They look at the triggers and voltages of the last tick, like the
+      // inputs above. Not during the drift test: that has to stay on its own patch.
+      if (rulesSeen != rulesVersion) {
+        Lock lk;
+        for (int k = 0; k < switcher::RULES; k++) watch[k].set(rulesNew[k]);
+        rulesSeen = rulesVersion;
+      }
+      for (auto &w : watch) {
+        using namespace switcher;
+        const Rule &r = w.rule();
+        if (r.source == Source::None || testHold) continue;
+        const float value = r.source == Source::Trigger ? prevTrig[r.which]
+                            : r.source == Source::CvOut ? prevCv[r.which]
+                            : r.source == Source::Key   ? keyDown[r.which >> 5] >> (r.which & 31) & 1
+                                                        : ccVal[r.which];
+        if (!w.tick(millis(), value, r.only == patch::TRIG_NONE || prevTrig[r.only])) continue;
+        const int dir = r.to == TO_NEXT ? 1 : r.to == TO_PREV ? -1 : 0, to = r.to - TO_FIRST;
+        if (r.target == Target::Patch) {
+          Lock lk;
+          if (dir) patchStep += dir;
+          else patchGoto = to;
+        } else if (r.target == Target::AllBanks) {
+          if (dir) {
+            bankPress += dir;
+          } else {
+            allBank = to;
+            for (int q = 0; q < 2; q++)
+              if (!patch::bankEmpty(cfg, q, to)) nextSeq[q] = to;
+            if (!patch::patEmpty(cfg, to)) nextPat = to;
+          }
+        } else {
+          const int q = r.target == Target::Seq2;
+          nextSeq[q] = allBank = dir ? patch::bankStep(cfg, q, nextSeq[q] >= 0 ? nextSeq[q] : seqBank[q], dir) : to;
         }
       }
       if (bankPress) {
@@ -1573,6 +1612,12 @@ void toggleMute(int out) {
 
 void setCalMute(bool on) { calMute = on; }
 void setTestHold(bool on) { testHold = on; }
+
+void setRules(const switcher::Rule *rules) {
+  Lock lk;
+  for (int k = 0; k < switcher::RULES; k++) rulesNew[k] = rules[k];
+  rulesVersion++;
+}
 
 int takeSelect(bool &byButton) {
   Lock lk;

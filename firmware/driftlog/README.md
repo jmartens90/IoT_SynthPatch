@@ -503,3 +503,9 @@ C2..C7 against temperature, and a table with numbers per key. The module only se
 (`/api/octdrift/graph?session=..&from=<sweep>`), the browser does the calculations. Open graphs follow a running test.
 
 **v3.49.1:** the test with 88 keys has its own line, Menu > Tuning > 88-key drift. On the web page the Start button says which test it starts.
+
+**v3.52:** more for the phone app. Rules that go to another patch or sequencer bank by themselves (`include/switcher.h`: source, condition,
+only while, target; 8 of them, kept in flash and not in a patch): `GET /api/rules`, `POST /api/rules?i=1..8&v=..`. One place of the patch
+bay: `POST /api/setlist/edit?at=..&preset=0|1&name=..` (or `&remove=1`). The tuning tools of the screen as data (`include/toolview.h`):
+`POST /api/tool?open=1..5`, `?line=<name>&d=-1|1`, `?close=1`, `GET /api/tool`. The sequencers with their notes: `GET /api/patch?part=seq`.
+A MIDI program change or a rule to place n of the patch bay now goes to the real place n when a patch before it was deleted.

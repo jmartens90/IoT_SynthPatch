@@ -28,6 +28,9 @@ ColumnLayout {
         trail = next
         arrive()
     }
+    function openSetting(id) {   // of the drawing: the same as tapping its tile
+        for (const t of synth.detail(what)) if (t.id === id) return open(t)
+    }
     function back() {
         trail = trail.slice(0, -1)
         arrive()
@@ -49,6 +52,17 @@ ColumnLayout {
         }
     }
 
+    // how the voltage moves. Tap a piece of it to change that
+    Graph {
+        readonly property string who: e.kind === "open" && /^(j|m|v)[1-8ab]$/.test(e.what) ? e.what : ""
+        readonly property int jack: who[0] === "j" ? Number(who[1]) : 0
+        visible: who !== "" && curve.y.length > 0
+        Layout.fillWidth: true; Layout.preferredHeight: Math.min(210, win.height * 0.26)
+        curve: who ? (synth.rev, synth.curve(who)) : ({ y: [], parts: [] })
+        full: true
+        now: jack && synth.live.cv ? synth.live.cv[jack - 1] : NaN
+        onTapped: id => e.openSetting(id)
+    }
     // more tiles
     Tiles {
         id: tilesOf

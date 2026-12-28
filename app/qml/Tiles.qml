@@ -38,7 +38,7 @@ ColumnLayout {
                 id: b
                 required property var modelData
                 required property int index
-                readonly property bool lit: t.choosing && modelData.on
+                readonly property bool lit: t.choosing && modelData.on === true
                 readonly property bool faint: !t.choosing && modelData.on === false && modelData.kind === "open"
                 width: (area.width - t.gap) / 2; height: area.h
                 x: index % 2 * (width + t.gap); y: Math.floor(index / 2) * (height + t.gap)
@@ -50,8 +50,15 @@ ColumnLayout {
                     opacity: b.down ? 0.7 : 1
                 }
                 contentItem: Item {
+                    Graph {
+                        id: small
+                        visible: !!b.modelData.curve
+                        anchors { right: parent.right; rightMargin: 10; verticalCenter: parent.verticalCenter }
+                        width: 52; height: Math.min(40, parent.height - 16)
+                        curve: visible ? (synth.rev, synth.curve(b.modelData.curve)) : null
+                    }
                     Column {
-                        anchors { left: parent.left; right: parent.right; margins: 10; verticalCenter: parent.verticalCenter }
+                        anchors { left: parent.left; right: small.visible ? small.left : parent.right; margins: 10; verticalCenter: parent.verticalCenter }
                         spacing: 1
                         Txt {
                             width: parent.width; visible: !t.choosing

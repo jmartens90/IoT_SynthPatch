@@ -1,6 +1,5 @@
 #include "Module.h"
 
-#include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -8,8 +7,6 @@
 #include <QUrl>
 #include <algorithm>
 #include <cmath>
-
-static constexpr int TREND_MS = 5000, TREND_POINTS = 120;
 
 Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
   connect(link_, &Link::status, this, [this](const QString &t) {
@@ -41,6 +38,8 @@ Module::Module(Link *link, QObject *parent) : QObject(parent), link_(link) {
   });
   poll_.setInterval(1000);
   connect(&poll_, &QTimer::timeout, this, &Module::askLive);
+  toolPoll_.setInterval(500);
+  connect(&toolPoll_, &QTimer::timeout, this, &Module::askTool);
   timeout_.setSingleShot(true);
   timeout_.setInterval(12000);
   connect(&timeout_, &QTimer::timeout, this, [this] {
@@ -57,6 +56,9 @@ void Module::drop() {
   busy_ = false;
   timeout_.stop();
   poll_.stop();
+  toolPoll_.stop();
+  tool_.clear();
+  emit toolChanged();
   ready_ = needCode_ = false;
   edits_.clear();
   editsOut_ = 0;
@@ -101,6 +103,7 @@ void Module::tryCode(const QString &code, bool typed) {
       askLive();
       askPatches();
       readPatch();
+      readBay();
     } else if (status == 429) {
       emit message(tr("Too many wrong codes. Wait a minute"));
     } else if (typed) {
@@ -117,13 +120,6 @@ void Module::askLive() {
     const QJsonObject o = QJsonDocument::fromJson(body).object();
     if (status != 200 || o.isEmpty()) return;  // keep the old values, the next second brings new ones
     live_ = o.toVariantMap();
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (o["sht"].toBool() && now - lastTrend_ >= TREND_MS) {
-      lastTrend_ = now;
-      temps_.append(o["temp"].toDouble());
-      hums_.append(o["rh"].toDouble());
-      if (temps_.size() > TREND_POINTS) temps_.removeFirst(), hums_.removeFirst();
-    }
     emit liveChanged();
   });
 }
@@ -211,17 +207,27 @@ void Module::readPatch() {
   ask("GET /api/patch?short=1", [this, then](int status, const QByteArray &body) {
     if (status == 403) return emit message(tr("Building needs firmware 3.51 or newer on the module"));
     if (status != 200) return emit message(tr("Could not read the patch"));
-    if (then != editCount_) return readPatch();  // you changed something meanwhile: this is too old
-    setRig(body);
+    ask("GET /api/patch?part=seq", [this, then, body](int status, const QByteArray &sequences) {
+      if (then != editCount_) return readPatch();  // you changed something meanwhile: this is too old
+      setRig(body, status == 200 ? sequences : QByteArray());
+    });
   });
 }
 
-void Module::setRig(const QByteArray &json) {
-  const QJsonObject o = QJsonDocument::fromJson(json).object(), v = o["values"].toObject();
-  if (v.isEmpty()) return emit message(tr("Could not read the patch"));
+// The patch comes in two answers: all settings, and then the notes of the sequencers
+void Module::setRig(const QByteArray &json, const QByteArray &sequences) {
+  const QJsonObject o = QJsonDocument::fromJson(json).object();
+  if (o["values"].toObject().isEmpty()) return emit message(tr("Could not read the patch"));
   rig_.clear();
-  for (auto it = v.begin(); it != v.end(); ++it)
-    rig_.load(it.key().toStdString(), (it->isString() ? it->toString() : QString::number(it->toDouble(), 'g', 7)).toStdString());
+  auto text = [](const QJsonValue &v) {
+    if (v.isString()) return v.toString();
+    if (!v.isArray()) return QString::number(v.toDouble(), 'g', 7);
+    QStringList notes;  // [48,0,51] -> "48,0,51"
+    for (const QJsonValue &n : v.toArray()) notes.append(QString::number(n.toInt()));
+    return notes.join(',');
+  };
+  for (const QJsonObject &v : {o["values"].toObject(), QJsonDocument::fromJson(sequences).object()["values"].toObject()})
+    for (auto it = v.begin(); it != v.end(); ++it) rig_.load(it.key().toStdString(), text(*it).toStdString());
   rig_.loaded();
   rigReady_ = true;
   rev_++;
@@ -230,7 +236,22 @@ void Module::setRig(const QByteArray &json) {
   emit patchesChanged();
 }
 
-void Module::changed(const rig::Edits &edits) {
+void Module::changed(const rig::Edits &all) {
+  rig::Edits edits;
+  for (const auto &e : all) {
+    if (e.first.rfind("rule", 0) != 0) {
+      edits.push_back(e);
+      continue;
+    }
+    // a rule is not a setting of the patch: it has its own address
+    ask("POST /api/rules?i=" + QByteArray::fromStdString(e.first.substr(4) + "&v=" + e.second), [this](int status, const QByteArray &) {
+      if (status == 200) return;
+      emit message(status == 403 ? tr("Rules need firmware 3.52 or newer on the module") : tr("The module didn't take that rule"));
+      readBay();
+    });
+    rev_++;
+    emit rigChanged();
+  }
   if (edits.empty()) return;
   editCount_++;
   for (const auto &e : edits) {
@@ -254,7 +275,7 @@ void Module::sendEdits(bool all) {
     QByteArray q = "POST /api/patch?brief=1";
     size_t n = 0;
     for (; n < edits_.size() && q.size() < 380; n++)
-      q += '&' + QByteArray::fromStdString(edits_[n].first) + '=' + QUrl::toPercentEncoding(QString::fromStdString(edits_[n].second));
+      q += '&' + QByteArray::fromStdString(edits_[n].first) + '=' + QUrl::toPercentEncoding(QString::fromStdString(edits_[n].second), ",");
     edits_.erase(edits_.begin(), edits_.begin() + long(n));
     editsOut_++;
     ask(q, [this](int status, const QByteArray &) {
@@ -273,7 +294,7 @@ static QVariantList tiles(const std::vector<rig::Tile> &list) {
   QVariantList r;
   for (const rig::Tile &t : list)
     r.append(QVariantMap{{"kind", KINDS[t.kind]}, {"id", text(t.id)}, {"title", text(t.title)}, {"value", text(t.value)},
-                         {"sub", text(t.sub)}, {"on", t.on}, {"then", text(t.then)}});
+                         {"sub", text(t.sub)}, {"on", t.on}, {"then", text(t.then)}, {"curve", text(t.curve)}});
   return r;
 }
 QVariantList Module::grid(const QString &section) { return tiles(rig_.grid(section.toStdString())); }
@@ -299,6 +320,141 @@ void Module::flip(const QString &id) { changed(rig_.flip(id.toStdString())); }
 void Module::slide(const QString &id, double pos) { changed(rig_.slide(id.toStdString(), pos)); }
 void Module::nudge(const QString &id, int steps) { changed(rig_.nudge(id.toStdString(), steps)); }
 
+QVariantMap Module::curve(const QString &id) {
+  const rig::Curve c = rig_.curve(id.toStdString());
+  QVariantList y, parts;
+  for (float v : c.y) y.append(v);
+  for (const auto &p : c.parts)
+    parts.append(QVariantMap{{"id", text(p.id)}, {"name", text(p.name)}, {"value", text(p.text)}, {"from", p.from}, {"to", p.to}});
+  return {{"y", y}, {"lo", c.lo}, {"hi", c.hi}, {"parts", parts}};
+}
+
+// ---------------------------------------------------------------- the sequencers
+QVariantList Module::steps(int q, int bank) {
+  QVariantList r;
+  for (const rig::Step &s : rig_.steps(q, bank))
+    r.append(QVariantMap{{"note", s.note}, {"name", s.note ? midiName(s.note) : QString()}, {"vel", s.vel}, {"tied", s.tied}});
+  return r;
+}
+bool Module::bankEmpty(int q, int bank) { return rig_.bankEmpty(q, bank); }
+bool Module::heard(int q) { return rig_.heard(q); }
+QString Module::stepsKey(int q, int bank) { return text(rig::Rig::stepsKey(q, bank)); }
+void Module::setStep(int q, int bank, int step, int note, int vel) { changed(rig_.setStep(q, bank, step, note, vel)); }
+void Module::copyBank(int q, int bank) {
+  rig_.copyBank(q, bank);
+  emit message(tr("Copied bank %1").arg(bank + 1));
+}
+void Module::pasteBank(int q, int bank) {
+  if (rig_.canPaste()) changed(rig_.pasteBank(q, bank));
+  else emit message(tr("Copy a bank first"));
+}
+void Module::clearBank(int q, int bank) { changed(rig_.clearBank(q, bank)); }
+void Module::playBank(int q, int bank) { act("POST /api/seqbank?s=" + QByteArray::number(q + 1) + "&b=" + QByteArray::number(bank + 1)); }
+
+// ---------------------------------------------------------------- the patch bay
+// The module sends one line per place: "S:My bass" is a saved patch, "P:Round Bass" a built-in one
+void Module::setBay(const QByteArray &lines) {
+  bay_.clear();
+  std::vector<std::string> names;
+  for (const QByteArray &l : lines.split('\n')) {
+    if (l.size() < 3 || l[1] != ':') continue;
+    bay_.append(QVariantMap{{"name", QString::fromUtf8(l.mid(2))}, {"preset", l[0] == 'P'}});
+    names.push_back(l.mid(2).toStdString());
+  }
+  rig_.setBay(names);
+  rev_++;
+  emit bayChanged();
+  emit rigChanged();
+}
+void Module::readBay() {
+  ask("GET /api/setlist", [this](int status, const QByteArray &body) {
+    if (status == 200) setBay(body);
+  });
+  ask("GET /api/rules", [this](int status, const QByteArray &body) {
+    if (status != 200) return;
+    int i = 0;
+    for (const QByteArray &l : body.split('\n')) rig_.loadRule(i++, l.toStdString());
+    rev_++;
+    emit rigChanged();
+  });
+}
+static QByteArray patchArgs(const QString &name, bool preset) {
+  return QByteArray("&preset=") + (preset ? "1" : "0") + "&name=" + QUrl::toPercentEncoding(name);
+}
+void Module::bayPut(int place, const QVariantMap &p) {
+  ask("POST /api/setlist/edit?at=" + QByteArray::number(place) + patchArgs(p["name"].toString(), p["preset"].toInt() >= 0),
+      [this](int status, const QByteArray &body) {
+        if (status == 200) return setBay(body);
+        emit message(status == 403 ? tr("This needs firmware 3.52 or newer on the module") : tr("The module didn't take that"));
+      });
+}
+void Module::bayRemove(int place) {
+  ask("POST /api/setlist/edit?remove=1&at=" + QByteArray::number(place), [this](int status, const QByteArray &body) {
+    if (status == 200) setBay(body);
+  });
+}
+void Module::bayLoad(int place) {
+  const QVariantMap want = bay_.value(place).toMap();
+  for (const QVariant &v : patches_) {
+    const QVariantMap p = v.toMap();
+    if (p["name"] == want["name"] && (p["preset"].toInt() >= 0) == want["preset"].toBool()) return loadPatch(p);
+  }
+  emit message(tr("%1 is not in the module any more").arg(want["name"].toString()));
+}
+void Module::bayStep(int dir) {
+  ask("POST /api/setlist/step?d=" + QByteArray::number(dir), [this](int status, const QByteArray &) {
+    if (status != 200) return emit message(tr("Not possible now"));
+    // the module loads it a moment later
+    QTimer::singleShot(400, this, [this] {
+      ask("GET /api/patches", [this](int status, const QByteArray &body) {
+        if (status == 200) setPatches(body);
+      });
+      readPatch();
+    });
+  });
+}
+
+// ---------------------------------------------------------------- the tuning tools
+void Module::openTool(int n) {
+  tool_ = {{"tool", n}, {"title", ""}, {"w", 320}, {"h", 0}, {"texts", QVariantList()}, {"lines", QVariantList()}};
+  toolWait_ = 8;
+  emit toolChanged();
+  ask("POST /api/tool?open=" + QByteArray::number(n), [this](int status, const QByteArray &body) {
+    if (status == 200) return askTool();
+    tool_.clear(), toolPoll_.stop();
+    emit toolChanged();
+    emit message(status == 403 ? tr("The tools need firmware 3.52 or newer on the module") : body.isEmpty() ? tr("Not possible now") : QString::fromUtf8(body));
+  });
+  toolPoll_.start();
+}
+void Module::closeTool() {
+  if (tool_.isEmpty()) return;
+  tool_.clear();
+  toolPoll_.stop();
+  emit toolChanged();
+  ask("POST /api/tool?close=1");
+}
+void Module::useTool(const QString &line, int dir) {
+  ask("POST /api/tool?line=" + QUrl::toPercentEncoding(line) + (dir ? "&d=" + QByteArray::number(dir) : QByteArray()));
+}
+void Module::askTool() {
+  if (tool_.isEmpty() || !queue_.isEmpty()) return;
+  ask("GET /api/tool", [this](int status, const QByteArray &body) {
+    const QVariantMap m = QJsonDocument::fromJson(body).object().toVariantMap();
+    if (tool_.isEmpty() || status != 200 || m.isEmpty()) return;
+    if (m["tool"].toInt()) {
+      toolWait_ = 0;
+      if (m == tool_) return;
+      tool_ = m;
+    } else {
+      if (toolWait_-- > 0) return;
+      tool_.clear();  // somebody closed it on the module
+      toolPoll_.stop();
+    }
+    emit toolChanged();
+  });
+}
+
 // ---------------------------------------------------------------- buttons
 void Module::run(bool on) { act(on ? "POST /api/run?on=1" : "POST /api/run?on=0"); }
 void Module::keepInTune(int osc) { act("POST /api/set?ch=" + QByteArray::number(osc) + "&mode=hold&lock=1"); }
@@ -307,8 +463,11 @@ void Module::letDrift(int osc) { act("POST /api/set?ch=" + QByteArray::number(os
 // 261.6 Hz -> "C4"
 QString Module::noteName(double hz) {
   if (!(hz > 0)) return QStringLiteral("-");
-  static const char *const N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   const int midi = int(std::lround(69 + 12 * std::log2(hz / 440.0)));
   if (midi < 0) return QStringLiteral("-");
+  return midiName(midi);
+}
+QString Module::midiName(int midi) {
+  static const char *const N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   return QString::fromLatin1(N[midi % 12]) + QString::number(midi / 12 - 1);
 }

@@ -25,12 +25,12 @@ class Module : public QObject {
   Q_PROPERTY(bool needCode READ needCode NOTIFY linkChanged)   // connected, waiting for the code
   Q_PROPERTY(QString linkText READ linkText NOTIFY linkChanged)
   Q_PROPERTY(QVariantMap live READ live NOTIFY liveChanged)    // the answer of /api/status
-  Q_PROPERTY(QVariantList temps READ temps NOTIFY liveChanged)  // the last 10 minutes, one per 5 s
-  Q_PROPERTY(QVariantList hums READ hums NOTIFY liveChanged)
   Q_PROPERTY(QVariantList patches READ patches NOTIFY patchesChanged)  // [{name, cat, preset, on}]
   Q_PROPERTY(QString active READ active NOTIFY patchesChanged)
   Q_PROPERTY(bool modified READ modified NOTIFY patchesChanged)  // changed since it was loaded or saved
   Q_PROPERTY(bool rigReady READ rigReady NOTIFY rigChanged)      // we have the settings of the patch
+  Q_PROPERTY(QVariantList bay READ bay NOTIFY bayChanged)        // the patch bay: [{name, preset}]
+  Q_PROPERTY(QVariantMap tool READ tool NOTIFY toolChanged)      // the open tuning tool (toolview.h), empty = none
   Q_PROPERTY(int rev READ rev NOTIFY rigChanged)                 // counts the changes: see tiles() below
 
  public:
@@ -40,12 +40,12 @@ class Module : public QObject {
   bool needCode() const { return needCode_; }
   QString linkText() const { return linkText_; }
   QVariantMap live() const { return live_; }
-  QVariantList temps() const { return temps_; }
-  QVariantList hums() const { return hums_; }
   QVariantList patches() const { return patches_; }
   QString active() const { return active_; }
   bool modified() const { return modified_; }
   bool rigReady() const { return rigReady_; }
+  QVariantList bay() const { return bay_; }
+  QVariantMap tool() const { return tool_; }
   int rev() const { return rev_; }
 
   Q_INVOKABLE void enterCode(const QString &code);
@@ -54,6 +54,7 @@ class Module : public QObject {
   Q_INVOKABLE void letDrift(int osc);
   Q_INVOKABLE void loadPatch(const QVariantMap &patch);
   Q_INVOKABLE static QString noteName(double hz);
+  Q_INVOKABLE static QString midiName(int note);  // 60 -> "C4"
 
   // The patch as tiles: rig.h says what the ids are. QML doesn't know when the answer of a function
   // changes, so the pages write "synth.rev, synth.detail(id)": rev is a property, that it does follow.
@@ -66,6 +67,31 @@ class Module : public QObject {
   Q_INVOKABLE void flip(const QString &id);
   Q_INVOKABLE void slide(const QString &id, double pos);
   Q_INVOKABLE void nudge(const QString &id, int steps);
+  Q_INVOKABLE QVariantMap curve(const QString &id);     // {y, lo, hi, parts}, for Graph.qml
+
+  // The sequencers: q = 0 or 1, bank = 0..7
+  Q_INVOKABLE QVariantList steps(int q, int bank);      // [{note, name, vel, tied}]
+  Q_INVOKABLE bool bankEmpty(int q, int bank);
+  Q_INVOKABLE bool heard(int q);
+  Q_INVOKABLE static QString stepsKey(int q, int bank);
+  Q_INVOKABLE void setStep(int q, int bank, int step, int note, int vel);
+  Q_INVOKABLE void playBank(int q, int bank);           // from the next bar
+  Q_INVOKABLE void copyBank(int q, int bank);
+  Q_INVOKABLE void pasteBank(int q, int bank);
+  Q_INVOKABLE void clearBank(int q, int bank);
+
+  // The patch bay: the short list that Next and Previous walk through
+  Q_INVOKABLE void readBay();                           // and the rules
+  Q_INVOKABLE void bayPut(int place, const QVariantMap &patch);
+  Q_INVOKABLE void bayRemove(int place);
+  Q_INVOKABLE void bayLoad(int place);
+  Q_INVOKABLE void bayStep(int dir);
+
+  // The tuning tools of the module's own screen: 1 calibration, 2 piano sweep, 3 monitor, 4 and 5 drift tests
+  Q_INVOKABLE void openTool(int n);
+  Q_INVOKABLE void closeTool();
+  Q_INVOKABLE void useTool(const QString &line, int dir);  // dir -1, 1 = turn, 0 = push
+
   Q_INVOKABLE void readPatch();                         // the settings of now, from the module
   Q_INVOKABLE void newPatch();
   Q_INVOKABLE void savePatch(const QString &name);
@@ -76,6 +102,8 @@ class Module : public QObject {
   void liveChanged();
   void patchesChanged();
   void rigChanged();
+  void bayChanged();
+  void toolChanged();
   void message(const QString &text);  // shown for a moment at the bottom
 
  private:
@@ -94,7 +122,9 @@ class Module : public QObject {
   void rebuild();
   void changed(const rig::Edits &edits);
   void sendEdits(bool all);
-  void setRig(const QByteArray &json);
+  void setRig(const QByteArray &json, const QByteArray &sequences);
+  void askTool();
+  void setBay(const QByteArray &lines);
   void drop();  // forget everything that belongs to the lost connection
 
   Link *link_;
@@ -106,8 +136,10 @@ class Module : public QObject {
   bool open_ = false, ready_ = false, needCode_ = false;
   QString linkText_, active_;
   QVariantMap live_;
-  QVariantList temps_, hums_, saved_, presets_, patches_;
-  qint64 lastTrend_ = 0;
+  QVariantList saved_, presets_, patches_, bay_;
+  QVariantMap tool_;
+  QTimer toolPoll_;
+  int toolWait_ = 0;  // so many answers may still say "no tool": the module opens it a moment later
   rig::Rig rig_;
   rig::Edits edits_;      // changed here, not sent yet. A slider gives many: only the last value of each goes out
   int editsOut_ = 0;      // questions with edits that wait for their answer

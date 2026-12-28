@@ -12,12 +12,12 @@
 static int checks = 0, wrong = 0;
 #define CHECK(c) (checks++, (c) ? 0 : (wrong++, std::printf("line %d: %s\n", __LINE__, #c)))
 
-// Lets Qt work until the condition is true, at most 5 s
+// Lets Qt work until the condition is true, at most 4 s
 template <class F>
 static bool until(F ok) {
   QElapsedTimer t;
   t.start();
-  while (!ok() && t.elapsed() < 5000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+  while (!ok() && t.elapsed() < 4000) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
   return ok();
 }
 
@@ -83,6 +83,44 @@ int main(int argc, char **argv) {
     CHECK(until([&] { return m.active() == "Slow strings"; }));
     load("Round Bass");  // a built-in one
     CHECK(until([&] { return m.active() == "Round Bass"; }));
+
+    // the patch bay: put one in, go to the next, and a rule of its own
+    CHECK(until([&] { return m.bay().size() == 3; }));
+    m.bayPut(3, QVariantMap{{"name", "Flute Lead"}, {"preset", 1}});
+    CHECK(until([&] { return m.bay().size() == 4 && m.bay()[3].toMap()["preset"].toBool(); }));
+    m.bayRemove(1);
+    CHECK(until([&] { return m.bay().size() == 3; }));
+    m.bayLoad(0);
+    CHECK(until([&] { return m.active() == "My bass"; }));
+    m.bayStep(1);
+    CHECK(until([&] { return m.active() == "Key Runner"; }));
+    const bool before = m.modified();
+    m.choose("r1.addpatch", 1002);
+    CHECK(m.modified() == before && m.grid("patchrules").size() == 2);
+    m.readBay();  // it comes back from the module
+    CHECK(until([&] { return m.grid("patchrules")[0].toMap()["title"] == "Gate 3 goes on"; }));
+
+    // the notes of a sequencer go there and back
+    t.restart();
+    while (t.elapsed() < 700) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+    m.setStep(0, 2, 5, 61, 14);
+    m.setStep(0, 2, 6, 61, 15);
+    m.savePatch("Steps");
+    CHECK(until([&] { return m.active() == "Steps"; }));
+    load("Round Bass");
+    CHECK(until([&] { return m.active() == "Round Bass" && m.bankEmpty(0, 2); }));
+    load("Steps");
+    CHECK(until([&] { return m.active() == "Steps" && m.steps(0, 2)[5].toMap()["name"] == "C#4" && m.steps(0, 2)[6].toMap()["tied"].toBool(); }));
+    m.playBank(0, 2);
+    CHECK(until([&] { return m.live()["seq"].toMap()["bank"].toInt() == 3; }));
+
+    // a tuning tool
+    m.openTool(1);
+    CHECK(until([&] { return m.tool()["title"] == "VCO calibration" && m.tool()["lines"].toList().size() == 11; }));
+    m.useTool("Input", 1);
+    CHECK(until([&] { return m.tool()["lines"].toList()[0].toList()[1] == "R"; }));
+    m.closeTool();
+    CHECK(m.tool().isEmpty());
 
     emit link.closed();
     CHECK(!m.ready());

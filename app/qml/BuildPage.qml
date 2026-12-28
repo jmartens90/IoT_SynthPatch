@@ -1,4 +1,4 @@
-// Build a patch: tap a jack, a module, a gate or a button, and choose what it does. Then save it in the module.
+// Build a patch: tap a jack, a gate or a button, and choose what it does. Then save it in the module.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -34,7 +34,7 @@ Item {
         RowLayout {
             spacing: 6
             Repeater {
-                model: [["jacks", "Jacks"], ["modules", "Modules"], ["gates", "Gates"], ["buttons", "Buttons"]]
+                model: [["jacks", "Jacks"], ["gates", "Gates"], ["buttons", "Buttons"], ["settings", "Settings"]]
                 Btn {
                     required property var modelData
                     Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 42; font.pixelSize: 14

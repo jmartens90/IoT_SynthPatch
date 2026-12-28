@@ -151,9 +151,17 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
   c.clear(col::BG);
   Ui::titleBar(c, title_, l);
   int y = Ui::TITLE_H + 2;
+  if (view_) c.writeDown = &view_->texts;
   y += header(c, l, y);
+  c.writeDown = nullptr;
 
   auto v = visibleItems();
+  if (view_) {
+    view_->title = title_;
+    view_->top = Ui::TITLE_H + 2;
+    view_->height = y - view_->top;
+    for (Item *it : v) view_->lines.push_back({it->label(), it->value(), it->editable()});
+  }
   if (sel_ >= (int)v.size()) sel_ = v.empty() ? 0 : (int)v.size() - 1;
   const int rowH = 22, rows = (Canvas::H - y) / rowH;
   // Scroll so the cursor is always on screen.
@@ -186,6 +194,26 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
     int h = (Canvas::H - y) * rows / (int)v.size();
     int sy = y + (Canvas::H - y - h) * top_ / std::max(1, (int)v.size() - rows);
     c.fillRect(Canvas::W - 3, sy, 3, h, col::LINE);
+  }
+}
+
+void MenuPage::drawFor(Canvas &c, const UiLive &l, Ui &ui, ToolView &v) {
+  v = ToolView{};
+  view_ = &v;
+  draw(c, l, ui);
+  view_ = nullptr;
+}
+// The app says which line by its name: the lines may have moved since it looked
+void MenuPage::use(Ui &ui, const std::string &label, int d) {
+  for (Item *it : visibleItems()) {
+    if (it->label() != label) continue;
+    if (!d) {
+      if (!it->editable()) it->press(ui);
+    } else if (it->editable()) {
+      it->change(d);
+      ui.changed();
+    }
+    return;
   }
 }
 
@@ -3366,6 +3394,17 @@ void Ui::openTool(Tool t) {
   if (current() == p) return;
   home();
   push(p);
+}
+Ui::Tool Ui::tool() const {
+  const Page *p = current();
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : Tool::None;
+}
+void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
+  if (tool() == Tool::None) return draw(c, l);
+  static_cast<MenuPage *>(current())->drawFor(c, l, *this, v);
+}
+void Ui::useTool(const std::string &label, int d) {
+  if (tool() != Tool::None) static_cast<MenuPage *>(current())->use(*this, label, d);
 }
 void Ui::menu() {
   bool inMenu = current() == main_;

@@ -31,7 +31,10 @@ static int lit(const std::vector<Choice> &c) {
 // The module gets only the edits: does it then have the same settings as the app?
 static bool same(Rig &r, Settings &module, const Edits &e) {
   for (const auto &x : e)
-    if (!patchio::set(module, x.first, x.second)) return false;
+    if (x.first.rfind("rule", 0) == 0) {
+      switcher::Rule rule;
+      if (!switcher::fromText(x.second, rule)) return false;
+    } else if (!patchio::set(module, x.first, x.second)) return false;
   return patchio::toText(r.settings()) == patchio::toText(module);
 }
 
@@ -43,7 +46,7 @@ int main() {
   auto ok = [&](const Edits &e) { return !e.empty() && same(r, module, e); };
 
   // ---- a CV jack
-  CHECK(r.grid("jacks").size() == 10 && r.grid("modules").size() == 8 && r.grid("gates").size() == 8 && r.grid("buttons").size() == 8);
+  CHECK(r.grid("jacks").size() == 10 && r.grid("gates").size() == 8 && r.grid("buttons").size() == 8);
   CHECK(r.grid("jacks")[2].value == "Envelope" && r.grid("jacks")[2].sub == "V/oct A" && r.grid("jacks")[6].then == "j5.mode");
   CHECK(ok(r.choose("j5.mode", (int)OutMode::Envelope)) && s.out[4].mode == OutMode::Envelope && s.out[4].trigger == TRIG_VOCTA);
   CHECK(find(r.detail("j5"), "out5.attack_ms") && find(r.detail("j5"), "out5.gate")->value == "V/oct A");
@@ -75,7 +78,7 @@ int main() {
   fresh();
   CHECK(ok(r.choose("m6.mode", (int)OutMode::Wobble)) && std::fabs(s.out[5].depth - WOBBLE_DEPTH) < 1e-6);
   CHECK(ok(r.choose("m6.add", (int)ModSrc::PitchMidi1)) && s.mods[0].amount == 5 && s.mods[0].param == ModParam::Offset && s.mods[0].dst == 5);
-  CHECK(ok(r.choose("m6.to", 8)) && s.voct[0] == VoctFunc::Mod6 && r.grid("jacks")[0].value == "CV 6 Wobble");
+  CHECK(ok(r.choose("m6.to", 8)) && s.voct[0] == VoctFunc::Mod6 && r.grid("jacks")[0].value == "Wobble");
   CHECK(find(r.detail("m6"), "c1")->title == "Cable to Signal" && find(r.detail("m6"), "out6.depth")->value == "± 15 ct");
   CHECK(ok(r.choose("c1.param", (int)ModParam::Depth)) && find(r.detail("c1"), "mod1.amount")->value == "+15 ct");
   CHECK(ok(r.choose("m6.mode", (int)OutMode::Quantizer)) && s.mods[0].src == ModSrc::Off);  // it has no depth
@@ -97,6 +100,44 @@ int main() {
   CHECK(ok(r.slide("clock.bpm", 0.5)) && r.number("clock.bpm").text == "160 BPM" && r.number("clock.bpm").title == "Tempo");
   CHECK(ok(r.nudge("out1.sustain", 1)) && r.number("out1.sustain").text == "61 %");
 
+  // ---- a new module from a list: a cable from a new LFO, and V/oct through a new wobble
+  fresh();
+  CHECK(ok(r.choose("m1.add", 1000 + (int)OutMode::LfoGated)) && s.mods[0].dst == 0 && r.grid("jacks").back().title == "Extra" && r.grid("jacks").back().value == "LFO");
+  CHECK(r.grid("jacks").back().sub == "Moves CV 1 Envelope" && find(r.detail("c1"), r.grid("jacks").back().id));
+  const VoctFunc before = s.voct[0];
+  CHECK(ok(r.choose("va.plays", 1000 + (int)OutMode::Wobble)) && voctModule(s.voct[0]) >= 0 && r.grid("jacks")[0].value == "Wobble");
+  CHECK(s.mods[1].src == ModSrc::PitchMidi1 && s.mods[1].dst == voctModule(s.voct[0]) && s.mods[1].amount == 5);
+  const int wob = voctModule(s.voct[0]);
+  CHECK(ok(r.choose("va.plays", (int)before)) && s.out[wob].mode == OutMode::Off && s.mods[1].src == ModSrc::Off);  // cleaned up
+
+  // ---- the sequencers
+  fresh();
+  CHECK(ok(r.setStep(0, 0, 2, 61, 0)) && r.steps(0, 0)[2].note == 61 && r.steps(0, 0).size() == 8);
+  CHECK(ok(r.setStep(0, 0, 3, 61, SEQ_TIE)) && r.steps(0, 0)[3].tied && !r.steps(0, 0)[2].tied);
+  CHECK(ok(r.slide(Rig::stepsKey(0, 4), 1)) && r.steps(0, 4).size() == 64 && ok(r.setStep(0, 4, 63, 40, 14)) && r.steps(0, 4)[63].vel == 14);
+  CHECK(r.bankEmpty(1, 2) && (r.copyBank(0, 4), r.canPaste()) && ok(r.pasteBank(1, 2)) && r.steps(1, 2)[63].note == 40 && !r.bankEmpty(1, 2));
+  CHECK(ok(r.clearBank(1, 2)) && r.bankEmpty(1, 2) && r.title(Rig::stepsKey(1, 2)) == "Steps in bank 3");
+  s.voct[0] = module.voct[0] = VoctFunc::Voice1, s.voct[1] = module.voct[1] = VoctFunc::Voice2;
+  CHECK(ok(r.choose("va.plays", (int)VoctFunc::Seq1)) && r.heard(0));
+
+  // ---- rules
+  auto rule = [&](const Edits &e) { return e.size() == 1 ? e[0].first + "=" + e[0].second : std::string(); };
+  r.setBay({"Round Bass", "Vinyl Pad"});
+  CHECK(r.grid("patchrules").size() == 1 && r.grid("patchrules")[0].then == "r1.addpatch");
+  CHECK(rule(r.choose("r1.addpatch", 1002)) == "rule1=1,2,10,0,2,62,0,0" && r.grid("patchrules")[0].title == "Gate 3 goes on" && r.grid("patchrules")[0].value == "Next patch");
+  CHECK(rule(r.choose("r1.to", 3)) == "rule1=1,2,10,0,2,62,0,3" && find(r.detail("r1"), "r1.to")->value == "Vinyl Pad");
+  CHECK(!r.choose("r1.when", 4).empty() && find(r.detail("r1"), "r1.n")->value == "4 times" && rule(r.nudge("r1.n", 4)) == "rule1=1,2,10,4,8,62,0,3");
+  CHECK(!r.choose("r1.only", TRIG_BTN1 + 1).empty() && r.grid("patchrules")[0].sub == "only while Button 2");
+  CHECK(!r.choose("r2.addbank", 2004).empty() && find(r.grid("seq1"), "r2.bank")->title == "CV 5 voltage goes above" && r.grid("patchrules").size() == 2);
+  CHECK(!r.slide("r2.level", 0.4).empty() && r.number("r2.level").text == "4.0 V" && r.number("r2.level").title == "Level");
+  CHECK(!r.flip("r1.remove").empty() && r.grid("patchrules").size() == 1);
+
+  // ---- drawings
+  fresh();
+  const Curve env = r.curve("j1");
+  CHECK(env.y.size() > 100 && env.parts.size() == 4 && env.parts[0].id == "out1.attack_ms" && env.y.front() == 0 && env.y.back() < 0.01f);
+  CHECK(r.curve("j5").y.empty() && r.curve("g1").y.empty());
+
   // ---- every built-in patch, every page: the names are there, and each choice list shows what is on now
   std::mt19937 rnd(7);
   auto visit = [&](auto &&self, const std::string &id, int depth) -> void {
@@ -109,7 +150,7 @@ int main() {
       if (t.kind != Tile::Open && r.title(t.id) == t.id) std::printf("no title: %s\n", t.id.c_str()), wrong++;
       if (t.kind == Tile::Pick) {
         const auto c = r.choices(t.id);
-        if (c.empty() || (lit(c) != 1 && t.id.find(".mode") == std::string::npos)) std::printf("%s: %zu choices, %d on\n", t.id.c_str(), c.size(), lit(c)), wrong++;
+        if (c.empty() || (lit(c) != 1 && t.id.find(".mode") == std::string::npos && t.id.find(".add") == std::string::npos)) std::printf("%s: %zu choices, %d on\n", t.id.c_str(), c.size(), lit(c)), wrong++;
       }
       if (t.kind == Tile::Number) {
         const Number n = r.number(t.id);
@@ -118,9 +159,16 @@ int main() {
     }
   };
   auto all = [&] {
-    for (const char *sec : {"jacks", "modules", "gates", "buttons"})
-      for (const Tile &t : r.grid(sec)) visit(visit, t.id, 1);
-    CHECK(r.grid("play").size() == 10);
+    for (const char *sec : {"jacks", "gates", "buttons", "patchrules", "seq1", "seq2"})
+      for (const Tile &t : r.grid(sec)) {
+        CHECK(t.title.find("odule") == std::string::npos && t.value.find("odule") == std::string::npos && t.sub.find("odule") == std::string::npos);
+        if (t.kind == Tile::Open) visit(visit, t.id, 1);
+        if (t.curve.empty()) continue;
+        const Curve c = r.curve(t.curve);
+        for (float y : c.y) CHECK(y >= 0 && y <= 1);
+        for (const auto &p : c.parts) CHECK(p.from >= 0 && p.to > p.from && p.to <= 1.001f && !p.text.empty() && r.title(p.id) != p.id);
+      }
+    CHECK(r.grid("settings").size() == 12);
   };
   for (const auto &p : presets::LIST) {
     loadPreset(module, p.text);
@@ -131,10 +179,11 @@ int main() {
     all();
     // tap around at random: what the module gets is always what the app shows
     for (int k = 0; k < 300; k++) {
-      static const char *const SEC[] = {"jacks", "modules", "gates", "buttons"};
-      auto g = r.grid(SEC[rnd() % 4]);
-      auto t = r.detail(g[rnd() % g.size()].id);
-      Tile x = t[rnd() % t.size()];
+      static const char *const SEC[] = {"jacks", "gates", "buttons", "patchrules", "seq1", "seq2"};
+      auto g = r.grid(SEC[rnd() % 6]);
+      Tile x = g[rnd() % g.size()];
+      std::vector<Tile> t;
+      if (x.kind == Tile::Open) t = r.detail(x.id), x = t[rnd() % t.size()];
       if (x.kind == Tile::Open) t = r.detail(x.id), x = t[rnd() % t.size()];
       Edits e;
       if (x.kind == Tile::Flip) e = r.flip(x.id);

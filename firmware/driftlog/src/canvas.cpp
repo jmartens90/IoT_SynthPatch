@@ -87,6 +87,8 @@ void Canvas::glyph(int x, int y, char ch, uint16_t c, Font f) {
 int Canvas::text(int x, int y, const char *s, uint16_t c, Font f, Align a) {
   if (!ok() || !s) return x;
   int w = textW(s, f);
+  if (writeDown && *s)
+    writeDown->push_back({(int16_t)(a == Align::Center ? x - w / 2 : x), (int16_t)y, c, f == Font::Big, a == Align::Right, s});
   if (a == Align::Center) x -= w / 2;
   if (a == Align::Right) x -= w;
   for (; *s; s++, x += charW(f)) glyph(x, y, *s, c, f);

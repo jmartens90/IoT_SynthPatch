@@ -56,6 +56,9 @@ int main() {
   {  // the short one, for the app: every single value, no notes or hits
     const std::string j = patchio::toJson(a, true);
     printf("short json %zu bytes\n", j.size());
+    const std::string q = patchio::toJson(a, false, "seq");  // v3.52 both sequencers, with their notes
+    printf("sequencers %zu bytes\n", q.size());
+    assert(q.find("\"seq.notes\":[") != std::string::npos && q.find("\"seq2.b8\":[") != std::string::npos && q.find("clock.") == std::string::npos && q[1] == '"');
     assert(j.size() < patchio::toJson(a).size() && j.front() == '{' && j.back() == '}' && j.find(",,") == std::string::npos);
     assert(j.find("\"out8.level\":") != std::string::npos && j.find("\"btn8.func\":") != std::string::npos);
     assert(j.find("seq.notes") == std::string::npos && j.find("drum.1") == std::string::npos && j.find("seq.v1") == std::string::npos);

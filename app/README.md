@@ -5,10 +5,10 @@ The module on your phone, over Bluetooth. No WiFi needed.
 | Page | What it does |
 |---|---|
 | Patches | Load a saved or a built-in patch |
-| Build | Tap a jack, a module, a gate or a button and choose what it does. Then save it as a patch in the module |
-| Play | Start and stop, tempo, key and scale, MIDI channel, glide, the direction of the sequence |
-| Tune | Note, frequency and cents of both oscillators. "Keep this pitch" makes the pitch of now the target and holds it |
-| Climate | Temperature and humidity, with a graph of the last 10 minutes |
+| Patch bay | The patches you want at hand, in your order, and the rules that go to another one by themselves |
+| Build | Tap a jack, a gate or a button and choose what it does. Then save it as a patch in the module |
+| Sequencer | The notes of both step sequencers, 8 banks each. Tap a step to change it |
+| Tune | Note, frequency and cents of both oscillators, and the module's calibration, piano sweep, monitor and drift tests |
 
 "Keep this pitch" works when that V/oct jack is set to Drift hold. While a patch plays the jack from MIDI or a sequencer, that decides the pitch.
 
@@ -17,10 +17,23 @@ The module on your phone, over Bluetooth. No WiFi needed.
 Everything is a tile: tap it to open it, *Back* goes one step up. Nothing has to be dragged and nothing scrolls.
 
 - **Jacks**: what the ten outputs give. Tap *CV 3*, choose *Envelope*, and its trigger, attack, decay and so on appear as tiles.
-- **Modules**: the eight blocks behind the jacks. *Goes to* chooses the jacks it plays, *Add a cable* lets something else move one of its knobs (the mod wheel, another module, a gate).
-- **Gates** and **Buttons**: their function, and *Starts*: which envelopes and other modules they start.
+  - The voltage is drawn at the top. Tap a part of the drawing (the attack, the decay) to change it. The drawing comes from the settings and its time isn't to scale; the small mark at the left is the real voltage of now.
+  - *Add a cable* lets something else move a setting: the mod wheel, a gate, another jack, or a new LFO. That new one shows up as an *Extra* tile after CV 8.
+- **Gates** and **Buttons**: their function, and *Starts*: which envelopes and other functions they start.
+- **Settings**: tempo, clock, key and scale, MIDI, glide.
 
-You hear every change right away. *Save* writes it as a patch in the module, so it is also in the patch bank on its screen and on the web page. Drum samples, the notes of the sequencers and the less common settings are on the web page.
+You hear every change right away. *Save* writes it as a patch in the module, so it is also in the patch bank on its screen and on the web page. Drum samples and the less common settings are on the web page.
+
+## Switch patches and banks by itself
+
+*Patch bay > Switch by itself > Add a rule*, or for the sequencer *Sequencer > Settings > Add a rule*. A rule has:
+
+- **When**: a gate, a button, a MIDI key or control, the clock, or the voltage of a CV output
+- **What it does**: goes on, goes off, twice quickly, is held, or every so many times
+- **Only while** something else is on (or always)
+- **Go to**: the next or previous one, or a fixed place in the patch bay / a fixed bank
+
+So "Downbeat, every 8 times, next bank" walks through the banks every 8 bars. There are 8 rules. They are kept in the module, not in a patch, because a rule must still work after it loaded another patch.
 
 ## Try it without the module
 
@@ -42,7 +55,7 @@ It uses the same package name as the app of the old prototype, so it replaces th
 
 ## Connect
 
-1. Module (firmware 3.51 or newer): *Menu > System > Bluetooth*, choose On, then *Restart to use it*.
+1. Module (firmware 3.52 or newer; with 3.51 the rules, the changes to the patch bay and the tuning tools are missing): *Menu > System > Bluetooth*, choose On, then *Restart to use it*.
 2. Open the app. It finds the module by itself.
 3. Type the six digits from that same page on the module. The app remembers them.
 

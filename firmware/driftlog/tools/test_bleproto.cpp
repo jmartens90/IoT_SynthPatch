@@ -26,6 +26,7 @@ int main() {
   auto ok = [](const char *s) { Request r; return parse(s, r) && allowed(r); };
   CHECK(ok("1 GET /api/status") && ok("1 POST /api/set?ch=0&mode=hold") && ok("1 POST /api/presets/load?i=2"));
   CHECK(ok("1 GET /api/patch?short=1") && ok("1 POST /api/patch?brief=1&out1.mode=3") && ok("1 POST /api/patches/save?name=a%20b"));
+  CHECK(ok("1 GET /api/tool") && ok("1 POST /api/tool?line=Start%20measuring") && ok("1 POST /api/rules?i=1&v=1,2") && ok("1 POST /api/setlist/edit?at=0") && !ok("1 POST /api/setlist"));
   CHECK(!ok("1 POST /api/patches/delete?name=a") && !ok("1 POST /api/patches/upload?name=a"));
   CHECK(!ok("1 GET /api/wifi") && !ok("1 POST /api/wifi/add?ssid=a") && !ok("1 POST /api/erase") && !ok("1 POST /api/rescue"));
   CHECK(!ok("1 GET /api/set?ch=0") && !ok("1 POST /api/status") && !ok("1 GET /api/status/x") && !ok("1 PIN 123456"));

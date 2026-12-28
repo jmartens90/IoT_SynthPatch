@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "patchio.h"
+#include "toolview.h"
 #include "presets.h"
 
 static const char *preset(const char *name) {
@@ -82,15 +83,66 @@ QByteArray DemoLink::handle(const bleproto::Request &r, int &status) {
     for (const auto &p : presets::LIST) a.append(QJsonObject{{"name", p.name}, {"cat", p.category}});
     return QJsonDocument(a).toJson(QJsonDocument::Compact);
   }
+  if (path == "/api/setlist/edit") {
+    const QString line = (q.queryItemValue("preset") == "1" ? "P:" : "S:") + name;
+    const int at = num("at"), has = bay_.indexOf(line);
+    if (q.hasQueryItem("remove")) bay_.removeAt(at);
+    else if (has >= 0 && at < bay_.size()) bay_.swapItemsAt(at, has);
+    else if (at == bay_.size() && has < 0) bay_.append(line);
+    else if (at < bay_.size()) bay_[at] = line;
+  }
+  if (path == "/api/setlist/step") {
+    const bool on = !active_.isEmpty();
+    int i = on ? int(qMax(bay_.indexOf("S:" + active_), bay_.indexOf("P:" + active_))) : -1;
+    if (!bay_.isEmpty()) {
+      i = (i + num("d") + int(bay_.size())) % int(bay_.size());
+      active_ = bay_[i].mid(2);
+      loadText(bay_[i][0] == 'S' ? saved_[active_] : std::string(preset(active_.toUtf8().constData())));
+    }
+  }
+  if (path == "/api/setlist" || path == "/api/setlist/edit") return bay_.join('\n').toUtf8() + '\n';
+  if (path == "/api/rules" && r.verb == "POST" && !switcher::fromText(q.queryItemValue("v").toStdString(), rules_[qBound(1, num("i"), switcher::RULES) - 1])) status = 400;
+  if (path == "/api/rules") {
+    QByteArray t;
+    for (const auto &x : rules_) t += QByteArray::fromStdString(switcher::toText(x)) + '\n';
+    return t;
+  }
+  if (path == "/api/seqbank") bank_[(num("s") - 1) & 1] = qBound(1, num("b"), 8);
+  if (path == "/api/tool") return tool(r, q);
   if (path == "/api/patch" && r.verb == "GET")
     return "{\"name\":\"" + active_.toUtf8() + "\",\"modified\":" + (modified_ ? "true" : "false") +
-           ",\"values\":" + QByteArray::fromStdString(patchio::toJson(patch_, true)) + "}";
+           ",\"values\":" + QByteArray::fromStdString(patchio::toJson(patch_, q.hasQueryItem("short"), q.queryItemValue("part").toUtf8().constData())) + "}";
   if (path == "/api/patch") {
     for (const auto &kv : q.queryItems(QUrl::FullyDecoded))
       if (kv.first != "brief" && !patchio::set(patch_, kv.first.toStdString(), kv.second.toStdString())) status = 400;
     modified_ = true;
   }
   return "ok";
+}
+
+// The calibration page as the real module sends it, with a VCO that slowly comes into tune
+QByteArray DemoLink::tool(const bleproto::Request &r, const QUrlQuery &q) {
+  if (q.hasQueryItem("open")) tool_ = q.queryItemValue("open").toInt(), toolLine_ = {"L", "3.0 ct", "10.0 ct"};
+  if (q.hasQueryItem("close")) tool_ = 0;
+  const int d = q.queryItemValue("d").toInt();
+  const QString line = q.queryItemValue("line", QUrl::FullyDecoded);
+  if (line == "Input" && d) toolLine_[0] = toolLine_[0] == "L" ? "R" : "L";
+  if (line == "Tolerance") toolLine_[1] = QString::number(toolLine_[1].split(' ')[0].toDouble() + d * 0.5, 'f', 1) + " ct";
+  if (r.verb == "POST") return "ok";
+  static const char *const NAMES[] = {"", "VCO calibration", "Piano sweep", "Oscillator monitor", "Multi-octave drift", "88-key drift"};
+  ToolView v;
+  if (!tool_) return QByteArray::fromStdString(v.json(0));
+  v.title = NAMES[tool_], v.height = 121;
+  const double ct = 38 * std::exp(-std::fmod(clock_.elapsed() / 1000.0, 20) / 5);
+  char b[32];
+  std::snprintf(b, sizeof b, "%+.1f ct from C4", ct);
+  v.texts = {{8, 2, col::TEXT, false, false, "1. Tune the VCO to C4 with its knob"}, {8, 20, col::DIM, false, false, "   V/oct out 0.00 V, SW3 menu: -5..+5"},
+             {8, 40, col::TEXT, true, false, "C4"}, {110, 48, ct < 10 ? col::GOOD : col::WARN, false, false, b},
+             {8, 98, col::DIM, false, false, "starts by itself within 50 ct"}};
+  v.lines = {{"Input", toolLine_[0].toStdString(), true}, {"Measure", "Scale", true}, {"Start measuring", "", false}, {"Run", "continuous", true},
+             {"Octaves", "5", true}, {"Speed", "slow", true}, {"Tolerance", toolLine_[1].toStdString(), true}, {"Max jitter", toolLine_[2].toStdString(), true},
+             {"0 V note", "C4", true}, {"SCALE CW makes", "wider", true}, {"Mute CV outs", "Yes", true}};
+  return QByteArray::fromStdString(v.json(tool_));
 }
 
 QByteArray DemoLink::patchesJson() const {
@@ -107,8 +159,10 @@ QByteArray DemoLink::statusJson() const {
     ch.append(QJsonObject{{"hz", target_[i] * std::pow(2.0, err / 1200)}, {"signal", true}, {"target", target_[i]},
                           {"err", err}, {"mode", hold_[i] ? "hold" : "free"}});
   }
-  const QJsonObject seq{{"running", running_}, {"step", running_ ? int(t * 4) % 16 : 0}, {"bpm", 120.0}};
-  return QJsonDocument(QJsonObject{{"ch", ch}, {"seq", seq}, {"sht", true},
+  const QJsonObject seq{{"running", running_}, {"step", running_ ? int(t * 4) % 16 : 0}, {"bpm", double(patch_.clock.bpm)}, {"bank", bank_[0]}, {"bank2", bank_[1]}};
+  QJsonArray cv;
+  for (int i = 0; i < 8; i++) cv.append(patch::outCentre(i) + 2.4 * std::sin(t * (0.6 + i * 0.13) + i));
+  return QJsonDocument(QJsonObject{{"ch", ch}, {"seq", seq}, {"cv", cv}, {"sht", true},
                                    {"temp", 22.4 + 0.4 * std::sin(t / 20)}, {"rh", 41.0 + std::sin(t / 30)},
                                    {"fw", "driftlog-demo"}}).toJson(QJsonDocument::Compact);
 }

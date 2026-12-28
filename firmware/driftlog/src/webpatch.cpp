@@ -119,7 +119,7 @@ static patch::Settings &editCopy() {
 static void sendPatch() {
   patch::Settings &s = editCopy();
   String j = "{\"name\":\"" + active + "\",\"modified\":" + (modified ? "true" : "false") + ",\"values\":";
-  j += patchio::toJson(s, srv->hasArg("short")).c_str();
+  j += patchio::toJson(s, srv->hasArg("short"), srv->arg("part").c_str()).c_str();
   srv->send(200, "application/json", j + "}");
 }
 
@@ -661,6 +661,68 @@ static void keepSetlist(const String &text) {  // to flash; without the lock (wr
   }
 }
 
+// v3.52 change one place of the list, for the phone app (it can't send the whole list in one line).
+// remove = 1, or preset + name: this patch goes there. When it is in the list already the two change places.
+static void editSetlist() {
+  const int at = srv->arg("at").toInt();
+  const Slot s{srv->arg("preset") == "1", srv->arg("name")};
+  String text;
+  bool bad = false;
+  {
+    QLock lk;
+    const int n = setlist.size();
+    int has = -1;
+    for (int i = 0; i < n; i++)
+      if (setlist[i].preset == s.preset && setlist[i].name == s.name) has = i;
+    if (srv->arg("remove") == "1") {
+      if (at >= 0 && at < n) setlist.erase(setlist.begin() + at);
+    } else if (at < 0 || at > n || at >= (int)SETLIST_MAX || !s.name.length() || s.name.length() > 40 || s.name.indexOf('\n') >= 0) {
+      bad = true;
+    } else if (has >= 0) {
+      if (at < n) std::swap(setlist[at], setlist[has]);
+    } else if (at == n) {
+      setlist.push_back(s);
+    } else {
+      setlist[at] = s;
+    }
+    text = setlistText();
+  }
+  if (bad) return srv->send(400, "text/plain", "That place doesn't exist");
+  keepSetlist(text);
+  srv->send(200, "text/plain", text);
+}
+
+// ---- v3.52 the rules that switch patches and banks (switcher.h). One line per rule; kept in flash
+// (NVS "app"/"rules"), apart from the patches. Only the web task touches them.
+static switcher::Rule rules[switcher::RULES];
+static String rulesText() {
+  String t;
+  for (const auto &r : rules) t += String(switcher::toText(r).c_str()) + "\n";
+  return t;
+}
+static void loadRules(const String &text) {
+  int at = 0;
+  for (auto &r : rules) {
+    int nl = text.indexOf('\n', at);
+    if (nl < 0) break;
+    switcher::fromText(text.substring(at, nl).c_str(), r);
+    at = nl + 1;
+  }
+  modengine::setRules(rules);
+}
+static void setRule() {  // i = 1..8, v = the rule as text
+  const int i = srv->arg("i").toInt();
+  if (i < 1 || i > switcher::RULES || !switcher::fromText(srv->arg("v").c_str(), rules[i - 1]))
+    return srv->send(400, "text/plain", "That rule is not possible");
+  modengine::setRules(rules);
+  Preferences p;
+  if (p.begin("app", false)) {
+    p.putString("rules", rulesText());
+    p.end();
+  }
+  srv->send(200, "text/plain", rulesText());
+}
+
 void toggleInList(bool preset, const std::string &name) {
   if (!qMtx) return;
   String text;
@@ -827,14 +889,21 @@ void loop() {
   std::vector<Entry> all = entries();
   // A patch list: only its patches, in its order (a deleted patch is simply not in `all`)
   std::vector<Entry> listed;
+  int place = go;  // of patch `go` in listed. Not the same when a patch before it was deleted from the card
   for (size_t k = 0; k < SETLIST_MAX; k++)
     for (const auto &e : all)
-      if (e.slot == (int)k) listed.push_back(e);
-  if (!listed.empty()) all = listed;
+      if (e.slot == (int)k) {
+        if ((int)k == go) place = (int)listed.size();
+        listed.push_back(e);
+      }
+  if (!listed.empty()) {
+    if (go >= 0 && (place >= (int)listed.size() || listed[place].slot != go)) return;  // that place is empty
+    all = listed;
+  }
   int n = (int)all.size();
   if (!n) return;
-  if (go >= 0) {  // v3.38 a MIDI program change: patch 1 of the list is program 1
-    if (go < n) loadEntry(all[go].preset, all[go].index, all[go].name.c_str());
+  if (go >= 0) {  // v3.38 a MIDI program change or (v3.52) a rule: patch 1 of the list is program 1
+    if (place < n) loadEntry(all[place].preset, all[place].index, all[place].name.c_str());
     return;
   }
   String cur;
@@ -859,6 +928,7 @@ void begin(WebServer &server) {
     active = p.getString("pname", "");
     modified = p.getBool("pmod", false);
     parseSetlist(p.getString("setlist", ""));
+    loadRules(p.getString("rules", ""));
     p.end();
   }
   server.on("/patch", [] { srv->send_P(200, "text/html", PAGE); });
@@ -882,6 +952,21 @@ void begin(WebServer &server) {
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
+  server.on("/api/setlist/edit", HTTP_POST, editSetlist);
+  server.on("/api/rules", HTTP_GET, [] { srv->send(200, "text/plain", rulesText()); });
+  server.on("/api/rules", HTTP_POST, setRule);
+  // v3.52 the tuning tools on the phone: open=1..5 (as requestTool), close=1, or line=<name> with d=-1/1 (nothing = push)
+  server.on("/api/tool", HTTP_GET, [] { srv->send(200, "application/json", ui_task::toolJson().c_str()); });
+  server.on("/api/tool", HTTP_POST, [] {
+    const int open = srv->arg("open").toInt();
+    if (open == 1 || open == 2)
+      if (octdrift::active()) return srv->send(409, "text/plain", "The drift test has the V/oct jacks. Stop it first");
+    if (open < 0 || open > 5) return srv->send(400, "text/plain", "open = 1..5");
+    if (open) ui_task::requestTool(open);
+    else if (srv->arg("close") == "1") ui_task::closeTool();
+    else if (srv->hasArg("line")) ui_task::useTool(srv->arg("line").c_str(), srv->arg("d").toInt());
+    srv->send(200, "text/plain", "ok");
+  });
   server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button
     int d = srv->arg("d").toInt();
     {

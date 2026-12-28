@@ -24,7 +24,7 @@ ApplicationWindow {
 
     // The back button of the phone: one step up, and only leave the app from a page itself
     onClosing: close => {
-        const here = [null, build, play][page]
+        const here = [null, bay, build, seq, tune][page]
         if (Qt.platform.os === "android" && synth.ready && here && here.deep) {
             close.accepted = false
             here.back()
@@ -51,10 +51,10 @@ ApplicationWindow {
         visible: synth.ready
         currentIndex: win.page
         PatchPage {}
+        BayPage { id: bay }
         BuildPage { id: build }
-        PlayPage { id: play }
-        TunePage {}
-        ClimatePage {}
+        SequencerPage { id: seq }
+        TunePage { id: tune }
     }
 
     footer: Rectangle {
@@ -65,7 +65,7 @@ ApplicationWindow {
         RowLayout {
             anchors.fill: parent; spacing: 0
             Repeater {
-                model: ["Patches", "Build", "Play", "Tune", "Climate"]
+                model: ["Patches", "Patch bay", "Build", "Sequencer", "Tune"]
                 AbstractButton {
                     id: tab
                     required property string modelData
@@ -75,10 +75,11 @@ ApplicationWindow {
                     onClicked: {
                         win.page = index
                         // someone may have turned a knob on the module or on the web page
-                        if (index === 1 || index === 2) synth.readPatch()
+                        if (index === 2 || index === 3) synth.readPatch()
+                        if (index === 1 || index === 3) synth.readBay()
                     }
                     Text {
-                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: 14
+                        anchors.centerIn: parent; text: tab.modelData; font.pixelSize: 13
                         font.bold: tab.here; color: tab.here ? win.cText : win.cDim
                     }
                     Rectangle { width: parent.width; height: 3; color: win.cAccent; visible: tab.here }
