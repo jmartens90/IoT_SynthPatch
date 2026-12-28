@@ -508,11 +508,11 @@ int main(int argc, char **argv) {
     s.cfg = octdrift::Plan::standard(true), s.step = 40, s.steps = 97, s.key = 61, s.down = true, s.tookS = 193, s.missed = 1, s.fileKb = 1520, s.sd = true;
     s.good[0] = 9120, s.bad[0] = 32, s.good[1] = 9152;
     s.rms[0] = 0.82f, s.rms[1] = 0.41f, s.perOct[0] = -0.3f, s.perOct[1] = 0.12f, s.refDrift[0] = 4.2f, s.refDrift[1] = 3.9f;
-    ui.openTool(Ui::Tool::OctDrift);
+    ui.openTool(Ui::Tool::KeyDrift);
     ui.draw(c, l);
     save(c, dir + "58_keys_run.ppm");
     s = octdrift::Status();
-    ui.home(), ui.openTool(Ui::Tool::OctDrift);
+    ui.home(), ui.openTool(Ui::Tool::KeyDrift);
     ui.draw(c, l);
     ui.turn(1), ui.turn(1), ui.draw(c, l);
     save(c, dir + "59_keys_off.ppm");

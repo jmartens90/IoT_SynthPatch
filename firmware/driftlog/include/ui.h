@@ -325,7 +325,7 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift };
+  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift, KeyDrift };
   void openTool(Tool t);  // from the web page
   // v3.23: straight to the home page of CV 1..8 (0..7). note = shown at the top for two seconds
   void showOutput(int cv, const std::string &note = "");
@@ -369,7 +369,7 @@ class Ui {
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
        *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
-       *monitor_ = nullptr, *oct_ = nullptr;
+       *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr;
   Page *outPages_[patch::NUM_OUT] = {};
 };
 

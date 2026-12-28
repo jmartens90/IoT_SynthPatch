@@ -501,3 +501,5 @@ card (0.7 MB per day), or to the flash without a card. It goes on after a power 
 and semitone widths, up against down, ct per degree per key, a heatmap of key and temperature, drift over time with and without C4,
 C2..C7 against temperature, and a table with numbers per key. The module only sends the measurements
 (`/api/octdrift/graph?session=..&from=<sweep>`), the browser does the calculations. Open graphs follow a running test.
+
+**v3.49.1:** the test with 88 keys has its own line, Menu > Tuning > 88-key drift. On the web page the Start button says which test it starts.

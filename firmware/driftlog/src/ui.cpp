@@ -2046,22 +2046,17 @@ class MonitorPage : public MenuPage {
 // ---------------------------------------------------------------- multi-octave drift (v3.47)
 // The 24-hour test of octdrift.h. This page only shows it and starts or stops it: the test itself runs
 // in the control task, so you can leave this page and the screen may go off.
+// v3.49.1: the test with six notes and the one with all 88 keys each have their own page (keys = the second).
 class OctDriftPage : public MenuPage {
  public:
-  explicit OctDriftPage(Ui &ui) : MenuPage("Multi-octave drift"), ui_(ui) {
+  OctDriftPage(Ui &ui, bool keys) : MenuPage(keys ? "88-key drift" : "Multi-octave drift"), ui_(ui), keys_(keys) {
     using octdrift::State;
     add(std::make_unique<Action>("Tune both to C4 at 0 V", [this](Ui &u) { msg_ = u.host().octTune(); }))
         ->showIf([this] { return st_.state == State::Off; });
     add(std::make_unique<Action>("Start the test", [this](Ui &u) { msg_ = u.host().octStart(cfg_); }))
         ->showIf([this] { return st_.state != State::Running; });
-    add(std::make_unique<Choice>("Notes", std::vector<std::string>{"6: C2 to C7", "all 88 keys"}, [this] { return (int)cfg_.keys; },
-                                 [this](int v) {  // each test has its own usual times
-      const uint32_t hours = cfg_.durationS;
-      cfg_ = octdrift::Plan::standard(v == 1);
-      cfg_.durationS = hours;
-    }))->showIf([this] { return st_.state != State::Running; });
     add(std::make_unique<Choice>("Show", std::vector<std::string>{"overview", "notes", "octaves"}, [this] { return view_; },
-                                 [this](int v) { view_ = v; }))->showIf([this] { return st_.have && !st_.cfg.keys; });
+                                 [this](int v) { view_ = v; }))->showIf([this] { return st_.have && !st_.cfg.keys && (!keys_ || st_.state == State::Running); });
     add(std::make_unique<Number>("Every", [this] { return cfg_.intervalS / 60.0f; },
                                  [this](float v) { cfg_.intervalS = (uint32_t)std::lround(v) * 60; }, 1, 60, 1,
                                  Number::Scale::Linear, "min", 0))->showIf([this] { return st_.state != State::Running; });
@@ -2079,7 +2074,7 @@ class OctDriftPage : public MenuPage {
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
     st_ = ui.host().octStatus();
-    cfg_ = st_.cfg;
+    cfg_ = st_.cfg.keys == keys_ ? st_.cfg : octdrift::Plan::standard(keys_);
     msg_.clear();
   }
 
@@ -2118,15 +2113,15 @@ class OctDriftPage : public MenuPage {
       }
       return end(c, note, ry, y);
     } else {
-      row(s.have ? "Last test" : "Not started yet", s.have ? std::to_string(s.done) + " sweeps" : "", col::DIM);
+      const bool mine = s.cfg.keys == keys_ && s.done;  // the last test was one of this kind
+      row(mine ? "Last test" : "Not running", mine ? std::to_string(s.done) + " sweeps" : "", col::DIM);
     }
-    if (s.cfg.keys && s.state == State::Running) {
+    if (s.cfg.keys && (s.state == State::Running || (keys_ && s.done))) {
       keyTable(c, s, ry);
-    } else if (s.have) {
+    } else if (s.have && (!keys_ || s.state == State::Running)) {
       table(c, s, ry);
-    }
-    else if (s.state == State::Off) {
-      row("C2 to C7 on both oscillators, with raw", "", col::DIM);
+    } else if (s.state == State::Off) {
+      row(keys_ ? "A0 to C8 on both oscillators, with raw" : "C2 to C7 on both oscillators, with raw", "", col::DIM);
       row("voltages. V/oct to the VCOs, their", "", col::DIM);
       row("sound to IN L and R. SW3 at -5..+5 V.", "", col::DIM);
     }
@@ -2218,6 +2213,7 @@ class OctDriftPage : public MenuPage {
   Ui &ui_;
   octdrift::Status st_;
   octdrift::Plan cfg_;
+  const bool keys_;
   int view_ = 0;
   std::string msg_;
 };
@@ -3235,7 +3231,8 @@ void Ui::build() {
   cal_ = make(std::make_unique<CalPage>(*this));
   sweep_ = make(std::make_unique<SweepPage>(*this));
   monitor_ = make(std::make_unique<MonitorPage>(*this));
-  oct_ = make(std::make_unique<OctDriftPage>(*this));
+  oct_ = make(std::make_unique<OctDriftPage>(*this, false));
+  keyDrift_ = make(std::make_unique<OctDriftPage>(*this, true));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3247,6 +3244,7 @@ void Ui::build() {
         ->showIf([jacksFree] { return !jacksFree(); });
   }
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
+  tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3325,7 +3323,7 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
