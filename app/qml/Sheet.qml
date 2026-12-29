@@ -51,7 +51,7 @@ Rectangle {
             text: (synth.rev, s.node ? synth.about(s.node) : "")
         }
         Graph {
-            readonly property bool can: /^(j[1-8]|m[1-8])$/.test(s.node)
+            readonly property bool can: /^(j[1-8]|m\d+)$/.test(s.node)
             visible: can && !s.wiring && curve.y.length > 0
             Layout.fillWidth: true; Layout.preferredHeight: 84
             curve: can ? (synth.rev, synth.curve(s.node)) : ({ y: [], parts: [] })
@@ -145,7 +145,7 @@ Rectangle {
                 onClicked: { synth.readSounds(); s.openTile({ kind: "open", id: "sm" }) }
             }
             Btn {
-                text: "Advanced"; visible: /^([mjbg][1-8]|v[ab])$/.test(s.node)
+                text: "Advanced"; visible: /^([jbg][1-8]|m\d+|v[ab])$/.test(s.node)
                 Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 42
                 onClicked: s.openTile({ kind: "open", id: s.node })
             }

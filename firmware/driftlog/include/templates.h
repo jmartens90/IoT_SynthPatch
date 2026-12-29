@@ -65,7 +65,8 @@ inline void clear(patch::Settings &s) {
     s.extra[i] = fresh->extra[i];
     s.envCurve[i] = 0;
   }
-  for (auto &m : s.mods) m = ModRoute{};
+  for (int k = 0; k < NUM_MODS; k++) s.route(k) = ModRoute{};
+  for (auto &m : s.more) m = ModuleCfg{}, m.rhythm.inB = TRIG_NONE;
   for (int i = 0; i < NUM_PADS; i++) {
     s.pads[i] = fresh->pads[i];
     s.padFx[i] = fresh->padFx[i];

@@ -37,10 +37,10 @@ bool Rig::heard(int q) const {
   if (s_.seqMore[q].toMidi) return true;
   for (int o = 0; o < 2; o++)
     if (voctSeq(s_.voct[o], o) == q + 1) return true;
-  for (const OutCfg &o : s_.out)
-    if ((o.mode == OutMode::SeqPitch && !q) || (o.mode != OutMode::Off && usesTrigger(o.mode) && o.trigger == (q ? TRIG_SEQ2 : TRIG_SEQ))) return true;
-  for (const ModRoute &c : s_.mods)
-    if (c.src == pitch) return true;
+  for (int m = 0; m < modules_; m++)
+    if (const OutCfg &o = s_.module(m); (o.mode == OutMode::SeqPitch && !q) || (o.mode != OutMode::Off && usesTrigger(o.mode) && o.trigger == (q ? TRIG_SEQ2 : TRIG_SEQ))) return true;
+  for (int c = 0; c < routes_; c++)
+    if (s_.route(c).src == pitch) return true;
   return false;
 }
 

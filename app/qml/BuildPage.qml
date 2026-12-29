@@ -62,6 +62,12 @@ Item {
                 }
             }
         }
+        Txt {   // how heavy the patch is (firmware 3.60): the real limit, not a number of modules
+            readonly property real load: synth.live.engine && synth.live.engine.load !== undefined ? synth.live.engine.load : -1
+            visible: load >= 85 || (p.advanced && load >= 0)
+            Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: 12; dim: load < 85
+            text: load < 85 ? "Load " + load + " %" : "Load " + load + " %: this patch is getting too heavy. Take out a module, or samples"
+        }
         Board {
             id: board
             Layout.fillWidth: true; Layout.fillHeight: true

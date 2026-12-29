@@ -25,7 +25,38 @@ int main() {
   printf("round trip ok, %d settings\n", n);
   // set(): clamps, rejects unknown names and non-numbers
   assert(patchio::set(b, "out1.mode", "99") && (int)b.out[0].mode == (int)patch::OutMode::COUNT - 1);
-  assert(!patchio::set(b, "out9.mode", "1"));
+  assert(!patchio::set(b, "out17.mode", "1") && !patchio::set(b, "out9.jackkind", "1") && !patchio::set(b, "mod25.src", "1"));
+  {  // v3.60: 16 modules and 24 cables, on 8 jacks
+    using namespace patch;
+    Settings t;
+    const size_t before = patchio::toText(t).size();
+    assert(patchio::toText(t).find("out9.rate") == std::string::npos);  // a module that is off is one line
+    assert(patchio::set(t, "out16.mode", "2") && patchio::set(t, "out16.rate", "3.5") && patchio::set(t, "out16.gate", "107"));
+    assert(patchio::set(t, "mod24.src", "1") && patchio::set(t, "mod24.to", "15") && patchio::set(t, "out3.jack", "16"));
+    assert((int)t.module(15).mode == 2 && t.module(15).rate == 3.5f && jackModule(t.port[2].jackMod) == 15);
+    assert(patchio::toText(t).size() > before);
+    Settings u, copy;
+    patchio::fromText(u, patchio::toText(t));
+    assert(patchio::toText(u) == patchio::toText(t) && u.route(23).dst == 15 && u.module(15).trigger == trigHigh(15));
+    copyPatchPart(copy, t, false);
+    assert(copy.module(15).rate == 3.5f && copy.route(23).src == ModSrc::Cc);
+    copyPatchPart(copy, Settings(), false);  // another patch: the extra modules are gone
+    assert(copy.module(15).mode == OutMode::Off && copy.route(23).src == ModSrc::Off);
+    t.module(15).mode = OutMode::Off;  // removed: the next one there starts with fresh knobs
+    patchio::forgetUnused(t);
+    assert(t.module(15).rate == ModuleCfg{}.out.rate && t.route(23).src == ModSrc::Cc && t.module(15).trigger == TRIG_NONE);
+    // Away over the web or from the app: the other settings go along, whatever comes before or after it
+    assert(patchio::set(t, "mod24.src", "0") && t.route(23).dst == ModRoute{}.dst);
+    assert(patchio::set(t, "out9.rate", "7") && patchio::set(t, "out9.mode", "2") && t.module(8).rate == 7);
+    assert(patchio::set(t, "out9.mode", "0") && t.module(8).rate == ModuleCfg{}.out.rate);
+    assert(patchio::set(t, "mod24.to", "9") && patchio::set(t, "mod24.src", "1") && t.route(23).dst == 9);
+    for (int m = 0; m < NUM_MODULES; m++) {
+      assert(jackModule(jackValue(m)) == m && moduleOfSrc(modSrcOf(m)) == m);
+      assert(moduleOfTrig(trigEor(m)) == m && moduleOfTrig(trigEoc(m)) == m && moduleOfTrig(trigHigh(m)) == m);
+    }
+    assert(jackModule(JACK_NOTHING) == -1 && jackModule(17) == -1 && moduleOfTrig(TRIG_CLKOUT1) == -1 && moduleOfTrig(TRIG_NONE) == -1);
+    assert(modSrcOf(0) == ModSrc::Mod1 && trigEoc(0) == TRIG_EOC1 && jackValue(7) == 7);  // the old numbers stay
+  }
   // internal cables (v3.10)
   assert(patchio::set(b, "mod2.src", "1") && b.mods[1].src == patch::ModSrc::Cc);
   assert(patchio::set(b, "mod2.cc", "74") && b.mods[1].cc == 74);

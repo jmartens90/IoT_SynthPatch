@@ -231,7 +231,7 @@ static void applyPatchText(const String &text) {
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (int i = 0; i < patch::NUM_OUT; i++) {
     s.out[i].mode = patch::OutMode::Off;
-    s.out[i].trigger = (uint8_t)i;  // a file that names no trigger means the gate jack above it
+    s.out[i].trigger = (uint8_t)i;  // a file that names no trigger means the gate jack above it (9..16 have none)
   }
   patchio::applyControls(s, text.c_str());  // v3.24.3: the buttons and gate functions follow the patch
   // A CV that was muted with a Mute button must not stay silent when that button is now something else

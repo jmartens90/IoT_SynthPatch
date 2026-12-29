@@ -1,4 +1,5 @@
 #include "Envelope.h"
+#include "Hot.h"
 
 #include <algorithm>
 
@@ -26,7 +27,7 @@ bool Envelope::fall(float to, float seconds, float dt) {
   return level_ - to < 0.002f;
 }
 
-float Envelope::tick(float dt) {
+HOT float Envelope::tick(float dt) {
   // A new note often brings a new peak (velocity). When the note before it still sounds, that would
   // make the output jump: a click in the VCA. So it moves there with 0.5 V per ms.
   const float want = peak_.get(), most = 500.0f * dt;

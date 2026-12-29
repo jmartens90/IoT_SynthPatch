@@ -2,6 +2,7 @@
 // compiler choose the fastest code here.
 #pragma GCC optimize("O2")
 #include "voct.h"
+#include "Hot.h"
 
 #include <Preferences.h>
 #include <SPI.h>
@@ -195,7 +196,7 @@ static uint16_t cvAudioCode(int i, float x) {
   return (uint16_t)(c < 0 ? 0 : c > 4095 ? 4095 : (int32_t)(c + 0.5f));
 }
 
-static void fillBlock(int k) {
+static void HOT fillBlock(int k) {
   float x[3][BLOCK] = {};
   if (!halted && renderFn(x[0], x[1], x[2], BLOCK)) soundMs = millis() | 1;
   uint16_t code[2][BLOCK];

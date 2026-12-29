@@ -68,7 +68,7 @@ struct Number {
 // ---- the board of the Build page (rig_board.cpp): blocks with cables between them, like on the web page.
 // The ids of its blocks:
 //   "g3" "j3" "va" "t32" "t33"   the jacks of the panel: gate in, CV out, V/oct, audio in L and R
-//   "m3"                         one of the 8 modules
+//   "m3"                         one of the 16 modules (8 before firmware 3.60)
 //   "k1".."k4"  a MIDI voice     "q1" "q2"  a sequencer     "b3"  a button     "sm"  the samples
 //   "t80"       another trigger, by its number in patch.h (a clock)
 //   "s10"       another value, by its ModSrc (the mod wheel)
@@ -232,6 +232,7 @@ class Rig {
   std::unordered_map<std::string, patchio::Field> index_;  // name -> where it is in s_
   Edits edits_;
   std::string problem_;
+  int modules_ = patch::FIRST_MODULES, routes_ = patch::FIRST_MODS;  // 16 and 24 from firmware 3.60 on
   bool manyCables_ = false;  // the module can do that (firmware 3.58 or newer)
   switcher::Rule rules_[switcher::RULES];
   std::vector<std::string> bay_;

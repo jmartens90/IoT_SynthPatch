@@ -265,7 +265,7 @@ class HomePage : public Page {
   std::string title() const override { return BRAND_NAME; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
-      editTurn(d, ui.settings().out[mod_]);
+      editTurn(d, ui.settings().module(mod_));
       ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
       return;
     }
@@ -279,7 +279,7 @@ class HomePage : public Page {
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
       const int m = module(ui);
       if (m < 0) return ui.push(ui.outputPage(sel_));  // nothing plugged in: choose something there
-      OutCfg &o = ui.settings().out[m];
+      OutCfg &o = ui.settings().module(m);
       int parts = editParts(o);
       if (!parts) {
         ui.push(ui.outputPage(m));
@@ -369,7 +369,7 @@ class HomePage : public Page {
       if (sel_ != BANK) ui.push(ui.recordPage());  // v3.44: record what you play
       return true;
     }
-    ui.settings().out[mod_] = backup_;
+    ui.settings().module(mod_) = backup_;
     ui.changed();
     edit_ = 0;
     msg_ = "cancelled";
@@ -383,8 +383,7 @@ class HomePage : public Page {
   // edited) module n while another one came out of the jack.
   int module(Ui &ui) const {
     if (ui.settings().extra[sel_].jackKind) return -1;  // v3.38: a source straight to the jack
-    const uint8_t m = ui.settings().port[sel_].jackMod;
-    return m < NUM_OUT ? m : -1;
+    return jackModule(ui.settings().port[sel_].jackMod);
   }
   std::string note_;
   int noteFrames_ = 0;
@@ -427,8 +426,8 @@ class HomePage : public Page {
   void drawCv(Canvas &c, const UiLive &l, const patch::Settings &s, int m) {
     static const OutCfg nothing = [] { OutCfg o; o.mode = OutMode::Off; return o; }();
     const int i = sel_;
-    const OutCfg &o = m < 0 ? nothing : s.out[m];
-    const RhythmCfg &r = s.rhythm[m < 0 ? i : m];
+    const OutCfg &o = m < 0 ? nothing : s.module(m);
+    const RhythmCfg &r = s.rhythmOf(m < 0 ? i : m);
     const uint8_t jo = s.port[i].jackOut;
     if (!edit_ && (m != i || jo)) {
       static const char *OUTS[] = {"", " inverted", " EOR", " EOC"};
@@ -560,7 +559,7 @@ class HomePage : public Page {
       dot(c, x0 + 8, 184, on ? 1 : 0);
       std::string ins = std::string("A: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       if (op <= rhythm::Op::Nor) ins += std::string("  B: ") + TRIG_NAMES[r.inB % TRIG_COUNT];
-      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_OUT + 1) + fmt(" > %.1f V", r.level);
+      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_MODULES + 1) + fmt(" > %.1f V", r.level);
       if (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv) ins += fmt("  %.0f%%", r.chance * 100);
       c.text(x0 + 24, 166, on ? "high" : "low", on ? col::ACCENT : col::TEXT, Font::Big);
       c.text(x0, 210, ins, col::DIM);
@@ -575,11 +574,11 @@ class HomePage : public Page {
       if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
       else if (o.mode == OutMode::MidiPitch) sub = "MIDI voice " + std::to_string(std::max(0, voiceOfTrig(o.trigger)) + 1) + ", 1 V/oct";
       else if (o.mode == OutMode::Quantizer) {
-        const ExtraCfg &x = s.extra[m];
+        const ExtraCfg &x = s.extraOf(m);
         sub = std::string("notes of ") + (x.qscale ? std::string(scale::KEY_NAMES[x.qkey % 12]) + " " + scale::SCALE_NAMES[(x.qscale - 1) % scale::COUNT]
                                                    : std::string("the patch's scale"));
       } else if (o.mode == OutMode::Wobble) {
-        sub = std::string(wobble::TYPE_NAMES[s.extra[m].wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
+        sub = std::string(wobble::TYPE_NAMES[s.extraOf(m).wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
       } else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
       if (!sub.empty()) {
@@ -669,15 +668,24 @@ class HomePage : public Page {
 
 // ---------------------------------------------------------------- one CV output
 // A menu page with a live "scope" of the output above the settings.
+// "Module 1" .. "Module 16": the names of the cables' ends, without the word CV
+static const std::vector<std::string> &moduleNames() {
+  static const std::vector<std::string> v = [] {
+    std::vector<std::string> n;
+    for (int i = 1; i <= NUM_MODULES; i++) n.push_back("Module " + std::to_string(i));
+    return n;
+  }();
+  return v;
+}
 class OutputPage : public MenuPage {
  public:
   // "CV 3" while jack 3 plays this module, else "Module 3": another jack may play it (v3.28.2)
   std::string title() const override {
-    return (jackMod_ == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
+    return (i_ < NUM_OUT && jackModule(jackMod_) == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
   }
-  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().port[i].jackMod) {
+  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().ports(i).jackMod) {
     Settings &s = ui.settings();
-    OutCfg *o = &s.out[i];  // the lambdas below keep this pointer; the Settings live forever
+    OutCfg *o = &s.module(i);  // the lambdas below keep this pointer; the Settings live forever
     auto is = [o](std::initializer_list<OutMode> ms) {
       return [o, ms = std::vector<OutMode>(ms)]() {
         for (OutMode m : ms)
@@ -689,10 +697,10 @@ class OutputPage : public MenuPage {
     std::vector<std::string> modes = names(OUT_MODE_NAMES);
     modes.erase(modes.begin() + (int)OutMode::Lfo);  // the old free LFO (patch.h): line 1 is LfoGated, and so on
     add(std::make_unique<Choice>("Mode", modes, [o] { return std::max(0, (int)o->mode - 1); },
-                                 [o, jk = &s.port[i], i](int line) {
+                                 [o, jk = &s.ports(i), i](int line) {
                                    const int v = line ? line + 1 : 0;
                                    // switched on here = you want it on this jack: plug it in again
-                                   if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
+                                   if (i < NUM_OUT && o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
                                    // a quantizer follows its input, until you choose a trigger
                                    if ((OutMode)v == OutMode::Quantizer && o->mode != OutMode::Quantizer) o->trigger = TRIG_NONE;
                                    if ((OutMode)v == OutMode::Wobble && o->mode != OutMode::Wobble) {
@@ -700,7 +708,7 @@ class OutputPage : public MenuPage {
                                    }
                                    changeMode(*o, i, (OutMode)v);
                                  }));
-    ExtraCfg *x = &s.extra[i];  // v3.38
+    ExtraCfg *x = &s.extraOf(i);  // v3.38
     add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
                                  [x](int v) { x->noise = (uint8_t)v; }))->showIf(is({OutMode::Noise}));
     auto wob = is({OutMode::Wobble});  // v3.40
@@ -719,7 +727,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [x] { return (int)x->qkey; },
                                  [x](int v) { x->qkey = (uint8_t)v; }))->showIf([quant, x] { return quant() && x->qscale; });
     // v3.36.1 a logic module: its type and its two inputs right at the top
-    RhythmCfg *r = &s.rhythm[i];
+    RhythmCfg *r = &s.rhythmOf(i);
     auto logicOp = [o, r](std::initializer_list<rhythm::Op> without) {  // shown for every type except these
       return [o, r, w = std::vector<rhythm::Op>(without)] {
         return o->mode == OutMode::Logic && std::find(w.begin(), w.end(), (rhythm::Op)r->op) == w.end();
@@ -793,7 +801,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Number>("Ratchet", [r] { return (float)r->ratchet; },
                                  [r](float v) { r->ratchet = (uint8_t)v; }, 1, 4, 1, S::Linear, "x", 0))->showIf(rh);
     auto cmp = [o, r] { return o->mode == OutMode::Logic && r->op == (uint8_t)rhythm::Op::Compare; };
-    add(std::make_unique<Choice>("Compare module", names(MODULE_NAMES), [r] { return (int)(r->inB % NUM_OUT); },
+    add(std::make_unique<Choice>("Compare module", moduleNames(), [r] { return (int)(r->inB % NUM_MODULES); },
                                  [r](int v) { r->inB = (uint8_t)v; }))->showIf(cmp);
     add(std::make_unique<Number>("Above", [r] { return r->level; }, [r](float v) { r->level = v; }, -5, 10, 0.1f,
                                  S::Linear, "V", 1))->showIf(cmp);
@@ -805,9 +813,9 @@ class OutputPage : public MenuPage {
                  (o->mode == OutMode::Logic && (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv));
         });
     // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
-    PortCfg *pc = &s.port[i];
-    ExtraCfg *zx = &s.extra[i];  // v3.42.1
-    uint8_t *cu = &s.envCurve[i];  // v3.43
+    PortCfg *pc = &s.ports(i);
+    ExtraCfg *zx = &s.extraOf(i);  // v3.42.1
+    uint8_t *cu = &s.curveOf(i);  // v3.43
     add(std::make_unique<Choice>("Decay curve", std::vector<std::string>{"straight", "natural"}, [cu] { return (int)*cu; },
                                  [cu](int v) { *cu = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("New trigger", std::vector<std::string>{"goes on", "starts at 0"},
@@ -826,6 +834,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Output gives", std::vector<std::string>{"Main", "Inverted"},
                                  [x] { return x->output == 1 ? 1 : 0; }, [x](int v) { x->output = (uint8_t)v; }))
         ->showIf([o] { return outputChoices(o->mode) == 0b0011; });
+    if (i >= NUM_OUT) return;  // v3.60: modules 9..16 have no jack of their own
     // The jack plays a module, or a source without a module in between
     add(std::make_unique<Choice>("Jack plays a", names(JACK_KIND_NAMES), [x] { return (int)x->jackKind; },
                                  [x](int v) {
@@ -3248,7 +3257,7 @@ class InfoPage : public Page {
     row("temperature", l.shtOk ? fmt("%.2f C", l.tempC) : std::string("no sensor"));
     row("humidity", l.shtOk ? fmt("%.1f %%RH", l.rh) : std::string("-"));
     row("WiFi", l.wifi == UiLive::Wifi::Connected ? l.ip : std::string("not connected"));
-    row("engine tick", std::to_string(l.tickUs) + " us (of 1000)");
+    row("CV load", std::to_string(l.load) + " %, slowest " + std::to_string(l.tickUs) + " us");
     row("time", l.clock.empty() ? std::string("not set yet (NTP)") : l.clock);
   }
 };
@@ -3264,7 +3273,7 @@ void Ui::build() {
     return pages_.back().get();
   };
   home_ = make(std::make_unique<HomePage>());
-  for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
+  for (int i = 0; i < NUM_MODULES; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
   Page *midi = make(std::make_unique<MidiPage>(*this, make(std::make_unique<MidiOutsPage>(*this))));
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));

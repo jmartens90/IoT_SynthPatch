@@ -1,4 +1,5 @@
 #include "Lfo.h"
+#include "Hot.h"
 
 #include <array>
 
@@ -25,7 +26,7 @@ void Lfo::registerParams() {
   addParam(offset_);
 }
 
-float Lfo::tick(float dt) {
+HOT float Lfo::tick(float dt) {
   phase_ += rate_.get() * dt;
   phase_ -= static_cast<int>(phase_);  // keep only the fractional part: wrap to 0..1
   output_ = offset_.get() + depth_.get() * wave_->value(phase_);

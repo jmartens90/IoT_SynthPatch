@@ -344,6 +344,30 @@ int main() {
     for (const Node &n : r.nodes()) CHECK(same(r, module, r.remove(n.id)));
     if (!r.nodes().empty()) std::printf("%s: %s stays\n", p.name, r.nodes()[0].id.c_str()), wrong++;
   }
+  // ---- firmware 3.60: 16 modules. An older one doesn't send "out9.mode", and then 8 is the most
+  for (const bool now : {true, false}) {
+    module.defaults(), r.setLoose({}), r.clear();
+    patchio::forEachField(module, [&](const char *k, const patchio::Field &fd) {
+      const std::string key = k;
+      if (now || !(key.rfind("out9.", 0) == 0 || (key.rfind("out1", 0) == 0 && key[4] != '.'))) r.load(k, patchio::valueText(fd));
+    });
+    r.loaded();
+    for (const Node &n : r.nodes()) CHECK(same(r, module, r.remove(n.id)));
+    int made = 0;
+    for (int k = 0; k < 20; k++) {
+      const Edits e = r.add("m" + std::to_string((int)OutMode::Envelope));
+      CHECK(e.empty() == !r.problem().empty() && same(r, module, e));
+      made += !e.empty();
+    }
+    CHECK(made == (now ? 16 : 8) && r.problem().find(now ? "All 16" : "All 8") == 0);
+    if (!now) continue;
+    CHECK(same(r, module, r.connect("m12", "j3")) && jackModule(module.port[2].jackMod) == 11);
+    CHECK(same(r, module, r.connect("m12", "va")) && voctModule(module.voct[0]) == 11);
+    CHECK(same(r, module, r.connect("m16", "m10")) && moduleOfSrc(module.route(0).src) == 15 && module.route(0).dst == 9);
+    CHECK(!cab("m16", "m10").empty() && !cab("m12", "j3").empty());
+    board("16 modules");
+    CHECK(same(r, module, r.remove("m12")) && module.module(11).mode == OutMode::Off && cab("m12", "j3").empty());
+  }
   // connect, cut, add and remove at random
   empty("Empty");
   for (int k = 0; k < 6000; k++) {

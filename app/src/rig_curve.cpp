@@ -50,10 +50,10 @@ Curve Rig::curve(const std::string &id) {
     for (int i = 0; i < POINTS; i++) c.y.push_back((i * 4 / POINTS) % 2 ? 0 : 1 / 1.1f);
     return c;
   }
-  const OutCfg &o = s_.out[m];
-  const ExtraCfg &x = s_.extra[m];
-  const RhythmCfg &r = s_.rhythm[m];
-  const float lo = outMin(m), hi = outMax(m), level = s_.port[m].level, mid = outCentre(m) + o.offset;
+  const OutCfg &o = s_.module(m);
+  const ExtraCfg &x = s_.extraOf(m);
+  const RhythmCfg &r = s_.rhythmOf(m);
+  const float lo = outMin(m), hi = outMax(m), level = s_.ports(m).level, mid = outCentre(m) + o.offset;
   c.lo = lo, c.hi = hi;
   auto part = [&](const char *name, const char *title, float from = 0, float to = 0) {
     const std::string key = "out" + std::to_string(m + 1) + "." + name;
@@ -76,7 +76,7 @@ Curve Rig::curve(const std::string &id) {
     case OutMode::Off: return c;
     case OutMode::Envelope: {
       auto width = [](float s) { return 0.6f + 0.35f * std::log10(std::max(0.001f, s) * 1000); };  // 1 ms: 0.6, 10 s: 2
-      const bool loop = s_.port[m].cycle != 0, bend = s_.envCurve[m] != 0;
+      const bool loop = s_.ports(m).cycle != 0, bend = s_.curveOf(m) != 0;
       float a = width(o.attack), dc = width(o.decay), su = loop ? 0 : 1, re = width(o.release);
       const float all = a + dc + su + re;
       a /= all, dc /= all, su /= all, re /= all;

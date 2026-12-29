@@ -20,11 +20,12 @@ static std::string modKey(int c, const char *part) { return "mod" + std::to_stri
 Rig::Rig() {
   patchio::forEachField(s_, [&](const char *name, const patchio::Field &fd) { index_.emplace(name, fd); });
 }
-void Rig::clear() { s_.defaults(), manyCables_ = false; }
+void Rig::clear() { s_.defaults(), manyCables_ = false, modules_ = FIRST_MODULES, routes_ = FIRST_MODS; }
 
 bool Rig::load(const std::string &key, const std::string &value) {
   const auto it = index_.find(key);
   if (key == "joins") manyCables_ = true;
+  if (key == "out9.mode") modules_ = NUM_MODULES, routes_ = NUM_MODS;
   if (it == index_.end()) return false;  // a newer firmware: this app doesn't know it yet
   if (patchio::valueText(it->second) == value) return true;
   return patchio::set(s_, key, value);
@@ -59,7 +60,7 @@ double Rig::get(const std::string &key) const {
 int Rig::moduleOf(int jack) const {
   if (s_.extra[jack].jackKind != (uint8_t)JackKind::Module) return -1;
   const int m = s_.port[jack].jackMod;
-  return m < NUM_OUT ? m : -1;
+  return jackModule((uint8_t)m);
 }
 std::vector<int> Rig::jacksOf(int m) const {
   std::vector<int> r;
@@ -76,22 +77,22 @@ bool Rig::used(int m, int butNotByJack) const {
 bool Rig::usedInside(int m) const {
   for (VoctFunc f : s_.voct)
     if (voctModule(f) == m) return true;
-  auto trig = [&](int t) { return t == TRIG_EOR1 + m || t == TRIG_EOC1 + m || t == TRIG_HIGH1 + m; };
-  auto src = [&](uint8_t v) { return v == (uint8_t)ModSrc::Mod1 + m; };
-  for (const ModRoute &c : s_.mods)
-    if (c.dst != m && src((uint8_t)c.src)) return true;
-  for (int k = 0; k < NUM_OUT; k++) {
-    const OutCfg &o = s_.out[k];
+  auto trig = [&](int t) { return t >= 0 && t < TRIG_COUNT && moduleOfTrig((uint8_t)t) == m; };
+  auto src = [&](uint8_t v) { return moduleOfSrc((ModSrc)v) == m; };
+  for (int c = 0; c < routes_; c++)
+    if (s_.route(c).dst != m && src((uint8_t)s_.route(c).src)) return true;
+  for (int k = 0; k < modules_; k++) {
+    const OutCfg &o = s_.module(k);
     if (k == m || o.mode == OutMode::Off) continue;
     if (usesTrigger(o.mode) && trig(o.trigger)) return true;
-    if ((o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope) && trig(s_.port[k].retrig - 1)) return true;
+    if ((o.mode == OutMode::LfoGated || o.mode == OutMode::Envelope) && trig(s_.ports(k).retrig - 1)) return true;
     if (o.mode == OutMode::Logic) {
-      const RhythmCfg &r = s_.rhythm[k];
-      if (r.op == (uint8_t)rhythm::Op::Compare ? r.inB % NUM_OUT == m : trig(r.inB)) return true;
+      const RhythmCfg &r = s_.rhythmOf(k);
+      if (r.op == (uint8_t)rhythm::Op::Compare ? r.inB % NUM_MODULES == m : trig(r.inB)) return true;
     }
   }
   for (const JoinCfg &j : s_.join)
-    if (j.to && j.to != joins::IN_TRIG + m + 1 && j.to != joins::IN_RETRIG + m + 1 && j.to != joins::IN_B + m + 1 && trig(j.src)) return true;
+    if (j.to && joins::moduleOf(j.to - 1) != m && trig(j.src)) return true;
   for (const SeqPortCfg &q : s_.seqPort)
     if (trig(q.run) || trig(q.dir) || trig(q.reset)) return true;
   for (const SeqBankCfg &q : s_.seqBank)
@@ -110,8 +111,10 @@ bool Rig::usedInside(int m) const {
 // An empty module, if possible the one with the number of the jack. An empty module often still has the cable
 // to its own jack (that is how a patch starts): that doesn't count, choose() takes it out.
 int Rig::freeModule(int best) const {
-  auto ok = [&](int m) { return s_.out[m].mode == OutMode::Off && !usedInside(m); };
+  auto ok = [&](int m) { return s_.module(m).mode == OutMode::Off && !usedInside(m); };
   if (ok(best)) return best;
+  for (int m = FIRST_MODULES; m < modules_; m++)  // the ones that are nobody's own
+    if (ok(m)) return m;
   for (int m = NUM_OUT - 1; m >= 0; m--)  // from the end: the first jacks are the ones you use first
     if (ok(m)) return m;
   return -1;
@@ -123,41 +126,38 @@ static const char *modeName(OutMode m) { return m == OutMode::Off ? "Empty" : OU
 // A module is called after the jack it plays: "CV 3 LFO", "V/oct A Wobble". On no jack: "Extra LFO"
 std::string Rig::moduleName(int m) const {
   const auto js = jacksOf(m);
-  const std::string mode = modeName(s_.out[m].mode);
+  const std::string mode = modeName(s_.module(m).mode);
   if (std::find(js.begin(), js.end(), m) != js.end()) return "CV " + std::to_string(m + 1) + " " + mode;
   if (!js.empty()) return "CV " + std::to_string(js[0] + 1) + " " + mode;
   for (int o = 0; o < 2; o++)
     if (voctModule(s_.voct[o]) == m) return (o ? "V/oct B " : "V/oct A ") + mode;
   int nth = 1;  // "Extra LFO 2": there is another one before it
   for (int k = 0; k < m; k++)
-    nth += s_.out[k].mode == s_.out[m].mode && jacksOf(k).empty() && voctModule(s_.voct[0]) != k && voctModule(s_.voct[1]) != k;
+    nth += s_.module(k).mode == s_.module(m).mode && jacksOf(k).empty() && voctModule(s_.voct[0]) != k && voctModule(s_.voct[1]) != k;
   return "Extra " + mode + (nth > 1 ? " " + std::to_string(nth) : "");
 }
 std::string Rig::trigName(int t) const {
   if (t == TRIG_NONE || t < 0 || t >= TRIG_COUNT) return NOTHING;
-  if (t >= TRIG_HIGH1 && t < TRIG_HIGH1 + NUM_OUT) return moduleName(t - TRIG_HIGH1) + " high";
-  if (t >= TRIG_EOR1 && t < TRIG_EOR1 + NUM_OUT) return moduleName(t - TRIG_EOR1) + " at its top";
-  if (t >= TRIG_EOC1 && t < TRIG_EOC1 + NUM_OUT) return moduleName(t - TRIG_EOC1) + " ends";
+  if (const int m = moduleOfTrig((uint8_t)t); m >= 0) return moduleName(m) + (t == trigHigh(m) ? " high" : t == trigEor(m) ? " at its top" : " ends");
   return TRIG_NAMES[t];
 }
 std::string Rig::sourceName(int v) const {
   if (v <= 0 || v >= (int)ModSrc::COUNT) return NOTHING;
-  const int m = v - (int)ModSrc::Mod1;
-  if (m >= 0 && m < NUM_OUT) return moduleName(m);
+  if (const int m = (ModSrc)v == ModSrc::Off ? -1 : moduleOfSrc((ModSrc)v); m >= 0) return moduleName(m);
   return MOD_SRC_NAMES[v];
 }
 std::string Rig::voctName(int o) const {
   const int m = voctModule(s_.voct[o]);
-  return m >= 0 ? modeName(s_.out[m].mode) : VOCT_FUNC_NAMES[(int)s_.voct[o]];
+  return m >= 0 ? modeName(s_.module(m).mode) : VOCT_FUNC_NAMES[(int)s_.voct[o]];
 }
 std::string Rig::moves(int m) const {
-  for (const ModRoute &c : s_.mods)
-    if (c.src == (ModSrc)((int)ModSrc::Mod1 + m) && c.dst < NUM_OUT && c.dst != m) return "Moves " + moduleName(c.dst);
+  for (int k = 0; k < routes_; k++)
+    if (const ModRoute &c = s_.route(k); moduleOfSrc(c.src) == m && c.dst < NUM_MODULES && c.dst != m) return "Moves " + moduleName(c.dst);
   return used(m, -1) ? "Used in this patch" : "Goes nowhere yet";
 }
 std::string Rig::jackText(int j) const {
   const int m = moduleOf(j), x = s_.extra[j].jackSrc;
-  if (m >= 0) return s_.out[m].mode == OutMode::Off ? NOTHING : modeName(s_.out[m].mode);
+  if (m >= 0) return s_.module(m).mode == OutMode::Off ? NOTHING : modeName(s_.module(m).mode);
   switch ((JackKind)s_.extra[j].jackKind) {
     case JackKind::Gate: return trigName(x);
     case JackKind::Value: return sourceName(x);
@@ -169,9 +169,9 @@ std::string Rig::jackText(int j) const {
 // "CV 1 Envelope, CV 2 Envelope": the modules that listen to this gate or button
 std::string Rig::starts(int trig) const {
   std::string r;
-  for (int m = 0; m < NUM_OUT; m++)
-    if (usesTrigger(s_.out[m].mode) && (s_.out[m].trigger == trig || std::any_of(std::begin(s_.join), std::end(s_.join), [&](const JoinCfg &j) {
-          return j.to == joins::IN_TRIG + m + 1 && j.src == trig;
+  for (int m = 0; m < modules_; m++)
+    if (usesTrigger(s_.module(m).mode) && (s_.module(m).trigger == trig || std::any_of(std::begin(s_.join), std::end(s_.join), [&](const JoinCfg &j) {
+          return j.to == joins::inTrig(m) + 1 && j.src == trig;
         }))) r += (r.empty() ? "" : ", ") + moduleName(m);
   return r;
 }
@@ -220,12 +220,12 @@ Rig::Range Rig::range(const std::string &key) const {
   if (it == index_.end()) return {0, 1, 1, false};
   const patchio::Field &fd = it->second;
   Range r{fd.min, fd.max, 1, false};
-  const int n = key.size() > 3 && key[3] >= '1' && key[3] <= '8' ? key[3] - '1' : 0;  // "out3...", "mod3..."
-  const OutMode m = s_.out[n].mode;
+  const int n = std::max(0, whose(key));  // "out3...", "mod12..."
+  const OutMode m = s_.module(n).mode;
   if (ends(key, "_ms")) return {1, 10000, 1, true};
   if (key.rfind("mod", 0) == 0 && ends(key, ".amount")) {
-    const ModRoute &c = s_.mods[n];
-    const Amount a = amountOf(s_.out[c.dst & 7].mode, c.param);
+    const ModRoute &c = s_.route(n);
+    const Amount a = amountOf(s_.module(c.dst).mode, c.param);
     return {-a.max, a.max, a.max >= 100 ? a.max / 100 : a.max <= 1 ? 1 / 1200.0 : 0.05, false};
   }
   if (key == "midi.glide") return {0, 1000, 5, false};
@@ -269,11 +269,11 @@ std::string Rig::valueName(const std::string &key) {
   if (key == "midi.channel") return i ? std::to_string(i) : "All";
   if (key == "midi.voices") return i == 1 ? "One key" : i == 2 ? "Low and high key" : i == 3 ? "Two in turn" : "Four in turn";
   if (ends(key, ".qscale")) return i ? scale::SCALE_NAMES[i - 1] : QSCALE_FIRST;
-  const int n = key.size() > 3 && key[3] >= '1' && key[3] <= '8' ? key[3] - '1' : 0;
+  const int n = std::max(0, whose(key));
   if (ends(key, "_ms") || key == "midi.glide") return key == "midi.glide" && v == 0 ? "Off" : msText(v);
   if (key.rfind("mod", 0) == 0 && ends(key, ".amount")) {
-    const ModRoute &c = s_.mods[n];
-    const std::string unit = amountOf(s_.out[c.dst & 7].mode, c.param).unit;
+    const ModRoute &c = s_.route(n);
+    const std::string unit = amountOf(s_.module(c.dst).mode, c.param).unit;
     return (unit == "ct" ? fmt("%+.0f ", v * 1200) : fmt(unit == "V" || unit == "Hz" ? "%+.2f " : "%+.0f ", v)) + unit;
   }
   if (fd.type == patchio::Field::U8 && fd.max == 1) return i ? "On" : "Off";
@@ -355,7 +355,7 @@ std::string Rig::tintOf(const std::string &id) const {
   if (d.kind == 'v') return s_.voct[d.n] == VoctFunc::Drift ? "" : "pitch";
   if (d.kind == 'g' || d.kind == 'b') return "gate";
   const int m = d.kind == 'j' ? moduleOf(d.n) : d.kind == 'm' ? d.n : -1;
-  if (m >= 0) return tint(s_.out[m].mode);
+  if (m >= 0) return tint(s_.module(m).mode);
   return d.kind == 'j' && jackText(d.n) != NOTHING ? "gate" : "";
 }
 
@@ -375,14 +375,14 @@ std::vector<Tile> Rig::grid(const std::string &section) {
     for (int j = 0; j < NUM_OUT; j++) {
       const int m = moduleOf(j);
       std::string sub;
-      if (m >= 0 && usesTrigger(s_.out[m].mode) && s_.out[m].trigger != TRIG_NONE) sub = trigName(s_.out[m].trigger);
+      if (m >= 0 && usesTrigger(s_.module(m).mode) && s_.module(m).trigger != TRIG_NONE) sub = trigName(s_.module(m).trigger);
       const std::string v = jackText(j);
       add(mid('j', j), "CV " + std::to_string(j + 1), v, sub, v != NOTHING);
       if (v == NOTHING) t.back().then = mid('j', j, "mode");
       else if (!curve(mid('j', j)).y.empty()) t.back().curve = mid('j', j);
     }
-    for (int m = 0; m < NUM_OUT; m++) {  // what works inside, without a jack of its own
-      if (s_.out[m].mode == OutMode::Off || !jacksOf(m).empty() || voctModule(s_.voct[0]) == m || voctModule(s_.voct[1]) == m) continue;
+    for (int m = 0; m < modules_; m++) {  // what works inside, without a jack of its own
+      if (s_.module(m).mode == OutMode::Off || !jacksOf(m).empty() || voctModule(s_.voct[0]) == m || voctModule(s_.voct[1]) == m) continue;
       add(mid('m', m), "Extra", moduleName(m).substr(6), moves(m), true);
       if (!curve(mid('m', m)).y.empty()) t.back().curve = mid('m', m);
     }
@@ -413,10 +413,10 @@ std::vector<Tile> Rig::grid(const std::string &section) {
 }
 
 void Rig::moduleTiles(int m, std::vector<Tile> &t) {
-  const OutCfg &o = s_.out[m];
+  const OutCfg &o = s_.module(m);
   auto set = [&](const char *part, const char *title) { t.push_back(setting(outKey(m, part), title)); };
   if (o.mode == OutMode::Off) return;
-  const bool logic = o.mode == OutMode::Logic, cmp = logic && s_.rhythm[m].op == (uint8_t)rhythm::Op::Compare;
+  const bool logic = o.mode == OutMode::Logic, cmp = logic && s_.rhythmOf(m).op == (uint8_t)rhythm::Op::Compare;
   if (logic) set("op", "Rule");
   if (usesTrigger(o.mode) && !cmp) set("gate", logic ? "Input A" : o.mode == OutMode::MidiPitch ? "Voice" : "Trigger");
   switch (o.mode) {
@@ -434,13 +434,13 @@ void Rig::moduleTiles(int m, std::vector<Tile> &t) {
     case OutMode::Noise: set("noise", "Colour"); break;
     case OutMode::Quantizer:
       set("qscale", "Scale");
-      if (s_.extra[m].qscale) set("qkey", "Key");
+      if (s_.extraOf(m).qscale) set("qkey", "Key");
       break;
     case OutMode::Wobble: set("wobble", "Type"), set("depth", "Depth"), set("rate", "Speed"); break;
     case OutMode::Logic:
-      if (cmp) set("inb", "Compare"), t.back().value = moduleName(s_.rhythm[m].inB % NUM_OUT), set("cmp_level", "Above");
-      else if (s_.rhythm[m].op <= (uint8_t)rhythm::Op::Nor) set("inb", "Input B");
-      if (s_.rhythm[m].op == (uint8_t)rhythm::Op::Bernoulli || s_.rhythm[m].op == (uint8_t)rhythm::Op::BernoulliInv) set("chance", "Chance");
+      if (cmp) set("inb", "Compare"), t.back().value = moduleName(s_.rhythmOf(m).inB % NUM_MODULES), set("cmp_level", "Above");
+      else if (s_.rhythmOf(m).op <= (uint8_t)rhythm::Op::Nor) set("inb", "Input B");
+      if (s_.rhythmOf(m).op == (uint8_t)rhythm::Op::Bernoulli || s_.rhythmOf(m).op == (uint8_t)rhythm::Op::BernoulliInv) set("chance", "Chance");
       break;
     default: break;
   }
@@ -449,8 +449,8 @@ void Rig::moduleTiles(int m, std::vector<Tile> &t) {
   if (o.mode == OutMode::Euclid || o.mode == OutMode::Drums) set("chance", "Chance"), set("ratchet", "Repeats");
   // the cables that come in
   int free = -1;
-  for (int c = 0; c < NUM_MODS; c++) {
-    const ModRoute &r = s_.mods[c];
+  for (int c = 0; c < routes_; c++) {
+    const ModRoute &r = s_.route(c);
     if (r.src == ModSrc::Off) {
       if (free < 0) free = c;
       continue;
@@ -493,8 +493,8 @@ std::vector<Tile> Rig::detail(const std::string &id) {
     if (m >= 0) moduleTiles(m, t);
     special(Tile::Pick, "plays", "The same as", m < 0 ? jackText(d.n) : jacksOf(m).size() < 2 && m == d.n ? "Its own" : moduleName(m));
   } else if (d.kind == 'm') {
-    special(Tile::Pick, "mode", "Function", modeName(s_.out[d.n].mode));
-    if (s_.out[d.n].mode == OutMode::Off) return t;
+    special(Tile::Pick, "mode", "Function", modeName(s_.module(d.n).mode));
+    if (s_.module(d.n).mode == OutMode::Off) return t;
     std::string to;
     for (const Choice &c : choices(mid('m', d.n, "to")))
       if (c.on) to += (to.empty() ? "" : ", ") + c.text;
@@ -522,14 +522,13 @@ std::vector<Tile> Rig::detail(const std::string &id) {
     const std::string st = starts(gate ? d.n : TRIG_BTN1 + d.n);
     special(Tile::Several, "starts", "Starts", st.empty() ? NOTHING : st);
   } else if (d.kind == 'c') {
-    const ModRoute &c = s_.mods[d.n];
+    const ModRoute &c = s_.route(d.n);
     special(Tile::Pick, "src", "From", c.src == ModSrc::Off ? NOTHING : valueName(modKey(d.n, "src")));
     if (c.src == ModSrc::Off) return t;
     if (c.src == ModSrc::Cc) t.push_back(setting(modKey(d.n, "cc"), "CC number"));
-    special(Tile::Pick, "param", "Moves", paramName(s_.out[c.dst & 7].mode, c.param));
+    special(Tile::Pick, "param", "Moves", paramName(s_.module(c.dst).mode, c.param));
     t.push_back(setting(modKey(d.n, "amount"), "Amount"));
-    const int m = (int)c.src - (int)ModSrc::Mod1;
-    if (m >= 0 && m < NUM_OUT) {
+    if (const int m = moduleOfSrc(c.src); m >= 0) {
       Tile x;
       x.id = mid('m', m), x.title = "Settings of", x.value = moduleName(m), x.on = true;
       t.push_back(x);
@@ -556,7 +555,7 @@ std::string Rig::title(const std::string &id) {
     case 'b': who = "Button " + n; break;
     case 'v': who = d.n ? "V/oct B" : "V/oct A"; break;
     case 'p': who = "Sound " + n; break;
-    case 'c': who = "Cable to " + moduleName(s_.mods[d.n].dst & 7); break;
+    case 'c': who = "Cable to " + moduleName(s_.route(d.n).dst); break;
     default: break;
   }
   if (d.kind) {
@@ -580,8 +579,8 @@ std::string Rig::title(const std::string &id) {
     if (ends(id, "steps")) return id.find(".b") == std::string::npos ? "Steps in bank 1" : "Steps in bank " + std::string(1, id[id.find(".b") + 2]);
     all = seqTiles(id[3] == '2');
   }
-  const int m = id.size() > 3 ? id[3] - '1' : -1;
-  if (id.rfind("out", 0) == 0 && m >= 0 && m < NUM_OUT) {
+  const int m = whose(id);
+  if (id.rfind("out", 0) == 0 && m >= 0) {
     all.clear();
     moduleTiles(m, all);
     who = moduleName(m) + ": ";
@@ -648,10 +647,10 @@ std::vector<Choice> Rig::triggers(int now, int self) const {
   for (int i = 0; i < 8; i++) add("Buttons", TRIG_BTN1 + i);
   for (int t : {TRIG_CLOCK, TRIG_DOWNBEAT, TRIG_SEQ, TRIG_SEQ2}) add("Clock", t);
   for (int i = 0; i < TRIG_MIDI3 - TRIG_CLKDIV1; i++) add("Clock", TRIG_CLKDIV1 + i);
-  for (int m = 0; m < NUM_OUT; m++) {
-    if (m == self || s_.out[m].mode == OutMode::Off) continue;
-    add("This patch", TRIG_HIGH1 + m);
-    if (outputChoices(s_.out[m].mode) & 0b1000) add("This patch", TRIG_EOC1 + m);
+  for (int m = 0; m < modules_; m++) {
+    if (m == self || s_.module(m).mode == OutMode::Off) continue;
+    add("This patch", trigHigh(m));
+    if (outputChoices(s_.module(m).mode) & 0b1000) add("This patch", trigEoc(m));
   }
   for (int i = 0; i < 8; i++) add("Drums", TRIG_DSEQ1 + i);
   add("Drums", TRIG_AUDIO_L), add("Drums", TRIG_AUDIO_R);
@@ -667,8 +666,8 @@ std::vector<Choice> Rig::sources(int now, int self) const {
   using S = ModSrc;
   add("Keys", S::Off, NOTHING);
   for (S v : {S::ModWheel, S::Bend, S::Vel1, S::Vel2, S::PitchMidi1, S::PitchMidi2, S::Cc}) add("Keys", v);
-  for (int m = 0; m < NUM_OUT; m++)
-    if (m != self && s_.out[m].mode != OutMode::Off) add("This patch", (S)((int)S::Mod1 + m));
+  for (int m = 0; m < modules_; m++)
+    if (m != self && s_.module(m).mode != OutMode::Off) add("This patch", modSrcOf(m));
   // a new one, that then works inside, without a jack
   for (OutMode m : {OutMode::LfoGated, OutMode::Envelope, OutMode::SampleHold, OutMode::Noise}) r.push_back({NEW + (int)m, OUT_MODE_NAMES[(int)m], "A new one", "New"});
   for (int i = 0; i < 8; i++) add("Gates", (S)((int)S::Gate1 + i));
@@ -685,14 +684,14 @@ std::vector<Choice> Rig::choices(const std::string &id) {
   if (d.kind == 'p') return soundChoices(d.n);
   if (d.kind == 'j' && d.part == "mode") {
     const int m = moduleOf(d.n);
-    return modes(m >= 0 ? (int)s_.out[m].mode : s_.extra[d.n].jackKind ? -1 : 0);
+    return modes(m >= 0 ? (int)s_.module(m).mode : s_.extra[d.n].jackKind ? -1 : 0);
   }
-  if (d.kind == 'm' && d.part == "mode") return modes((int)s_.out[d.n].mode);
+  if (d.kind == 'm' && d.part == "mode") return modes((int)s_.module(d.n).mode);
   if (d.kind == 'j' && d.part == "plays") {  // value = 1000 x JackKind + which one
     const int kind = s_.extra[d.n].jackKind, now = kind * 1000 + (kind ? s_.extra[d.n].jackSrc : s_.port[d.n].jackMod);
     r.push_back({JACK_NOTHING, NOTHING, "", ""});
-    for (int m = 0; m < NUM_OUT; m++)
-      if (s_.out[m].mode != OutMode::Off) r.push_back({m, moduleName(m), "", ""});
+    for (int m = 0; m < modules_; m++)
+      if (s_.module(m).mode != OutMode::Off) r.push_back({jackValue(m), moduleName(m), "", ""});
     r.push_back({(int)JackKind::VoctCopy * 1000, "Copy of V/oct A", "", ""});
     r.push_back({(int)JackKind::VoctCopy * 1000 + 1, "Copy of V/oct B", "", ""});
     if (jackText(d.n) == NOTHING) r[0].on = true;
@@ -706,8 +705,8 @@ std::vector<Choice> Rig::choices(const std::string &id) {
     r.push_back({NEW + (int)OutMode::Quantizer, "Quantizer", "Its pitch now, in a scale", "Change it"});
     r.push_back({(int)F::Samples, "Samples", "", "Other"});
     r.push_back({(int)F::Drift, "Drift hold", "Holds one pitch", "Other"});
-    for (int m = 0; m < NUM_OUT; m++)
-      if (s_.out[m].mode != OutMode::Off) r.push_back({(int)F::Mod1 + m, moduleName(m), "", "Other"});
+    for (int m = 0; m < modules_; m++)
+      if (s_.module(m).mode != OutMode::Off) r.push_back({(int)F::Mod1 + m, moduleName(m), "", "Other"});
     keepCurrent(r, (int)s_.voct[d.n], voctName(d.n));
     return r;
   }
@@ -722,19 +721,19 @@ std::vector<Choice> Rig::choices(const std::string &id) {
   }
   if ((d.kind == 'g' || d.kind == 'b') && d.part == "starts") {
     const int trig = d.kind == 'g' ? d.n : TRIG_BTN1 + d.n;
-    for (int m = 0; m < NUM_OUT; m++) {
-      if (!usesTrigger(s_.out[m].mode) || s_.out[m].mode == OutMode::MidiPitch) continue;
-      const int t = s_.out[m].trigger;
+    for (int m = 0; m < modules_; m++) {
+      if (!usesTrigger(s_.module(m).mode) || s_.module(m).mode == OutMode::MidiPitch) continue;
+      const int t = s_.module(m).trigger;
       r.push_back({m, moduleName(m), t == trig || t == TRIG_NONE ? "" : "Now: " + trigName(t), "", t == trig});
     }
     return r;
   }
   if (d.kind == 'r') return ruleChoices(d.n, d.part);
   if (d.kind == 'm' && d.part == "add") return sources(0, d.n);
-  if (d.kind == 'c' && d.part == "src") return sources((int)s_.mods[d.n].src, s_.mods[d.n].dst);
+  if (d.kind == 'c' && d.part == "src") return sources((int)s_.route(d.n).src, s_.route(d.n).dst);
   if (d.kind == 'c' && d.part == "param") {
-    const ModRoute &c = s_.mods[d.n];
-    const OutMode m = s_.out[c.dst & 7].mode;
+    const ModRoute &c = s_.route(d.n);
+    const OutMode m = s_.module(c.dst).mode;
     for (ModParam p : paramsOf(m)) r.push_back({(int)p, paramName(m, p), "", ""});
     keepCurrent(r, (int)c.param, paramName(m, c.param));
     return r;
@@ -743,14 +742,14 @@ std::vector<Choice> Rig::choices(const std::string &id) {
   const auto it = index_.find(id);
   if (it == index_.end()) return r;
   const patchio::Field &fd = it->second;
-  const int now = (int)get(id), m = id.rfind("out", 0) == 0 ? id[3] - '1' : -1;
-  if (m >= 0 && ends(id, ".gate") && s_.out[m].mode == OutMode::MidiPitch) {
+  const int now = (int)get(id), m = id.rfind("out", 0) == 0 ? whose(id) : -1;
+  if (m >= 0 && ends(id, ".gate") && s_.module(m).mode == OutMode::MidiPitch) {
     for (int t : {TRIG_MIDI1, TRIG_MIDI2, TRIG_MIDI3, TRIG_MIDI4}) r.push_back({t, TRIG_NAMES[t], "", ""});
     keepCurrent(r, now, trigName(now));
     return r;
   }
-  if (m >= 0 && ends(id, ".inb") && s_.rhythm[m].op == (uint8_t)rhythm::Op::Compare) {
-    for (int k = 0; k < NUM_OUT; k++) r.push_back({k, moduleName(k), "", "", now % NUM_OUT == k});
+  if (m >= 0 && ends(id, ".inb") && s_.rhythmOf(m).op == (uint8_t)rhythm::Op::Compare) {
+    for (int k = 0; k < modules_; k++) r.push_back({k, moduleName(k), "", "", now % NUM_MODULES == k});
     return r;
   }
   if (fd.names == TRIG_NAMES) return triggers(now, m);
@@ -765,7 +764,7 @@ std::vector<Choice> Rig::choices(const std::string &id) {
   }
   if (ends(id, ".output"))
     for (int k = 0; k < (int)JackOut::COUNT; k++)
-      if (outputChoices(s_.out[m].mode) >> k & 1) r.push_back({k, JACK_OUT_NAMES[k], "", "", k == now});
+      if (outputChoices(s_.module(m).mode) >> k & 1) r.push_back({k, JACK_OUT_NAMES[k], "", "", k == now});
   if (!r.empty()) return r;
   if (fd.type != patchio::Field::U8) return r;
   for (int v = (int)fd.min; v <= (int)fd.max; v++) {
@@ -781,10 +780,10 @@ std::vector<Choice> Rig::choices(const std::string &id) {
 // ---------------------------------------------------------------- changes
 // Another function for module m, with settings that make it do something right away
 void Rig::setMode(int m, OutMode mode) {
-  const OutMode was = s_.out[m].mode;
+  const OutMode was = s_.module(m).mode;
   if (was == mode) return;
   put(outKey(m, "mode"), (int)mode);
-  int trig = s_.out[m].trigger;
+  int trig = s_.module(m).trigger;
   if (was == OutMode::Off || was == OutMode::MidiPitch || trig == TRIG_NONE) trig = m == 1 ? TRIG_VOCTB : TRIG_VOCTA;  // the keys, or the sequencer
   switch (mode) {
     case OutMode::LfoGated: case OutMode::Quantizer: put(outKey(m, "gate"), TRIG_NONE); break;
@@ -795,18 +794,18 @@ void Rig::setMode(int m, OutMode mode) {
   if (mode == OutMode::Wobble) put(outKey(m, "depth"), WOBBLE_DEPTH), put(outKey(m, "rate"), WOBBLE_RATE);
   else if (was == OutMode::Wobble) put(outKey(m, "depth"), 2.5), put(outKey(m, "rate"), 1);
   if (was == OutMode::Off) put(outKey(m, "level"), 1);
-  if (!(outputChoices(mode) >> s_.extra[m].output & 1)) put(outKey(m, "output"), 0);
+  if (!(outputChoices(mode) >> s_.extraOf(m).output & 1)) put(outKey(m, "output"), 0);
   // cables to a knob it doesn't have any more
   const auto ps = paramsOf(mode);
-  for (int c = 0; c < NUM_MODS; c++)
-    if (s_.mods[c].src != ModSrc::Off && s_.mods[c].dst == m && (mode == OutMode::Off || std::find(ps.begin(), ps.end(), s_.mods[c].param) == ps.end()))
+  for (int c = 0; c < routes_; c++)
+    if (s_.route(c).src != ModSrc::Off && s_.route(c).dst == m && (mode == OutMode::Off || std::find(ps.begin(), ps.end(), s_.route(c).param) == ps.end()))
       put(modKey(c, "src"), 0);
 }
 
 int Rig::newModule(OutMode mode) {
-  const int m = freeModule(NUM_OUT - 1);
+  const int m = freeModule(modules_ > NUM_OUT ? NUM_OUT : NUM_OUT - 1);
   if (m < 0) {
-    problem_ = "All 8 functions are in use. Empty one first";
+    problem_ = "All " + std::to_string(modules_) + " functions are in use. Empty one first";
     return -1;
   }
   for (int j : jacksOf(m)) put(outKey(j, "jackkind"), 0), put(outKey(j, "jackout"), 0), put(outKey(j, "jack"), JACK_NOTHING);
@@ -823,7 +822,7 @@ Edits Rig::choose1(const std::string &id, int v) {
   edits_.clear();
   problem_.clear();
   const Id d = parse(id);
-  auto plug = [&](int j, int m) { put(outKey(j, "jackkind"), 0), put(outKey(j, "jackout"), 0), put(outKey(j, "jack"), m); };
+  auto plug = [&](int j, int m) { put(outKey(j, "jackkind"), 0), put(outKey(j, "jackout"), 0), put(outKey(j, "jack"), jackValue(m)); };
   if ((d.kind == 'j' || d.kind == 'm') && d.part == "mode") {
     if (v < 0 || v >= (int)OutMode::COUNT || v == (int)OutMode::Lfo) return {};
     if (d.kind == 'm') {
@@ -831,39 +830,39 @@ Edits Rig::choose1(const std::string &id, int v) {
       return edits_;
     }
     int m = moduleOf(d.n);
-    if (m >= 0 && (int)s_.out[m].mode == v) return {};
+    if (m >= 0 && (int)s_.module(m).mode == v) return {};
     if (!v) {  // unplug, and clear the module when nothing else needs it
       if (m >= 0 && !used(m, d.n)) setMode(m, OutMode::Off);
-      plug(d.n, JACK_NOTHING);
+      plug(d.n, -1);
       return edits_;
     }
     // Another jack or module needs this one as it is: then the jack gets a module of its own
     if (m < 0 || used(m, d.n)) m = freeModule(d.n);
     if (m < 0) {
-      problem_ = "All 8 functions are in use. Empty one first";
+      problem_ = "All " + std::to_string(modules_) + " functions are in use. Empty one first";
       return {};
     }
-    if (s_.out[m].mode == OutMode::Off)
+    if (s_.module(m).mode == OutMode::Off)
       for (int j : jacksOf(m))
-        if (j != d.n) plug(j, JACK_NOTHING);  // else that jack would start to play it too
+        if (j != d.n) plug(j, -1);  // else that jack would start to play it too
     setMode(m, (OutMode)v);
     if (moduleOf(d.n) != m) plug(d.n, m);
   } else if (d.kind == 'j' && d.part == "plays") {
-    if (v < 1000) plug(d.n, v);
+    if (v < 1000) plug(d.n, jackModule((uint8_t)v));
     else put(outKey(d.n, "jackkind"), v / 1000), put(outKey(d.n, "jacksrc"), v % 1000);
   } else if (d.kind == 'v' && d.part == "plays") {
     const VoctFunc was = s_.voct[d.n];
     const int old = voctModule(was);
     if (v >= NEW) {  // what it plays now goes through a new module
       int c = 0;
-      while (c < NUM_MODS && s_.mods[c].src != ModSrc::Off) c++;
+      while (c < routes_ && s_.route(c).src != ModSrc::Off) c++;
       if (c == NUM_MODS) {
-        problem_ = "All 8 cables are in use";
+        problem_ = "All " + std::to_string(routes_) + " cables are in use";
         return {};
       }
       static const ModSrc VOICE[] = {ModSrc::PitchMidi1, ModSrc::PitchMidi2, ModSrc::PitchMidi3, ModSrc::PitchMidi4};
       const int voice = voctVoice(was), seq = voctSeq(was, d.n);
-      const ModSrc pitch = old >= 0 ? (ModSrc)((int)ModSrc::Mod1 + old) : seq ? (seq == 2 ? ModSrc::PitchSeq2 : ModSrc::PitchSeq1) : VOICE[voice >= 0 ? voice : d.n];
+      const ModSrc pitch = old >= 0 ? modSrcOf(old) : seq ? (seq == 2 ? ModSrc::PitchSeq2 : ModSrc::PitchSeq1) : VOICE[voice >= 0 ? voice : d.n];
       const int m = newModule((OutMode)(v - NEW));
       if (m < 0) return {};
       put(modKey(c, "to"), m), put(modKey(c, "param"), (int)ModParam::Offset), put(modKey(c, "amount"), 5), put(modKey(c, "src"), (int)pitch);
@@ -881,29 +880,37 @@ Edits Rig::choose1(const std::string &id, int v) {
       const bool on = voctModule(s_.voct[v - NUM_OUT]) == d.n;
       put(v == NUM_OUT ? "voct.a" : "voct.b", on ? (int)VoctFunc::Voice1 + v - NUM_OUT : (int)VoctFunc::Mod1 + d.n);
     } else if (v >= 0) {
-      plug(v, moduleOf(v) == d.n ? JACK_NOTHING : d.n);
+      plug(v, moduleOf(v) == d.n ? -1 : d.n);
     }
   } else if ((d.kind == 'g' || d.kind == 'b') && d.part == "starts") {
-    if (v < 0 || v >= NUM_OUT) return {};
+    if (v < 0 || v >= modules_) return {};
     const int trig = d.kind == 'g' ? d.n : TRIG_BTN1 + d.n;
-    put(outKey(v, "gate"), s_.out[v].trigger == trig ? TRIG_NONE : trig);
+    put(outKey(v, "gate"), s_.module(v).trigger == trig ? TRIG_NONE : trig);
   } else if (d.kind == 'm' && d.part == "add") {
     if (!v) return {};
-    for (int c = 0; c < NUM_MODS; c++) {
-      if (s_.mods[c].src != ModSrc::Off) continue;
-      if (v >= NEW && (v = newModule((OutMode)(v - NEW)) + (int)ModSrc::Mod1) < (int)ModSrc::Mod1) return {};
-      const ModParam p = paramsOf(s_.out[d.n].mode)[0];
-      put(modKey(c, "to"), d.n), put(modKey(c, "param"), (int)p), put(modKey(c, "amount"), amountOf(s_.out[d.n].mode, p).start);
+    for (int c = 0; c < routes_; c++) {
+      if (s_.route(c).src != ModSrc::Off) continue;
+      if (v >= NEW) {
+        const int made = newModule((OutMode)(v - NEW));
+        if (made < 0) return {};
+        v = (int)modSrcOf(made);
+      }
+      const ModParam p = paramsOf(s_.module(d.n).mode)[0];
+      put(modKey(c, "to"), d.n), put(modKey(c, "param"), (int)p), put(modKey(c, "amount"), amountOf(s_.module(d.n).mode, p).start);
       put(modKey(c, "src"), v);
       return edits_;
     }
-    problem_ = "All 8 cables are in use";
+    problem_ = "All " + std::to_string(routes_) + " cables are in use";
   } else if (d.kind == 'c' && d.part == "src") {
-    if (v >= NEW && (v = newModule((OutMode)(v - NEW)) + (int)ModSrc::Mod1) < (int)ModSrc::Mod1) return {};
+    if (v >= NEW) {
+      const int made = newModule((OutMode)(v - NEW));
+      if (made < 0) return {};
+      v = (int)modSrcOf(made);
+    }
     put(modKey(d.n, "src"), v);
   } else if (d.kind == 'c' && d.part == "param") {
     put(modKey(d.n, "param"), v);
-    put(modKey(d.n, "amount"), amountOf(s_.out[s_.mods[d.n].dst & 7].mode, (ModParam)v).start);  // another unit
+    put(modKey(d.n, "amount"), amountOf(s_.module(s_.route(d.n).dst).mode, (ModParam)v).start);  // another unit
   } else if (d.kind == 'r') {
     chooseRule(d.n, d.part, v);
   } else if (d.kind == 'p') {

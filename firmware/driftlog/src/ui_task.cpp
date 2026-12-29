@@ -1,5 +1,6 @@
 #include "ui_task.h"
 #include "blelink.h"
+#include "patchio.h"
 #include "wifinet.h"
 
 #include <Arduino.h>
@@ -140,7 +141,7 @@ class FirmwareHost : public UiHost {
  public:
   void settingsChanged(const patch::Settings &s) override {
     // cfg is the only Settings object, so s IS cfg: an envelope added here shows in the menu too.
-    if (&s == &cfg) patch::autoSeqEnvelopes(cfg, prevVoct_);
+    if (&s == &cfg) patch::autoSeqEnvelopes(cfg, prevVoct_), patchio::forgetUnused(cfg);
     prevVoct_[0] = s.voct[0];
     prevVoct_[1] = s.voct[1];
     modengine::apply(s);  // the engine picks it up at its next 1 ms tick
@@ -334,8 +335,8 @@ void setScreen(bool on) {
 static UiLive collect() {
   UiLive l;
   modengine::Live m = modengine::live();
-  for (int i = 0; i < patch::NUM_OUT; i++) {
-    l.cv[i] = m.cv[i];
+  for (int i = 0; i < patch::NUM_OUT; i++) l.cv[i] = m.cv[i];
+  for (int i = 0; i < patch::NUM_MODULES; i++) {
     l.phase[i] = m.phase[i];
     l.stage[i] = m.stage[i];
     l.hz[i] = m.hz[i];
@@ -358,6 +359,7 @@ static UiLive collect() {
   l.midiAgeMs = m.midiAgeMs;
   l.midiLastCh = m.midiLastCh;
   l.tickUs = m.tickUs;
+  l.load = m.load;
   l.bpm = m.bpm;
   l.clockExt = m.clockExt;
   l.clockRunning = m.clockRunning;

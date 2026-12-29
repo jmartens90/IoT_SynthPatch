@@ -16,15 +16,24 @@
 namespace joins {
 
 // The inputs, numbered. IN_TRIG + 2 = the trigger of module 3, IN_SEQ + 5 = "run" of sequencer 2 ...
-enum : uint8_t { IN_TRIG = 0, IN_B = 8, IN_RETRIG = 16, IN_PAD = 24, IN_SEQ = 32, IN_DRUM = 42, IN_MUTE = 44, IN_CLOCK = 52, IN_COUNT = 55 };
+enum : uint8_t { IN_TRIG = 0, IN_B = 8, IN_RETRIG = 16, IN_PAD = 24, IN_SEQ = 32, IN_DRUM = 42, IN_MUTE = 44, IN_CLOCK = 52,
+                IN_MORE = 55,  // v3.60: trigger, B and restart of modules 9..16
+                IN_COUNT = 79 };
+constexpr int inTrig(int m) { return m < 8 ? IN_TRIG + m : IN_MORE + m - 8; }
+constexpr int inB(int m) { return m < 8 ? IN_B + m : IN_MORE + m; }
+constexpr int inRetrig(int m) { return m < 8 ? IN_RETRIG + m : IN_MORE + m + 8; }
+// Which module an input belongs to (-1 = none), and which of its three: 0 trigger, 1 B, 2 restart
+constexpr int moduleOf(int in) { return in >= 0 && in < IN_PAD ? in & 7 : in >= IN_MORE && in < IN_COUNT ? 8 + ((in - IN_MORE) & 7) : -1; }
+constexpr int portOf(int in) { return (in < IN_PAD ? in : in - IN_MORE) >> 3; }
 
 // The name of the setting that holds the first cable of this input
 inline std::string keyOf(int in) {
   static const char *const SEQ[] = {"run", "dir_in", "reset", "next", "prev"}, *const CLK[] = {"clock", "reset", "run"};
   const std::string n = std::to_string((in & 7) + 1);
-  if (in < IN_B) return "out" + n + ".gate";
-  if (in < IN_RETRIG) return "out" + n + ".inb";
-  if (in < IN_PAD) return "out" + n + ".retrig";
+  if (const int m = moduleOf(in); m >= 0) {
+    static const char *const PORT[] = {".gate", ".inb", ".retrig"};
+    return "out" + std::to_string(m + 1) + PORT[portOf(in)];
+  }
   if (in < IN_SEQ) return "pad" + n + ".trig";
   if (in < IN_DRUM) return (in - IN_SEQ < 5 ? "seq." : "seq2.") + std::string(SEQ[(in - IN_SEQ) % 5]);
   if (in < IN_MUTE) return in == IN_DRUM ? "drum.next" : "drum.prev";
@@ -39,9 +48,10 @@ inline int inOf(const std::string &key) {  // -1 = not a trigger input
 
 // The setting itself. Restart and the clock inputs count from 1, because 0 is "no cable" there
 inline uint8_t &setting(patch::Settings &s, int in) {
-  if (in < IN_B) return s.out[in].trigger;
-  if (in < IN_RETRIG) return s.rhythm[in - IN_B].inB;
-  if (in < IN_PAD) return s.port[in - IN_RETRIG].retrig;
+  if (const int m = moduleOf(in); m >= 0) {
+    const int p = portOf(in);
+    return p == 0 ? s.module(m).trigger : p == 1 ? s.rhythmOf(m).inB : s.ports(m).retrig;
+  }
   if (in < IN_SEQ) return s.pads[in - IN_PAD].trigger;
   if (in < IN_DRUM) {
     const int q = (in - IN_SEQ) / 5;
@@ -54,7 +64,7 @@ inline uint8_t &setting(patch::Settings &s, int in) {
   if (in < IN_CLOCK) return s.bank.mute[in - IN_MUTE];
   return in == IN_CLOCK ? s.gatein.clock : in == IN_CLOCK + 1 ? s.gatein.reset : s.gatein.run;
 }
-inline bool fromOne(int in) { return in >= IN_CLOCK || (in >= IN_RETRIG && in < IN_PAD); }
+inline bool fromOne(int in) { return (in >= IN_CLOCK && in < IN_MORE) || (moduleOf(in) >= 0 && portOf(in) == 2); }
 inline uint8_t first(patch::Settings &s, int in) {
   const uint8_t v = setting(s, in);
   return !fromOne(in) ? v : v ? v - 1 : patch::TRIG_NONE;
@@ -63,14 +73,14 @@ inline void setFirst(patch::Settings &s, int in, uint8_t src) { setting(s, in) =
 
 // Can this input have more than one cable now? A MIDI pitch module follows one voice, and the clock takes gate jacks only
 inline bool takes(const patch::Settings &s, int in, uint8_t src) {
-  if (in < 0 || in >= IN_COUNT || src >= patch::TRIG_COUNT || src == patch::TRIG_NONE || (in >= IN_CLOCK && src > 7)) return false;
+  if (in < 0 || in >= IN_COUNT || src >= patch::TRIG_COUNT || src == patch::TRIG_NONE || (in >= IN_CLOCK && in < IN_MORE && src > 7)) return false;
   using patch::OutMode;
-  for (int from : {(int)patch::TRIG_EOR1, (int)patch::TRIG_EOC1, (int)patch::TRIG_HIGH1})  // from a module that is gone
-    if (src >= from && src < from + patch::NUM_OUT && s.out[src - from].mode == OutMode::Off) return false;
-  if (in >= IN_PAD) return true;
-  const OutMode m = s.out[in & 7].mode;
-  if (in < IN_B) return patch::usesTrigger(m) && m != OutMode::MidiPitch;
-  if (in < IN_RETRIG) return m == OutMode::Logic && s.rhythm[in & 7].op <= 4;  // AND, OR, XOR, NAND, NOR have an input B
+  if (const int from = patch::moduleOfTrig(src); from >= 0 && s.module(from).mode == OutMode::Off) return false;  // it is gone
+  const int me = moduleOf(in);
+  if (me < 0) return true;
+  const OutMode m = s.module(me).mode;
+  if (portOf(in) == 0) return patch::usesTrigger(m) && m != OutMode::MidiPitch;
+  if (portOf(in) == 1) return m == OutMode::Logic && s.rhythmOf(me).op <= 4;  // AND, OR, XOR, NAND, NOR have an input B
   return m == OutMode::Envelope || m == OutMode::LfoGated;
 }
 

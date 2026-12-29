@@ -34,9 +34,9 @@
 // Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
 struct UiLive {
   float cv[patch::NUM_OUT] = {};
-  float phase[patch::NUM_OUT] = {};  // LFO phase 0..1
-  uint8_t stage[patch::NUM_OUT] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
-  float hz[patch::NUM_OUT] = {};       // LFO rate now
+  float phase[patch::NUM_MODULES] = {};  // LFO phase 0..1
+  uint8_t stage[patch::NUM_MODULES] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
+  float hz[patch::NUM_MODULES] = {};       // LFO rate now
   uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
   uint8_t padsOn = 0;    // v3.23: bit n = sample pad n sounds now
   bool voiceGate[4] = {};
@@ -93,7 +93,7 @@ struct UiLive {
   std::string netDiag;   // drops / last reason / WiFi.begin calls
   std::string netInfo;   // v3.15.1 diagnostics: gateway, channel, last bytes of the router MAC, power save
   std::string clock;  // "14:05" local time, empty if not known yet
-  uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0;
+  uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0, load = 0;
   bool sd = false;
   std::string fw;
 };
@@ -393,7 +393,7 @@ class Ui {
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
        *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
        *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr;
-  Page *outPages_[patch::NUM_OUT] = {};
+  Page *outPages_[patch::NUM_MODULES] = {};
 };
 
 // Small helpers, also used by the firmware

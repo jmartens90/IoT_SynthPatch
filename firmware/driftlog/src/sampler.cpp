@@ -108,7 +108,7 @@ static Fx fxOf(int i) {
   return f;
 }
 
-bool render(float *a, float *b, float *cv, int n) {
+HOT bool render(float *a, float *b, float *cv, int n) {
   Lock lk;
   uint32_t f = fired.exchange(0);
   for (int i = 0; f; i++, f >>= 1) {

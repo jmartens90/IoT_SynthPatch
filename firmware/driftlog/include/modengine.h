@@ -24,26 +24,27 @@ namespace modengine {
 
 struct Live {
   float cv[patch::NUM_OUT];   // volts on each CV jack right now
-  uint8_t trig;               // bit n = trigger of output n is high
+  uint16_t trig;              // bit n = trigger of module n is high
   uint8_t gates;              // bit n = gate jack n is high
   uint8_t mutes;              // bit n = output n muted
   uint8_t savedMutes;         // the same without what the gate inputs muted (v3.23)
   uint8_t buttons;            // bit n = button n is on (held, latched, ...; v3.20)
-  uint8_t eor, eoc;           // bit n = module n's end-of-rise / end-of-cycle gate is high (v3.14)
+  uint16_t eor, eoc;          // bit n = module n's end-of-rise / end-of-cycle gate is high (v3.14)
   VoiceAllocator::Voice voice[VoiceAllocator::MAX_VOICES];
   uint8_t voices;
   uint8_t modWheel;           // 0..127
   float bend;                 // -1..+1
   float voctV[2];             // V/oct volts while MIDI plays them
-  float phase[8];             // LFO phase 0..1 per CV output (for the screen)
-  uint8_t stage[8];           // envelope stage per CV output
-  float hz[8];                // LFO rate now (a synced one follows the tempo)
+  float phase[patch::NUM_MODULES];    // LFO phase 0..1 per module (for the screen)
+  uint8_t stage[patch::NUM_MODULES];  // envelope stage per module
+  float hz[patch::NUM_MODULES];                // LFO rate now (a synced one follows the tempo)
   uint32_t midiMessages;      // counts up with every MIDI message on our channel (activity)
   uint32_t midiBytes;         // every byte on the MIDI input, any channel (is anything coming in?)
   int16_t lastCc;              // the MIDI CC that moved last (-1 = none yet), for "learn"
   uint8_t lastCcVal;
   uint8_t midiLastCh;         // channel (1..16) of the last note/CC/bend message, 0 = none yet
   uint32_t midiAgeMs;         // ms since the last MIDI byte (UINT32_MAX = never)
+  uint8_t load;               // v3.60 how full the engine is, in %: 100 = no time left (average of the last second)
   uint32_t tickUs;            // how long one engine tick took (max of the last second)
   uint32_t gapUs;             // longest gap between two ticks in the last second (1000 = on time)
   uint32_t lateTicks;         // ticks that came more than 3 ms late since boot (flash writes ...)

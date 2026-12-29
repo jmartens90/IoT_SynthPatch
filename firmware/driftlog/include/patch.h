@@ -83,7 +83,20 @@ constexpr uint8_t TRIG_MIDI1 = 8, TRIG_MIDI2 = 9, TRIG_MIDI_ANY = 10, TRIG_CLOCK
                   TRIG_NOTE1 = 74,     // v3.38: one MIDI key each (IoCfg::note), high while it is down
                   TRIG_PC1 = 78,       // a pulse when a chosen MIDI program change arrives (IoCfg::pc)
                   TRIG_CLKOUT1 = 80,   // the clock block's outputs with a note length you choose (IoCfg::clk)
-                  TRIG_COUNT = 84;
+                  TRIG_MORE1 = 84,     // v3.60: end of rise, end of cycle and "high" of modules 9..16
+                  TRIG_COUNT = 108;
+// v3.60 A module is not tied to a CV jack any more: there are 8 jacks and 16 modules. Numbers that were
+// already in saved patches stay what they are, so the sources of modules 9..16 are at the end of the list.
+constexpr int NUM_MODULES = 16, FIRST_MODULES = 8;
+constexpr uint8_t trigEor(int m) { return m < FIRST_MODULES ? TRIG_EOR1 + m : TRIG_MORE1 + m - FIRST_MODULES; }
+constexpr uint8_t trigEoc(int m) { return m < FIRST_MODULES ? TRIG_EOC1 + m : TRIG_MORE1 + m; }
+constexpr uint8_t trigHigh(int m) { return m < FIRST_MODULES ? TRIG_HIGH1 + m : TRIG_MORE1 + m + FIRST_MODULES; }
+constexpr int moduleOfTrig(uint8_t t) {  // the module a trigger comes from, -1 = it is not from a module
+  return t >= TRIG_EOR1 && t < TRIG_EOR1 + 16 ? (t - TRIG_EOR1) & 7
+         : t >= TRIG_HIGH1 && t < TRIG_HIGH1 + 8 ? t - TRIG_HIGH1
+         : t >= TRIG_MORE1 && t < TRIG_COUNT ? FIRST_MODULES + ((t - TRIG_MORE1) & 7) : -1;
+}
+static_assert(trigHigh(NUM_MODULES - 1) + 1 == TRIG_COUNT && moduleOfTrig(trigEoc(12)) == 12, "three sources per module");
 constexpr uint16_t CLKDIV_TICKS[] = {384, 48, 24, 12, 6, 3, 8, 4};
 static_assert(TRIG_CLKDIV1 + sizeof(CLKDIV_TICKS) / sizeof(CLKDIV_TICKS[0]) == TRIG_MIDI3, "a source per clock output");
 // The trigger source of MIDI voice v (0..3), and back (-1 = not a MIDI voice)
@@ -107,7 +120,10 @@ constexpr const char *TRIG_NAMES[] = {
     "Drum seq 7", "Drum seq 8", "None",
     "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T",
     "MIDI voice 3", "MIDI voice 4", "MIDI note 1", "MIDI note 2", "MIDI note 3", "MIDI note 4",
-    "MIDI program 1", "MIDI program 2", "Clock out 1", "Clock out 2", "Clock out 3", "Clock out 4"};
+    "MIDI program 1", "MIDI program 2", "Clock out 1", "Clock out 2", "Clock out 3", "Clock out 4",
+    "Module 9 end of rise", "Module 10 end of rise", "Module 11 end of rise", "Module 12 end of rise", "Module 13 end of rise", "Module 14 end of rise", "Module 15 end of rise", "Module 16 end of rise",
+    "Module 9 end of cycle", "Module 10 end of cycle", "Module 11 end of cycle", "Module 12 end of cycle", "Module 13 end of cycle", "Module 14 end of cycle", "Module 15 end of cycle", "Module 16 end of cycle",
+    "Module 9 high", "Module 10 high", "Module 11 high", "Module 12 high", "Module 13 high", "Module 14 high", "Module 15 high", "Module 16 high"};
 // The retrigger input: "None", then the same sources as the trigger (stored as trigger + 1).
 constexpr const char *RETRIG_NAMES[] = {
     "None", "Gate 1", "Gate 2", "Gate 3", "Gate 4", "Gate 5", "Gate 6", "Gate 7", "Gate 8", "MIDI voice 1",
@@ -123,7 +139,10 @@ constexpr const char *RETRIG_NAMES[] = {
     "Drum seq 7", "Drum seq 8", "None",  // = trigger 62 + 1: also nothing
     "Downbeat", "Clock 4 bars", "Clock 1/2", "Clock 1/4", "Clock 1/8", "Clock 1/16", "Clock 1/32", "Clock 1/8T", "Clock 1/16T",
     "MIDI voice 3", "MIDI voice 4", "MIDI note 1", "MIDI note 2", "MIDI note 3", "MIDI note 4",
-    "MIDI program 1", "MIDI program 2", "Clock out 1", "Clock out 2", "Clock out 3", "Clock out 4"};
+    "MIDI program 1", "MIDI program 2", "Clock out 1", "Clock out 2", "Clock out 3", "Clock out 4",
+    "Module 9 end of rise", "Module 10 end of rise", "Module 11 end of rise", "Module 12 end of rise", "Module 13 end of rise", "Module 14 end of rise", "Module 15 end of rise", "Module 16 end of rise",
+    "Module 9 end of cycle", "Module 10 end of cycle", "Module 11 end of cycle", "Module 12 end of cycle", "Module 13 end of cycle", "Module 14 end of cycle", "Module 15 end of cycle", "Module 16 end of cycle",
+    "Module 9 high", "Module 10 high", "Module 11 high", "Module 12 high", "Module 13 high", "Module 14 high", "Module 15 high", "Module 16 high"};
 static_assert(sizeof(RETRIG_NAMES) / sizeof(RETRIG_NAMES[0]) == TRIG_COUNT + 1, "None + a name per trigger source");
 static_assert(sizeof(TRIG_NAMES) / sizeof(TRIG_NAMES[0]) == TRIG_COUNT, "a name per trigger source");
 
@@ -152,15 +171,17 @@ enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples,
                                 Seq1, Seq2,  // v3.26: that sequencer, on either jack ("Sequencer" = 1 on A, 2 on B)
                                 Voice3, Voice4,  // v3.35
                                 Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8,  // v3.38: a module, e.g. a quantizer
+                                Mod9, Mod10, Mod11, Mod12, Mod13, Mod14, Mod15, Mod16,  // v3.60
                                 COUNT };
 constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples",
                                           "Sequencer 1", "Sequencer 2", "MIDI voice 3", "MIDI voice 4",
                                           "Module 1", "Module 2", "Module 3", "Module 4",
-                                          "Module 5", "Module 6", "Module 7", "Module 8"};
+                                          "Module 5", "Module 6", "Module 7", "Module 8",
+                                          "Module 9", "Module 10", "Module 11", "Module 12", "Module 13", "Module 14", "Module 15", "Module 16"};
 static_assert(sizeof(VOCT_FUNC_NAMES) / sizeof(VOCT_FUNC_NAMES[0]) == (int)VoctFunc::COUNT, "a name per function");
-// Which module (0..7) a V/oct jack plays, -1 = none
+// Which module (0..15) a V/oct jack plays, -1 = none
 inline int voctModule(VoctFunc f) {
-  return f >= VoctFunc::Mod1 && f <= VoctFunc::Mod8 ? (int)f - (int)VoctFunc::Mod1 : -1;
+  return f >= VoctFunc::Mod1 && f <= VoctFunc::Mod16 ? (int)f - (int)VoctFunc::Mod1 : -1;
 }
 // Which MIDI voice (0..3) a V/oct jack plays, -1 = none
 inline int voctVoice(VoctFunc f) {
@@ -204,7 +225,7 @@ struct PlayCfg {
 // Sources: a MIDI CC (0..1), another CV output (its volts / 5, so a +-5 V LFO = -1..+1),
 // the mod wheel or a voice's velocity (0..1), pitch bend (-1..+1).
 // amount is in the parameter's own unit: Hz, V, ms, % (sustain).
-constexpr int NUM_MODS = 8;
+constexpr int NUM_MODS = 24, FIRST_MODS = 8;  // v3.60: 24 cables, it was 8
 // CV 1..8 = the voltage on that JACK; Module 1..8 = that module's main output (v3.14, also
 // when it plays no jack or a different one).
 enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, ModWheel, Vel1, Vel2, Bend,
@@ -220,6 +241,7 @@ enum class ModSrc : uint8_t { Off, Cc, Cv1, Cv2, Cv3, Cv4, Cv5, Cv6, Cv7, Cv8, M
                               // MIDI block, 5-12 on the MIDI CC block
                               CcOut1, CcOut2, CcOut3, CcOut4, CcOut5, CcOut6, CcOut7, CcOut8,
                               CcOut9, CcOut10, CcOut11, CcOut12,
+                              Mod9, Mod10, Mod11, Mod12, Mod13, Mod14, Mod15, Mod16,  // v3.60
                               COUNT };
 constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",       "CV 3",
                                          "CV 4", "CV 5",    "CV 6",      "CV 7",       "CV 8",
@@ -233,24 +255,31 @@ constexpr const char *MOD_SRC_NAMES[] = {"Off",  "MIDI CC", "CV 1",      "CV 2",
                                          "Sequencer 1 pitch", "Sequencer 2 pitch", "MIDI 1 pitch",
                                          "MIDI 2 pitch", "Velocity 3", "Velocity 4", "MIDI 3 pitch", "MIDI 4 pitch",
                                          "CC out 1", "CC out 2", "CC out 3", "CC out 4", "CC out 5", "CC out 6",
-                                         "CC out 7", "CC out 8", "CC out 9", "CC out 10", "CC out 11", "CC out 12"};
+                                         "CC out 7", "CC out 8", "CC out 9", "CC out 10", "CC out 11", "CC out 12",
+                                         "Module 9", "Module 10", "Module 11", "Module 12", "Module 13", "Module 14", "Module 15", "Module 16"};
+constexpr ModSrc modSrcOf(int m) { return (ModSrc)(m < FIRST_MODULES ? (int)ModSrc::Mod1 + m : (int)ModSrc::Mod9 + m - FIRST_MODULES); }
+constexpr int moduleOfSrc(ModSrc s) {  // -1 = not a module
+  return s >= ModSrc::Mod1 && s <= ModSrc::Mod8 ? (int)s - (int)ModSrc::Mod1
+         : s >= ModSrc::Mod9 && s <= ModSrc::Mod16 ? (int)s - (int)ModSrc::Mod9 + FIRST_MODULES : -1;
+}
 constexpr int PITCH_ZERO = 48;  // the note that is 0 on the pitch sources
 inline bool isPitch(ModSrc s) {
   return (s >= ModSrc::PitchSeq1 && s <= ModSrc::PitchMidi2) || s == ModSrc::PitchMidi3 || s == ModSrc::PitchMidi4;
 }
 // Sources that also go below 0 (-1..+1): bend, and the voltages of jacks and modules
 inline bool isBipolar(ModSrc s) {
-  return s == ModSrc::Bend || (s >= ModSrc::Cv1 && s <= ModSrc::Cv8) || (s >= ModSrc::Mod1 && s <= ModSrc::Mod8);
+  return s == ModSrc::Bend || (s >= ModSrc::Cv1 && s <= ModSrc::Cv8) || moduleOfSrc(s) >= 0;
 }
 enum class ModParam : uint8_t { Rate, Depth, Offset, Attack, Decay, Sustain, Release, Peak, Fixed, Level, COUNT };
 static_assert(sizeof(MOD_SRC_NAMES) / sizeof(MOD_SRC_NAMES[0]) == (int)ModSrc::COUNT, "a name per cable source");
 constexpr const char *MOD_PARAM_NAMES[] = {"Rate", "Depth", "Offset", "Attack", "Decay",
                                            "Sustain", "Release", "Peak", "Fixed V", "Level"};
-constexpr const char *CV_NAMES[] = {"CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8"};
+constexpr const char *CV_NAMES[] = {"CV 1", "CV 2", "CV 3", "CV 4", "CV 5", "CV 6", "CV 7", "CV 8",
+                                    "Module 9", "Module 10", "Module 11", "Module 12", "Module 13", "Module 14", "Module 15", "Module 16"};
 struct ModRoute {
   ModSrc src = ModSrc::Off;
   uint8_t cc = 1;    // which CC, when src = MIDI CC
-  uint8_t dst = 0;   // which CV module (0 = CV1)
+  uint8_t dst = 0;   // which module (0 = module 1)
   ModParam param = ModParam::Depth;
   float amount = 0;  // in the parameter's unit, may be negative
 };
@@ -264,9 +293,13 @@ struct ModRoute {
 enum class JackOut : uint8_t { Main, Inverted, Eor, Eoc, COUNT };
 constexpr const char *JACK_OUT_NAMES[] = {"Main", "Inverted", "End of rise", "End of cycle"};
 constexpr const char *MODULE_NAMES[] = {"Module 1", "Module 2", "Module 3", "Module 4",
-                                        "Module 5", "Module 6", "Module 7", "Module 8", "Nothing"};
+                                        "Module 5", "Module 6", "Module 7", "Module 8", "Nothing",
+                                        "Module 9", "Module 10", "Module 11", "Module 12", "Module 13", "Module 14", "Module 15", "Module 16"};
 // v3.24: "Nothing" = no cable in the jack: it stays at 0 V, and module n only works inside
 constexpr uint8_t JACK_NOTHING = 8;
+// v3.60 PortCfg::jackMod: 0..7 = module 1..8, 8 = nothing, 9..16 = module 9..16
+constexpr int jackModule(uint8_t v) { return v < JACK_NOTHING ? v : v > JACK_NOTHING && v <= NUM_MODULES ? v - 1 : -1; }
+constexpr uint8_t jackValue(int m) { return (uint8_t)(m < 0 ? JACK_NOTHING : m < FIRST_MODULES ? m : m + 1); }
 struct PortCfg {
   uint8_t jackMod = 0;  // jack n plays this module (set to n in defaults)
   uint8_t jackOut = 0;  // ... this output of it (JackOut)
@@ -510,7 +543,7 @@ struct BarCfg {
 // `output`: a module has ONE output, and this chooses which of its signals (JackOut) that is. So
 // every cable from the module, to a jack or to another module, gets the same signal.
 // `jackKind`: what CV jack n plays when it is not a module: a source goes straight to the jack,
-// without using up one of the 8 modules. `jackSrc` = which one (a TRIG_... or a ModSrc).
+// without using up a module. `jackSrc` = which one (a TRIG_... or a ModSrc).
 enum class JackKind : uint8_t { Module, Gate, Value, VoctCopy, Samples, COUNT };  // Samples: v3.39, one jack at a time
 constexpr const char *JACK_KIND_NAMES[] = {"Module", "Gate", "MIDI / value", "Copy of V/oct", "Samples"};
 constexpr const char *QSCALE_FIRST = "Scale of the patch";  // quantizer scale 0, then scale::SCALE_NAMES
@@ -529,7 +562,7 @@ struct ExtraCfg {
 constexpr int NUM_CC_OUT = 12, NUM_NOTE_OUT = 4, NUM_PC_OUT = 2, NUM_CLK_OUT = 4;
 static_assert((int)ModSrc::CcOut12 - (int)ModSrc::CcOut1 + 1 == NUM_CC_OUT, "a source per CC output");
 static_assert(TRIG_NOTE1 + NUM_NOTE_OUT == TRIG_PC1 && TRIG_PC1 + NUM_PC_OUT == TRIG_CLKOUT1 &&
-              TRIG_CLKOUT1 + NUM_CLK_OUT == TRIG_COUNT, "a trigger per output");
+              TRIG_CLKOUT1 + NUM_CLK_OUT == TRIG_MORE1, "a trigger per output");
 struct IoCfg {
   uint8_t cc[NUM_CC_OUT] = {74, 71, 7, 11, 20, 21, 22, 23, 24, 25, 26, 27};
   uint8_t note[NUM_NOTE_OUT] = {36, 38, 42, 46};  // kick, snare, hats on most drum pads
@@ -546,6 +579,17 @@ struct JoinCfg {
   uint8_t src = 0; // a trigger source
 };
 
+// v3.60 everything of modules 9..16. Modules 1..8 stay in out[], port[] ..., because those places are in the
+// settings that are already saved. Settings::module(m) and its friends find the right one.
+struct ModuleCfg {
+  OutCfg out{OutMode::Off, TRIG_NONE, 0, DIV_DEFAULT, 1.0f, 2.5f, 0.0f, 0.01f, 0.2f, 0.6f, 0.5f, 5.0f, 0.0f, 0, {0, 0, 0}};
+  PortCfg port;
+  RhythmCfg rhythm;
+  ExtraCfg extra;
+  uint8_t curve = 0;
+  uint8_t pad[3] = {0, 0, 0};
+};
+
 struct Settings {
   static constexpr uint16_t VERSION = 2;  // 2: clock, sequencer, LFO sync
   uint16_t version = VERSION;
@@ -559,7 +603,7 @@ struct Settings {
   uint8_t trimDir[2];  // VCO calibration, per oscillator: what a clockwise turn of the
                        // SCALE trimmer does. 1 = wider (Erica Synths VCO3), 2 = narrower
   PlayCfg play;        // v3.7 (see PlayCfg)
-  ModRoute mods[NUM_MODS];  // v3.10, internal cables
+  ModRoute mods[FIRST_MODS];  // v3.10, internal cables
   ScaleCfg scale;           // v3.13, quantizing in key
   PortCfg port[NUM_OUT];    // v3.14, module ports + jack routing
   GateInCfg gatein;         // v3.16, gate inputs as clock / reset / run
@@ -583,7 +627,23 @@ struct Settings {
   uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural
   SeqMoreCfg seqMore[2];      // v3.44
   uint8_t light;              // v3.55 the screen: 0 = dark, 1 = light
-  JoinCfg join[NUM_JOINS];    // v3.58. New settings go below, at the END.
+  JoinCfg join[NUM_JOINS];    // v3.58
+  ModuleCfg more[NUM_MODULES - FIRST_MODULES];  // v3.60, modules 9..16
+  ModRoute mods2[NUM_MODS - FIRST_MODS];        // v3.60, cables 9..24. New settings go below, at the END.
+
+  // Module m (0..15) and cable k (0..23), wherever they are stored
+  OutCfg &module(int m) { return m < FIRST_MODULES ? out[m] : more[m - FIRST_MODULES].out; }
+  PortCfg &ports(int m) { return m < FIRST_MODULES ? port[m] : more[m - FIRST_MODULES].port; }
+  RhythmCfg &rhythmOf(int m) { return m < FIRST_MODULES ? rhythm[m] : more[m - FIRST_MODULES].rhythm; }
+  ExtraCfg &extraOf(int m) { return m < FIRST_MODULES ? extra[m] : more[m - FIRST_MODULES].extra; }
+  uint8_t &curveOf(int m) { return m < FIRST_MODULES ? envCurve[m] : more[m - FIRST_MODULES].curve; }
+  ModRoute &route(int k) { return k < FIRST_MODS ? mods[k] : mods2[k - FIRST_MODS]; }
+  const OutCfg &module(int m) const { return const_cast<Settings *>(this)->module(m); }
+  const PortCfg &ports(int m) const { return const_cast<Settings *>(this)->ports(m); }
+  const RhythmCfg &rhythmOf(int m) const { return const_cast<Settings *>(this)->rhythmOf(m); }
+  const ExtraCfg &extraOf(int m) const { return const_cast<Settings *>(this)->extraOf(m); }
+  const uint8_t &curveOf(int m) const { return const_cast<Settings *>(this)->curveOf(m); }
+  const ModRoute &route(int k) const { return const_cast<Settings *>(this)->route(k); }
 
   Settings() { defaults(); }
   void defaults() {
@@ -606,7 +666,8 @@ struct Settings {
     out[3].shape = 1;            // triangle, slower
     out[3].rate = 0.25f;
     voct[0] = voct[1] = VoctFunc::Drift;  // keep the drift experiment running
-    for (auto &m : mods) m = ModRoute{};  // no internal cables
+    for (int k = 0; k < NUM_MODS; k++) route(k) = ModRoute{};  // no internal cables
+    for (auto &m : more) m = ModuleCfg{};
     scale = ScaleCfg{};                    // chromatic
     gatein = GateInCfg{};                  // gates only trigger modules
     for (auto &r : rhythm) r = RhythmCfg{};
@@ -664,7 +725,8 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
       to.gateFn[i] = from.gateFn[i];
     }
   }
-  for (int i = 0; i < NUM_MODS; i++) to.mods[i] = from.mods[i];
+  for (int i = 0; i < NUM_MODS; i++) to.route(i) = from.route(i);
+  for (int i = 0; i < NUM_MODULES - FIRST_MODULES; i++) to.more[i] = from.more[i];
   for (int i = 0; i < NUM_PADS; i++) to.pads[i] = from.pads[i];
   for (int i = 0; i < NUM_PADS; i++) to.padFx[i] = from.padFx[i];
   for (int o = 0; o < 2; o++) to.voct[o] = from.voct[o];
@@ -757,8 +819,8 @@ inline void clearBank(Settings &s, int q, int b) {
 inline int clickJack(const Settings &s) {
   const uint8_t c = s.seqMore[0].click;
   if (c >= 1 && c <= NUM_OUT) return c - 1;
-  const int j = NUM_OUT - 1, m = s.port[j].jackMod;
-  const bool used = s.extra[j].jackKind != 0 || (m < NUM_OUT && s.out[m].mode != OutMode::Off);
+  const int j = NUM_OUT - 1, m = jackModule(s.port[j].jackMod);
+  const bool used = s.extra[j].jackKind != 0 || (m >= 0 && s.module(m).mode != OutMode::Off);
   return c == CLICK_AUTO && !used ? j : -1;
 }
 // Does a jack or a module follow sequencer q (0 / 1) in this patch?
@@ -767,8 +829,10 @@ inline bool seqUsed(const Settings &s, int q) {
     const int n = voctSeq(s.voct[o], o);
     if (n == q + 1 || (n == 2 && !s.seq2.on && q == 0)) return true;
   }
-  for (const auto &o : s.out)
+  for (int m = 0; m < NUM_MODULES; m++) {
+    const OutCfg &o = s.module(m);
     if (o.mode != OutMode::Off && (o.trigger == TRIG_SEQ + q || o.mode == OutMode::SeqPitch)) return true;
+  }
   return false;
 }
 // A recording goes into bank b, and the sequencer plays it as it was played
@@ -823,9 +887,11 @@ inline int allStep(Settings &s, int b, int dir) {
 
 // CV1, 2, 5, 6 are 0..10 V; CV3, 4, 7, 8 are -5..+5 V (see the schematic).
 constexpr bool OUT_BIPOLAR[NUM_OUT] = {false, false, true, true, false, false, true, true};
-inline float outMin(int i) { return OUT_BIPOLAR[i] ? -5.0f : 0.0f; }
-inline float outMax(int i) { return OUT_BIPOLAR[i] ? 5.0f : 10.0f; }
-inline float outCentre(int i) { return OUT_BIPOLAR[i] ? 0.0f : 5.0f; }  // where an LFO swings around
+// i = a jack, or a module: module 9..16 work in the range of 1..8. On its way to a jack a wave is moved to
+// the range of that jack.
+inline float outMin(int i) { return OUT_BIPOLAR[i & 7] ? -5.0f : 0.0f; }
+inline float outMax(int i) { return OUT_BIPOLAR[i & 7] ? 5.0f : 10.0f; }
+inline float outCentre(int i) { return OUT_BIPOLAR[i & 7] ? 0.0f : 5.0f; }  // where an LFO swings around
 constexpr const char *OUT_JACK[NUM_OUT] = {"J10", "J14", "J12", "J16", "J11", "J15", "J13", "J17"};
 
 // A V/oct jack was just switched to the sequencer: give that voice an envelope for the VCA
@@ -879,13 +945,13 @@ inline void mergeLfo(OutCfg &o) {
   o.trigger = TRIG_NONE;
 }
 inline void mergeLfo(Settings &s) {
-  for (auto &o : s.out) mergeLfo(o);
+  for (int m = 0; m < NUM_MODULES; m++) mergeLfo(s.module(m));
 }
 // Another mode for a module. An LFO starts without a trigger; what comes after it gets its own gate jack back
 inline void changeMode(OutCfg &o, int i, OutMode m) {
   if (m == o.mode) return;
   if (m == OutMode::LfoGated) o.trigger = TRIG_NONE;
-  else if (o.mode == OutMode::LfoGated && o.trigger == TRIG_NONE) o.trigger = (uint8_t)i;
+  else if (o.mode == OutMode::LfoGated && o.trigger == TRIG_NONE && i < NUM_OUT) o.trigger = (uint8_t)i;
   o.mode = m;
 }
 inline bool swings(OutMode m) {  // goes up and down around the middle of the output's range

@@ -4,6 +4,7 @@
 // Everything plays at one rate: RATE = 20,000 samples a second, mono, 16 bit. A file with another
 // rate is converted once, while it is loaded, so that playing it costs as little as possible.
 #pragma once
+#include "Hot.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -179,7 +180,7 @@ class Mixer {
     float c[MAX_BLOCK];
     return render(a, b, c, n);
   }
-  bool render(float *a, float *b, float *c, int n) {
+  HOT_PART bool render(float *a, float *b, float *c, int n) {
     float dist[MAX_BLOCK] = {};
     float *const to[3] = {a, b, c};
     for (int i = 0; i < n; i++) a[i] = b[i] = c[i] = 0;
@@ -265,7 +266,7 @@ class Mixer {
       wet[0] = wet[1];
     }
     // The wave at position p: between two samples a straight line, after the end silence
-    HOT float read(uint64_t p) const {
+    HOT_PART float read(uint64_t p) const {
       const uint32_t k = (uint32_t)(p >> 16);
       if (k + 1 >= len) return 0;
       return (data[k] + (data[k + 1] - data[k]) * ((float)(uint32_t)(p & 0xFFFF) * (1 / 65536.0f))) * (1 / 32768.0f);
@@ -318,7 +319,7 @@ class Mixer {
     uint8_t out = 0;
   };
   // The next n samples of p, into y. Fewer than n = it has ended there.
-  int run(Play &p, float *y, int n) {
+  HOT_PART int run(Play &p, float *y, int n) {
     if (p.dec < 0.001f) return 0;
     int m = 0;
     if (p.adv == p.step && p.fade < 0) {  // it simply plays: one head, one speed
@@ -367,7 +368,7 @@ class Mixer {
     return m;
   }
   // One sample of a sound that is made longer or shorter
-  float stretched(Play &p) {
+  HOT_PART float stretched(Play &p) {
     float y = p.read(p.a);
     p.a += p.step;
     p.at += p.adv;

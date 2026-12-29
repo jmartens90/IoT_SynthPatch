@@ -300,13 +300,13 @@ so a pause (the ESP32 halts both cores for a moment while writing the flash) no 
     double-click = type), shape buttons, a scope of the shape with the live level, LEDs and a meter
     for the jack. MIDI IN and CLOCK panels.
   - **Patch cables**: blocks for GATE IN, MIDI IN, CLOCK, SEQUENCER, PITCH HOLD and the V/oct note
-    gates on the left, the 8 modules in the middle, the jacks on the right. Drag from an output to an
+    gates on the left, the modules in the middle, the jacks on the right. Drag from an output to an
     input: yellow = trigger (sets the module's gate source, and switches Off/LFO/... to a mode that
     uses a trigger), blue = pitch (what a V/oct jack plays), purple = modulation. Click a cable to
     edit or remove it, click a module to turn its knobs.
   - **Sequencer**: piano roll (click = note, click again = rest, drag = pitch / paint), knobs for tempo,
     length, gate and transpose.
-  - **Patches** and presets as cards with a mini picture of the 8 modules.
+  - **Patches** and presets as cards with a mini picture of the modules.
 - **Internal cables** (engine): up to 8. Source = a MIDI CC (with "learn"), another CV output, mod
   wheel, velocity or pitch bend. Target = rate, depth, offset, attack, decay, sustain, release, peak or
   fixed V of one module. value = knob + amount x source. Saved in patches as mod1..mod8.*.
@@ -400,7 +400,7 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
   Inputs without a use are gone, the others have a name.
 - **Noise** is white, pink, brown or blue (`include/noise.h`).
 - **Quantizer**: the voltage in its input goes to the nearest note of a scale. Its output also fits a V/oct jack.
-- A CC, gate, clock or pitch can go **straight to a CV jack**, without using one of the 8 modules. In the
+- A CC, gate, clock or pitch can go **straight to a CV jack**, without using a module. In the
   rack a CV jack can also copy a V/oct jack.
 - The modules are in five groups: Sources, Modulation, Rhythm, Sound, Utilities.
 
@@ -571,3 +571,11 @@ keys is played twice: raw, and then with the voltage the compensation asks for. 
 **v3.59.1:** the screen asked for the size of the flash on every frame, and the file system then counts all its blocks with both cores
 standing still. That made the CV engine late (3 to 5 ms per round of 1 ms). The size is now asked once. 32 KB of buffers of the
 frequency counter moved to the PSRAM, so WiFi, Bluetooth and samples fit together again.
+
+**v3.60:** 16 modules instead of 8, and 24 cables between them instead of 8. The old number came from the 8 CV jacks: every jack
+had its own module. Modules 9 to 16 have no jack of their own, they work inside (or on any CV or V/oct jack you connect them to).
+On the web page, on the module and in the app (2.8). Old patches keep working; a patch with more than 8 modules loses the extra
+ones on an older firmware. The real limit is time: the module works out all CVs 1000 times a second. The web page (Patch cables)
+and the app (Advanced) show how full that is, and warn from 85 %. Over 100 % nothing stops, the CVs move in bigger steps.
+To make room, the sample mixer, the LFOs and the envelopes now run from the fast internal memory (`HOT`, Hot.h), and the values
+for the screen are copied 250 times a second instead of 1000.

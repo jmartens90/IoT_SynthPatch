@@ -58,10 +58,10 @@ static bool isTrigKey(const std::string &cable) { return cable.find('.') != std:
 // What this cable carries now. A module can always be a trigger too: "on" is then the upper half of its voltage
 Rig::Signal Rig::carries(const Cable &c) const {
   Signal s = signal(c.from);
-  if (c.from[0] == 'm') s.trig = TRIG_HIGH1 + c.from[1] - '1';
+  if (c.from[0] == 'm') s.trig = trigHigh(numOf(c.from) - 1);
   const Id d = parse(c.id);
   if (isTrigKey(c.id)) s.trig = trigOf(c.id);
-  else if (d.kind == 'c') s.src = (int)s_.mods[d.n].src;
+  else if (d.kind == 'c') s.src = (int)s_.route(d.n).src;
   else if (!d.kind) s.src = (int)get(c.id);
   return s;
 }
@@ -74,9 +74,9 @@ std::vector<Choice> Rig::inChoices(const Cable &c) {
   if (c.to[0] == 'q') {
     for (int i = 0; i < 5; i++) r.push_back({i, SEQ_IN[i].name, SEQ_IN[i].about, "", ends(at, std::string(".") + SEQ_IN[i].key)});
   } else if (c.to[0] == 'm') {
-    const int m = c.to[1] - '1';
-    const OutMode mode = s_.out[m].mode;
-    const uint8_t op = s_.rhythm[m].op;
+    const int m = numOf(c.to) - 1;
+    const OutMode mode = s_.module(m).mode;
+    const uint8_t op = s_.rhythmOf(m).op;
     const bool logic = mode == OutMode::Logic;
     auto trig = [&](int v, const char *key, const char *name, const char *about) { r.push_back({v, name, about, "", at == outKey(m, key)}); };
     if (s.trig != TRIG_NONE && usesTrigger(mode) && !(logic && op == (uint8_t)rhythm::Op::Compare) && (mode != OutMode::MidiPitch || c.from[0] == 'k')) {
@@ -86,7 +86,7 @@ std::vector<Choice> Rig::inChoices(const Cable &c) {
     }
     const Id d = parse(c.id);
     if (s.src)
-      for (ModParam p : paramsOf(mode)) r.push_back({PARAM + (int)p, paramName(mode, p), "Moves it up and down", "", d.kind == 'c' && s_.mods[d.n].param == p});
+      for (ModParam p : paramsOf(mode)) r.push_back({PARAM + (int)p, paramName(mode, p), "Moves it up and down", "", d.kind == 'c' && s_.route(d.n).param == p});
   } else if (c.to == "sm") {  // value = 10 x pad + 0: plays it, 1..4: moves one of its settings
     static const char *const NAMES[] = {"Play it", "Pitch", "Length", "Decay", "Distortion"};
     for (int p = 0; p < NUM_PADS; p++) {
@@ -123,22 +123,22 @@ void Rig::chooseIn(const Cable &c, int v) {
   if (c.to[0] == 'q') {
     if (v >= 0 && v < 5) trigger((c.to == "q2" ? "seq2." : "seq.") + std::string(SEQ_IN[v].key));
   } else if (c.to[0] == 'm') {
-    const int m = c.to[1] - '1';
-    const OutMode mode = s_.out[m].mode;
+    const int m = numOf(c.to) - 1;
+    const OutMode mode = s_.module(m).mode;
     if (v < PARAM) return trigger(outKey(m, v == SECOND ? "inb" : v == RESTART ? "retrig" : "gate"));
     const ModParam p = (ModParam)(v - PARAM);
     if (d.kind != 'c') {
       if (addCable(c.from, s.src, m, p, amountOf(mode, p).start)) drop(c.id);
       return;
     }
-    if (s_.mods[d.n].param == p) return;
-    for (const ModRoute &x : s_.mods)
-      if (x.src == s_.mods[d.n].src && x.dst == m && x.param == p) {
+    if (s_.route(d.n).param == p) return;
+    for (int k = 0; k < routes_; k++)
+      if (const ModRoute &x = s_.route(k); x.src == s_.route(d.n).src && x.dst == m && x.param == p) {
         problem_ = "There is a cable that does that already";
         return;
       }
     // Random holds its signal when it has one, and makes random voltages when it has none
-    if (mode == OutMode::SampleHold && s_.mods[d.n].param == ModParam::Offset && s_.out[m].depth == 0) put(outKey(m, "depth"), 2.5);
+    if (mode == OutMode::SampleHold && s_.route(d.n).param == ModParam::Offset && s_.module(m).depth == 0) put(outKey(m, "depth"), 2.5);
     if (mode == OutMode::SampleHold && p == ModParam::Offset) put(outKey(m, "depth"), 0);
     put(modKey(d.n, "param"), (int)p), put(modKey(d.n, "amount"), amountOf(mode, p).start);
   } else if (c.to == "sm") {
@@ -160,15 +160,15 @@ std::vector<Choice> Rig::outChoices(const Cable &c) {
   const Signal s = carries(c);
   if (d.kind == 'v') return {{0, c.from == "sm" ? "Sound" : "Pitch", "", "", true}};
   if (from == 'm') {
-    const int m = c.from[1] - '1';
-    const uint8_t can = outputChoices(s_.out[m].mode);
+    const int m = numOf(c.from) - 1;
+    const uint8_t can = outputChoices(s_.module(m).mode);
     if (d.kind == 'j') {
       for (int k = 0; k < (int)JackOut::COUNT; k++)
         if (can >> k & 1) r.push_back({k, JACK_OUT_NAMES[k], "", "", s_.port[d.n].jackOut == k});
     } else if (isTrigKey(c.id)) {
-      r.push_back({TRIG_HIGH1 + m, "On or off", "On in the upper half of its voltage", "", s.trig == TRIG_HIGH1 + m});
-      if (can & 0b0100) r.push_back({TRIG_EOR1 + m, JACK_OUT_NAMES[2], "", "", s.trig == TRIG_EOR1 + m});
-      if (can & 0b1000) r.push_back({TRIG_EOC1 + m, JACK_OUT_NAMES[3], "", "", s.trig == TRIG_EOC1 + m});
+      r.push_back({trigHigh(m), "On or off", "On in the upper half of its voltage", "", s.trig == trigHigh(m)});
+      if (can & 0b0100) r.push_back({trigEor(m), JACK_OUT_NAMES[2], "", "", s.trig == trigEor(m)});
+      if (can & 0b1000) r.push_back({trigEoc(m), JACK_OUT_NAMES[3], "", "", s.trig == trigEoc(m)});
     } else {
       r.push_back({0, "Voltage", "", "", true});
     }
@@ -177,7 +177,7 @@ std::vector<Choice> Rig::outChoices(const Cable &c) {
     // where the cable goes decides what it can be there
     const bool jack = d.kind == 'j', trigger = isTrigKey(c.id);
     const bool mod = c.to[0] == 'm';
-    const OutMode mode = mod ? s_.out[c.to[1] - '1'].mode : OutMode::Off;
+    const OutMode mode = mod ? s_.module(numOf(c.to) - 1).mode : OutMode::Off;
     bool gate = trigger, value = !trigger;
     if (jack) gate = value = true;
     if (mod) gate = gate || (usesTrigger(mode) && mode != OutMode::MidiPitch), value = mode != OutMode::MidiPitch;
@@ -207,16 +207,16 @@ void Rig::chooseOut(const Cable &c, int v) {
     put(outKey(d.n, "jacksrc"), v == GATE ? s.trig : src);
   } else if (isTrigKey(c.id)) {
     if (v == GATE || c.to[0] != 'm') return;
-    const int m = c.to[1] - '1';
-    const ModParam p = paramsOf(s_.out[m].mode)[0];
-    if (addCable(c.from, src, m, p, amountOf(s_.out[m].mode, p).start)) drop(c.id);
+    const int m = numOf(c.to) - 1;
+    const ModParam p = paramsOf(s_.module(m).mode)[0];
+    if (addCable(c.from, src, m, p, amountOf(s_.module(m).mode, p).start)) drop(c.id);
   } else if (v != GATE) {
     put(d.kind == 'c' ? modKey(d.n, "src") : c.id, src);
   } else if (c.to[0] == 'm') {
-    const int m = c.to[1] - '1';
+    const int m = numOf(c.to) - 1;
     drop(c.id);
     // Logic has two inputs: take the free one
-    const bool b = s_.out[m].mode == OutMode::Logic && s_.rhythm[m].op <= (uint8_t)rhythm::Op::Nor && s_.out[m].trigger != TRIG_NONE;
+    const bool b = s_.module(m).mode == OutMode::Logic && s_.rhythmOf(m).op <= (uint8_t)rhythm::Op::Nor && s_.module(m).trigger != TRIG_NONE;
     addTrig(outKey(m, b ? "inb" : "gate"), s.trig);
   }
 }

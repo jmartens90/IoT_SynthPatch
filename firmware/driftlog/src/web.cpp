@@ -406,7 +406,7 @@ static void handleStatus() {
          ",\"cc_val\":" + String(ml.lastCcVal) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
     // Engine timing: is anything holding up the 1 kHz engine (sequencer "hangs")?
-    j += ",\"engine\":{\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
+    j += ",\"engine\":{\"load\":" + String(ml.load) + ",\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
          ",\"late\":" + String(ml.lateTicks) + ",\"parts\":[";
     uint32_t parts[10];  // the slowest time of each part of a tick in the last second (secMark)
     modengine::sectionUs(parts);

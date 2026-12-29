@@ -5,7 +5,7 @@
 // not as raw bytes, a patch file still loads after a firmware update that adds new settings:
 // missing names keep their default, unknown names are skipped.
 //
-// What is in a patch: the 8 CV outputs (mode, gate, LFO, envelope ...), what the two V/oct
+// What is in a patch: the 16 modules (mode, gate, LFO, envelope ...), what the two V/oct
 // jacks do, MIDI, clock and sequencer. NOT in a patch: screen, WiFi and the VCO calibration
 // direction, because those belong to the module, not to a sound.
 //
@@ -57,9 +57,9 @@ template <class F>
 void forEachField(patch::Settings &s, F f) {
   using namespace patch;
   char key[24];
-  for (int i = 0; i < NUM_OUT; i++) {
-    OutCfg &o = s.out[i];
-    auto k = [&](const char *name) {  // "out1.mode" ... "out8.sync" (1-based like CV1..CV8)
+  for (int i = 0; i < NUM_MODULES; i++) {
+    OutCfg &o = s.module(i);
+    auto k = [&](const char *name) {  // "out1.mode" ... "out16.sync". out1..out8 also hold what CV jack 1..8 plays
       snprintf(key, sizeof(key), "out%d.%s", i + 1, name);
       return key;
     };
@@ -77,13 +77,15 @@ void forEachField(patch::Settings &s, F f) {
     f(k("release_ms"), Field{Field::Ms, &o.release, 1.0f, 10000.0f});
     f(k("peak"), Field{Field::F32, &o.peak, -5.0f, 10.0f});
     f(k("fixed"), Field{Field::F32, &o.fixedV, -5.0f, 10.0f});
-    PortCfg &pc = s.port[i];  // v3.14 ports: jack n plays ..., module n's retrigger / cycle / level
-    f(k("jack"), Field{Field::U8, &pc.jackMod, 0, JACK_NOTHING, MODULE_NAMES});
-    f(k("jackout"), Field{Field::U8, &pc.jackOut, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
+    PortCfg &pc = s.ports(i);  // v3.14 ports: jack n plays ..., module n's retrigger / cycle / level
+    if (i < NUM_OUT) {
+      f(k("jack"), Field{Field::U8, &pc.jackMod, 0, NUM_MODULES, MODULE_NAMES});
+      f(k("jackout"), Field{Field::U8, &pc.jackOut, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
+    }
     f(k("retrig"), Field{Field::U8, &pc.retrig, 0, TRIG_COUNT, RETRIG_NAMES});
     f(k("cycle"), Field{Field::U8, &pc.cycle, 0, 1});
     f(k("level"), Field{Field::F32, &pc.level, 0.0f, 1.0f});
-    RhythmCfg &r = s.rhythm[i];  // v3.19 Euclid / Drums / Logic
+    RhythmCfg &r = s.rhythmOf(i);  // v3.19 Euclid / Drums / Logic
     f(k("steps"), Field{Field::U8, &r.steps, 1, 32});
     f(k("hits"), Field{Field::U8, &r.hits, 0, 32});
     f(k("rotate"), Field{Field::U8, &r.rotate, 0, 31});
@@ -95,14 +97,15 @@ void forEachField(patch::Settings &s, F f) {
     f(k("map"), Field{Field::F32, &r.map, 0.0f, 1.0f});
     f(k("fill"), Field{Field::F32, &r.fill, 0.0f, 1.0f});
     f(k("cmp_level"), Field{Field::F32, &r.level, -5.0f, 10.0f});
-    ExtraCfg &x = s.extra[i];  // v3.38
+    ExtraCfg &x = s.extraOf(i);  // v3.38
     f(k("output"), Field{Field::U8, &x.output, 0, (float)JackOut::COUNT - 1, JACK_OUT_NAMES});
     f(k("fromzero"), Field{Field::U8, &x.fromZero, 0, 1});  // v3.42.1
-    f(k("curve"), Field{Field::U8, &s.envCurve[i], 0, 1});  // v3.43
+    f(k("curve"), Field{Field::U8, &s.curveOf(i), 0, 1});  // v3.43
     f(k("noise"), Field{Field::U8, &x.noise, 0, (float)noise::Type::COUNT - 1, noise::TYPE_NAMES});
     f(k("wobble"), Field{Field::U8, &x.wobble, 0, (float)wobble::Type::COUNT - 1, wobble::TYPE_NAMES});
     f(k("qscale"), Field{Field::U8, &x.qscale, 0, scale::COUNT});
     f(k("qkey"), Field{Field::U8, &x.qkey, 0, 11, scale::KEY_NAMES});
+    if (i >= NUM_OUT) continue;
     f(k("jackkind"), Field{Field::U8, &x.jackKind, 0, (float)JackKind::COUNT - 1, JACK_KIND_NAMES});
     f(k("jacksrc"), Field{Field::U8, &x.jackSrc, 0, 255});
   }
@@ -236,15 +239,15 @@ void forEachField(patch::Settings &s, F f) {
   f("gatein.reset", Field{Field::U8, &s.gatein.reset, 0, 8, GATE_SEL_NAMES});
   f("gatein.run", Field{Field::U8, &s.gatein.run, 0, 8, GATE_SEL_NAMES});
   f("audio.threshold", Field{Field::F32, &s.gatein.audioThr, 0.05f, 10.0f});
-  for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod8.amount"
-    ModRoute &m = s.mods[i];
+  for (int i = 0; i < NUM_MODS; i++) {  // internal cables: "mod1.src" ... "mod24.amount"
+    ModRoute &m = s.route(i);
     auto k = [&](const char *name) {
       snprintf(key, sizeof(key), "mod%d.%s", i + 1, name);
       return key;
     };
     f(k("src"), Field{Field::U8, &m.src, 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
     f(k("cc"), Field{Field::U8, &m.cc, 0, 127});
-    f(k("to"), Field{Field::U8, &m.dst, 0, NUM_OUT - 1, CV_NAMES});
+    f(k("to"), Field{Field::U8, &m.dst, 0, NUM_MODULES - 1, CV_NAMES});
     f(k("param"), Field{Field::U8, &m.param, 0, (float)ModParam::COUNT - 1, MOD_PARAM_NAMES});
     f(k("amount"), Field{Field::F32, &m.amount, -10000.0f, 10000.0f});
   }
@@ -375,6 +378,14 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
       return;
     }
     float v = strtof(value.c_str(), &end);
+    // v3.60 a module 9..16 or cable 9..24 that goes away takes its other settings along (see unused() below): nobody
+    // is told about them any more, so they may not come back by surprise
+    if (fd.ptr && v == 0 && fd.type == Field::U8 && *(uint8_t *)fd.ptr) {
+      for (auto &m : s.more)
+        if (fd.ptr == &m.out.mode) m = patch::ModuleCfg{};
+      for (auto &c : s.mods2)
+        if (fd.ptr == &c.src) c = patch::ModRoute{};
+    }
     // Not a number. strtof() also reads the text "NaN" as one, and no limit stops a NaN: it slips
     // through every comparison, and as an array index it points anywhere
     if (end == value.c_str() || v != v) return;
@@ -387,10 +398,29 @@ inline bool set(patch::Settings &s, const std::string &key, const std::string &v
   return ok;
 }
 
+// v3.60 Nothing worth telling: a setting of a module 9..16 that is off, or of a cable 9..24 that isn't there.
+// Only its first line ("out9.mode", "mod9.src") goes along. Whoever reads it has the defaults for the rest.
+inline bool unused(const patch::Settings &s, const char *name) {
+  int n = 0, at = 0;
+  if (sscanf(name, "out%d.%n", &n, &at) == 1 && at && n > patch::FIRST_MODULES)
+    return s.module(n - 1).mode == patch::OutMode::Off && std::strcmp(name + at, "mode") != 0;
+  if (sscanf(name, "mod%d.%n", &n, &at) == 1 && at && n > patch::FIRST_MODS)
+    return s.route(n - 1).src == patch::ModSrc::Off && std::strcmp(name + at, "src") != 0;
+  return false;
+}
+
+// A module that was switched off on the module's own menu: its knobs go back to the defaults, as they do in set()
+inline void forgetUnused(patch::Settings &s) {
+  for (auto &m : s.more)
+    if (m.out.mode == patch::OutMode::Off) m = patch::ModuleCfg{};
+}
+
 // The patch file: "name=value" lines.
 inline std::string toText(patch::Settings &s) {
   std::string out;
-  forEachField(s, [&](const char *name, const Field &fd) { out += std::string(name) + "=" + valueText(fd) + "\n"; });
+  forEachField(s, [&](const char *name, const Field &fd) {
+    if (!unused(s, name)) out += std::string(name) + "=" + valueText(fd) + "\n";
+  });
   return out;
 }
 
@@ -453,6 +483,7 @@ inline std::string toJson(patch::Settings &s, bool shortOne = false, const char 
   forEachField(s, [&](const char *name, const Field &fd) {
     if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex) && std::strcmp(name, "joins")) return;
     if (std::strncmp(name, part, std::strlen(part)) != 0) return;
+    if (unused(s, name)) return;
     if (out.size() > 1) out += ",";
     std::string v = valueText(fd);
     out += "\"" + std::string(name) + "\":" + (fd.type == Field::Notes  ? "[" + v + "]"

@@ -1,6 +1,7 @@
 // rig_id.h - small helpers that the rig*.cpp files share.
 #pragma once
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -25,11 +26,18 @@ inline Id parse(const std::string &id) {
   if (head == "va" || head == "vb") {
     r.kind = 'v';
     r.n = head[1] - 'a';
-  } else if (head.size() == 2 && std::string("jmgbcrp").find(head[0]) != std::string::npos && head[1] >= '1' && head[1] <= '8') {
-    r.kind = head[0];
-    r.n = head[1] - '1';
+  } else if (head.size() >= 2 && head.size() <= 3 && std::string("jmgbcrp").find(head[0]) != std::string::npos) {
+    int n = 0;
+    for (size_t i = 1; i < head.size(); i++) n = head[i] >= '0' && head[i] <= '9' ? n * 10 + head[i] - '0' : 1000;
+    if (n >= 1 && n <= (head[0] == 'm' ? patch::NUM_MODULES : head[0] == 'c' ? patch::NUM_MODS : 8)) r.kind = head[0], r.n = n - 1;
   }
   return r;
+}
+inline int numOf(const std::string &id) { return std::atoi(id.c_str() + 1); }  // "m12" -> 12
+// "out12.rate" -> 11, "mod3.src" -> 2: which one a setting belongs to. -1 = no number there
+inline int whose(const std::string &key) {
+  const int n = key.size() > 3 && key[3] >= '1' && key[3] <= '9' ? std::atoi(key.c_str() + 3) : 0;
+  return n <= (key.rfind("out", 0) == 0 ? patch::NUM_MODULES : key.rfind("mod", 0) == 0 ? patch::NUM_MODS : 8) ? n - 1 : -1;
 }
 inline std::string mid(char kind, int n, const char *part = "") {
   return std::string(1, kind) + (kind == 'v' ? (n ? "b" : "a") : std::to_string(n + 1)) + (*part ? "." : "") + part;
