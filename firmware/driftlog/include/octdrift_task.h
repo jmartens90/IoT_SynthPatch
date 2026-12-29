@@ -18,6 +18,7 @@
 #include "abtest.h"
 #include "keydrift.h"
 #include "octdrift.h"
+#include "quickcal.h"
 
 namespace octdrift {
 
@@ -31,6 +32,10 @@ const char *start(const Plan &c);  // "" = ok, else why not
 const char *tune();                  // both jacks at 0 V, to tune the oscillators to C4
 void stop();
 Status status();
+// v3.61 Quick Cal (quickcal.h). It uses the jacks and the tone meter too, so it lives here. stop() = cancel
+const char *quickStart();  // measure. Again = measure once more
+const char *quickApply();  // the suggested trims, and then it measures by itself what that did
+quickcal::Live quickLive();
 bool active();  // tuning or running: the jacks are not free
 
 struct Session {

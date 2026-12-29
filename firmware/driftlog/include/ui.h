@@ -23,6 +23,7 @@
 
 #include "canvas.h"
 #include "abtest.h"
+#include "quickcal.h"
 #include "octdrift.h"
 #include "oscmon.h"
 #include "patch.h"
@@ -133,6 +134,16 @@ class UiHost {
   virtual void setThermalCalc(int v) = 0;
   virtual bool thermalPlay() = 0;  // is the table also used when you just play?
   virtual void setThermalPlay(bool on) = 0;
+  // v3.61 Quick Cal and the trims (quickcal.h, thermalcal.h). octStop also stops Quick Cal
+  virtual quickcal::Live quickLive() = 0;
+  virtual std::string quickStart() = 0;
+  virtual std::string quickApply() = 0;
+  virtual thermal::Adjust thermalAdjust() = 0;
+  virtual void setThermalAdjust(const thermal::Adjust &a, const char *why) = 0;
+  virtual thermal::Slope thermalSlope(int osc) = 0;  // the numbers that count now: of the table, or adjusted
+  virtual bool canUndoAdjust() = 0;
+  virtual void undoAdjust() = 0;
+  virtual void voctSetOffset(int ch, float cents) = 0;
   virtual std::string octTune() = 0;
   virtual void octStop() = 0;
   virtual void toggleMute(int out) = 0;
@@ -344,7 +355,7 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift, KeyDrift, Thermal };
+  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift, KeyDrift, Thermal, Quick };
   void openTool(Tool t);  // from the web page
   // v3.23: straight to the home page of CV 1..8 (0..7). note = shown at the top for two seconds
   void showOutput(int cv, const std::string &note = "");
@@ -392,7 +403,7 @@ class Ui {
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
        *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
-       *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr;
+       *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr, *quick_ = nullptr;
   Page *outPages_[patch::NUM_MODULES] = {};
 };
 

@@ -560,7 +560,7 @@ browser remembers the layout of every patch.
 **v3.59:** thermal A/B validation (Menu > Tuning > Thermal A/B test, or web page Tools > Thermal A/B validation). Every one of the 88
 keys is played twice: raw, and then with the voltage the compensation asks for. Both are really measured.
   - Correction = -(error of the key + scale x octaves from C4 x (T - 23.5 C)) / 1200, plus the last raw C4 that was measured *before*
-    the note. The table is frozen: the test never changes it. The built-in one is docs/calibration/VCO_thermal_fit_20261228.csv.
+    the note. The table is frozen: the test never changes it. The built-in one is docs/calibration/Scale_AB_20261229.csv (3.59 and 3.60: VCO_thermal_fit_20261228.csv).
   - The corrected jack gets another voltage than the key's own, and there the VCO has a slightly different error. "Calculation" chooses
     the plain formula, "exact" (looks the error up at the voltage that is really sent) or "in turns" (4 sweeps with each).
   - Maths and state machine: include/thermal.h and include/abtest.h (tools/test_thermal.cpp, tools/test_abtest.cpp).
@@ -592,3 +592,17 @@ screen, WiFi and samples had pushed it out again. Now (1) a round skips what the
 the settings change; (2) what seldom runs is in functions of its own (`SELDOM`); (3) what is left is small enough for the internal RAM (`HOT`).
 To make room there, the modules, the screen's settings and its strip buffer moved to the PSRAM. A random test on the PC (notes, gates, buttons,
 patch changes) gave the same voltages as 3.60.1.
+
+**v3.61:** Quick Cal and scale trim (Menu > Tuning > Quick Cal / scale trim, or web page Tools). For when the SCALE screw of an
+oscillator was turned after the 88-key table was made.
+  - Measure: C4, C2 .. C7, C4, three times, on both oscillators at once, with the correction that is in use (45 seconds). The best
+    straight line through what is still wrong gives the new trim. "Use the suggestion" sets it and measures again, so you see what
+    it really did. Not a straight line? Then it says that a new 88-key test is needed.
+  - The layers: pitch offset, table (88 numbers), thermal scale, scale trim. The imported table never changes. Every table has its own
+    trims; a new table starts at 0. By hand: coarse and fine with the encoder, or type a number on the web page. It glides to the jack.
+  - Saved 5 seconds after the last change. Undo the last change, reset each part, list of changes in `/thermal_log.csv`,
+    `/thermal.csv?baked=1` = the table with the trims worked into it.
+  - An A/B test copies table and trims when it begins and never changes them. New CSV columns at the end: the trim and the four layers.
+  - Built-in table: Scale_AB_20261229.csv, after the screws were turned.
+  - Code: include/quickcal.h (tools/test_quickcal.cpp), thermal::Adjust in include/thermal.h, src/thermalcal.cpp, src/octdrift.cpp.
+  - Fixed: a V/oct page on the module that shows one of the modules 9 to 16 read outside its list (since 3.60).

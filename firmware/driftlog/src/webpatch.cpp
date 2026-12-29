@@ -37,6 +37,8 @@
 
 #include "modengine.h"
 #include "octdrift_task.h"
+#include <LittleFS.h>
+
 #include "thermalcal.h"
 #include "patchio.h"
 #include "patchpage.h"
@@ -321,7 +323,7 @@ static String thermalJson() {
   const abtest::Climate k = thermalcal::climate(NAN);
   auto two = [](const char *name, const float *v, int digits) { return ",\"" + String(name) + "\":[" + jnum(v[0], digits) + "," + jnum(v[1], digits) + "]"; };
   String j;
-  j.reserve(900);
+  j.reserve(1900);
   j = "{\"id\":\"" + String(thermal::idOf(cal).c_str()) + "\",\"test\":\"" + l.id + "\",\"ref\":" + String(cal.osc[0].refTemp, 2) + ",\"scale\":[" +
       String(cal.osc[0].scale, 6) + "," + String(cal.osc[1].scale, 6) + "],\"range\":[" + String(cal.trainLo, 2) + "," + String(cal.trainHi, 2) +
       "],\"old\":" + String((int)thermalcal::hasOld()) + ",\"play\":" + String((int)c.play) + ",\"calc\":" + String(c.turns ? 2 : c.opt.exact ? 1 : 0) +
@@ -332,20 +334,61 @@ static String thermalJson() {
   if (l.haveSweep)
     j += two("raw", l.rawRms, 2) + two("rms", l.compRms, 2) + two("p95", l.p95, 2) + two("max", l.max, 2) + two("better", l.better, 1) +
          two("betterc4", l.betterC4, 1) + two("span0", l.raw27, 2) + two("span1", l.comp27, 2);
-  return j + "}";
+  // v3.61 the trims, and Quick Cal
+  const thermal::Slope s[2] = {thermalcal::slope(0), thermalcal::slope(1)};
+  const quickcal::Live q = octdrift::quickLive();
+  auto duo = [](const char *name, double a, double b, int digits) { return ",\"" + String(name) + "\":[" + jnum(a, digits) + "," + jnum(b, digits) + "]"; };
+  const thermal::Adjust adj = thermalcal::adjust();
+  j += duo("trim", s[0].trim, s[1].trim, 2) + duo("coef", s[0].scale, s[1].scale, 4) + duo("reft", s[0].refTemp, s[1].refTemp, 1) +
+       duo("off", tuner::tuners[0].offsetVolts() * 1200, tuner::tuners[1].offsetVolts() * 1200, 1) + ",\"undo\":" + String((int)thermalcal::canUndo()) +
+       ",\"own\":" + String((int)!(std::isnan(adj.coef[0]) && std::isnan(adj.coef[1]) && std::isnan(adj.refTemp[0]) && std::isnan(adj.refTemp[1])));
+  j += ",\"q\":{\"phase\":" + String((int)q.phase) + ",\"done\":" + String(q.done) + ",\"all\":" + String(quickcal::PASSES * quickcal::STEPS) +
+       ",\"key\":" + String(q.key) + ",\"apply\":" + String((int)q.canApply()) + ",\"note\":\"" + q.note + "\"";
+  if (q.now[0].verdict != quickcal::Verdict::None) {
+    const quickcal::Result &a = q.now[0], &b = q.now[1];
+    j += duo("slope", a.slope, b.slope, 2) + duo("suggest", a.suggested, b.suggested, 2) + duo("rms", a.rms, b.rms, 2) + duo("pred", a.predicted, b.predicted, 2) +
+         duo("before", q.before[0], q.before[1], 2) + duo("promised", q.predicted[0], q.predicted[1], 2) + ",\"say\":[\"" + quickcal::text(a.verdict) +
+         "\",\"" + quickcal::text(b.verdict) + "\"],\"ct\":[";
+    for (int o = 0; o < 2; o++)
+      for (int n = 0; n < quickcal::NOTES; n++) j += String(n ? "," : o ? ",[" : "[") + jnum(q.now[o].ct[n], 2) + (n == quickcal::NOTES - 1 ? "]" : "");
+    j += "]";
+  }
+  return j + "}}";
 }
 static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
 // calc = 0 plain formula, 1 exact, 2 in turns; play, beyond, tau (s), limit (ct); do = restore | factory.
-// A table: the text of the CSV as the body, name = what to call it
+// A table: the text of the CSV as the body, name = what to call it, keep = 1: the trims stay
+// v3.61: osc = 1 or 2 with trim, coef, reft or off = a number ("" = back to that of the table);
+// do = quick | apply | cancel | undo
 static void setThermal() {
   std::string err;
   if (srv->hasArg("name")) {
     const String body = srv->arg("plain");
-    err = body.length() > 20000 ? "That file is too big for a table" : thermalcal::import(body.c_str(), srv->arg("name").c_str());
+    err = body.length() > 20000 ? "That file is too big for a table" : thermalcal::import(body.c_str(), srv->arg("name").c_str(), srv->arg("keep") == "1");
   } else if (srv->arg("do") == "restore") {
     err = thermalcal::restore();
   } else if (srv->arg("do") == "factory") {
     err = thermalcal::factory();
+  } else if (srv->arg("do") == "quick") {
+    err = octdrift::quickStart();
+    delay(60);  // the control task does it: then the answer shows it
+  } else if (srv->arg("do") == "apply") {
+    err = octdrift::quickApply();
+    delay(60);
+  } else if (srv->arg("do") == "cancel") {
+    if (octdrift::quickLive().busy()) octdrift::stop();  // (never a drift test)
+    delay(60);
+  } else if (srv->arg("do") == "undo") {
+    thermalcal::undoAdjust();
+  } else if (srv->hasArg("osc")) {
+    const int o = srv->arg("osc") == "2";
+    thermal::Adjust a = thermalcal::adjust();
+    auto num = [](const char *n, float &v) {
+      if (srv->hasArg(n)) v = srv->arg(n).length() ? srv->arg(n).toFloat() : NAN;
+    };
+    num("trim", a.trim[o]), num("coef", a.coef[o]), num("reft", a.refTemp[o]);  // (no trim = 0, see Adjust::limit)
+    thermalcal::setAdjust(a, "by hand");
+    if (srv->hasArg("off")) tuner::tuners[o].setOffset(srv->arg("off").toFloat());
   } else {
     thermalcal::Settings c = thermalcal::settings();
     if (srv->hasArg("play")) c.play = srv->arg("play") == "1";
@@ -361,6 +404,10 @@ static void setThermal() {
 static void thermalCsv() {
   static thermal::Cal &cal = inPsram<thermal::Cal>();
   thermalcal::get(cal);
+  if (srv->arg("baked") == "1") {  // v3.61: with the trims worked into the 88 numbers
+    snprintf(cal.name, sizeof cal.name, "with-trim");
+    thermal::bake(cal, thermalcal::adjust());
+  }
   String text = thermal::CSV_HEAD;
   text.reserve(6000);
   for (int i = 0; i < thermal::KEYS; i++) text += thermal::csvLine(cal, i).c_str();
@@ -368,10 +415,24 @@ static void thermalCsv() {
   srv->send(200, "text/csv", text);
 }
 
+// v3.61: every change of a trim or a table, with the time
+static void thermalLog() {
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"calibration_changes.csv\"");
+  srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  srv->send(200, "text/csv", thermalcal::LOG_HEAD);
+  char b[512];
+  for (const char *path : {thermalcal::LOG_OLD, thermalcal::LOG}) {
+    if (!LittleFS.exists(path)) continue;
+    File f = LittleFS.open(path, FILE_READ);
+    for (int n; f && (n = f.read((uint8_t *)b, sizeof b)) > 0;) srv->sendContent(b, n);
+  }
+  srv->sendContent("");
+}
+
 static void sendOct() {
   const octdrift::Status s = octdrift::status();
   String j;
-  j.reserve(3400);
+  j.reserve(4600);
   j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
       ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
       ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
@@ -1116,6 +1177,7 @@ void begin(WebServer &server) {
   server.on("/api/thermal", HTTP_GET, sendThermal);
   server.on("/api/thermal", HTTP_POST, setThermal);
   server.on("/thermal.csv", thermalCsv);
+  server.on("/thermal_log.csv", thermalLog);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
@@ -1147,7 +1209,7 @@ void begin(WebServer &server) {
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
     if (octdrift::active() && srv->arg("monitor") != "1" && !srv->arg("octdrift").toInt())
       return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
-    ui_task::requestTool(srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    ui_task::requestTool(srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

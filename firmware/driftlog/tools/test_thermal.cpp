@@ -9,7 +9,7 @@ static bool near(double a, double b, double e) { return std::fabs(a - b) < e; }
 int main() {
   static Cal c;
   builtin(c);
-  CHECK(!*check(c) && c.osc[0].error[0] == 11.7336f && near(c.osc[1].error[87], -32.9213, 1e-3) && c.osc[1].error[39] == 0);
+  CHECK(!*check(c) && c.osc[0].error[0] == -4.61211f && near(c.osc[1].error[87], -8.78986, 1e-3) && c.osc[1].error[39] == 0);
   const Options opt;
 
   // C4 never gets table or temperature, only the reference
@@ -17,19 +17,19 @@ int main() {
   CHECK(r.fixed == 0 && r.thermal == 0 && near(r.volts(), -30 / 1200.0, 1e-7) && r.extrapolated && !r.edge);
   // Too high = less voltage. A0 at 18.5: table + -3.716761 * -3.25 * -5
   r = correct(c, opt, 0, 21, 18.5f, 0);
-  CHECK(near(r.thermal, -3.716761 * -3.25 * -5, 1e-3) && near(r.total, -(11.7336 - 60.397), 1e-2));
+  CHECK(near(r.thermal, -3.716761 * -3.25 * -5, 1e-3) && near(r.total, -(-4.61211 - 60.397), 1e-2));
   r = correct(c, opt, 1, 108, 23.5f, NAN);
-  CHECK(r.noReference && !r.extrapolated && near(r.volts(), 32.9213 / 1200, 1e-5));
+  CHECK(r.noReference && !r.extrapolated && near(r.volts(), 8.78986 / 1200, 1e-5));
   // between two keys, outside the piano, without a temperature, over the limit, at the edge
   const float a = correct(c, opt, 0, 70, 24, 0).total, b = correct(c, opt, 0, 71, 24, 0).total;
   CHECK(near(correct(c, opt, 0, 70.5f, 24, 0).total, (a + b) / 2, 1e-3));
   CHECK(correct(c, opt, 0, 20.5f, 24, 0).total == 0 && correct(c, opt, 0, 109, 24, 0).total == 0 && correct(c, opt, 2, 60, 24, 5).total == 0);
   r = correct(c, opt, 0, 21, NAN, 0);
-  CHECK(r.noTemp && r.thermal == 0 && std::isnan(r.used) && near(r.total, -11.7336, 1e-3));
+  CHECK(r.noTemp && r.thermal == 0 && std::isnan(r.used) && near(r.total, 4.61211, 1e-3));
   Options o2;
   o2.limitCt = 20;
   r = correct(c, o2, 0, 21, 10, 0);
-  CHECK(r.clipped && r.total == 20 && near(r.predicted(), 11.7336 - 163.07, 0.1));
+  CHECK(r.clipped && r.total == 20 && near(r.predicted(), -4.61211 - 163.07, 0.1));
   o2 = Options(), o2.beyond = false;
   r = correct(c, o2, 0, 21, 10, 0);
   CHECK(r.edge && r.extrapolated && r.used == c.trainLo);
@@ -65,9 +65,9 @@ int main() {
   refuse(text.substr(0, text.rfind("108,")), "1 of the 88");
   refuse(swap("22,A#0", "21,A#0"), "twice");
   refuse(swap("22,A#0", "20,A#0"), "21 to 108");
-  refuse(swap("11.7336", "nan"), "not a number");
-  refuse(swap("11.7336", ""), "not a number");
-  refuse(swap("11.7336", "1e9"), "300 cents");
+  refuse(swap("-4.61211", "nan"), "not a number");
+  refuse(swap("-4.61211", ""), "not a number");
+  refuse(swap("-4.61211", "1e9"), "300 cents");
   refuse(swap("60,C4,23.5,0,", "60,C4,23.5,3,"), "C4 itself");
   refuse(swap("60,C4,23.5", "60,C4,23"), "every line");
   refuse(swap("vco2_error_ct", "x"), "missing");
@@ -76,7 +76,7 @@ int main() {
   std::string nl;
   for (char ch : text) nl += ch == ',' ? ';' : ch == '.' ? ',' : ch;
   for (size_t p = 0; (p = nl.find('\n', p)) != std::string::npos; p += 2) nl.insert(p, "\r");
-  CHECK(parse(("\xEF\xBB\xBF" + nl).c_str(), "nl", d).empty() && near(d.osc[0].error[0], 11.7336, 1e-5));
+  CHECK(parse(("\xEF\xBB\xBF" + nl).c_str(), "nl", d).empty() && near(d.osc[0].error[0], -4.61211, 1e-5));
   d.osc[0].error[3] += 1;
   CHECK(*check(d));
 

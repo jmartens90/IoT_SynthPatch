@@ -46,7 +46,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.60.2";
+const char *FW_VERSION = "driftlog-3.61";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -144,6 +144,7 @@ static void controlTask(void *) {
       if (ch == 0) digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));  // 0.5 Hz blink = alive
     }
 
+    thermalcal::poll();
     if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
 
     if (millis() - lastShtMs >= 2000) {

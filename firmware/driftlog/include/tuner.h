@@ -93,6 +93,7 @@ class Tuner {
   // false = no signal. offsetVolts() is read by the engine (MIDI / sequencer on this jack).
   bool recenter(const freq::Reading &r);
   void resetOffset();
+  void setOffset(float cents);  // v3.61 by hand. Saved when the knob has stopped turning
   float offsetVolts();
   // v3.28.4: whole octaves (1 V each) added to what MIDI or a sequencer plays on this jack. It belongs
   // to the oscillator that is plugged in, not to the patch, so it stays when another patch is loaded.
@@ -138,6 +139,7 @@ class Tuner {
  private:
   void save();
   OscMon mon_;
+  uint32_t offSaveMs_ = 0;  // the offset changed then, 0 = saved
   uint32_t monSaveMs_ = 0;  // when its settings changed, 0 = saved
   void apply();
   void settingChanged();

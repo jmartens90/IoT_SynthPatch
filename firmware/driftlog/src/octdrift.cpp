@@ -22,7 +22,7 @@ static constexpr const char *RUN_FILE = "/multi/run";
 static constexpr uint32_t TUNE_MAX_MS = 60 * 60000UL;  // forgotten: give the jacks back after an hour
 static constexpr uint32_t CLOCK_OK = 1700000000;
 
-enum class Ask : uint8_t { None, Start, Tune, Stop };
+enum class Ask : uint8_t { None, Start, Tune, Stop, Quick, Apply };
 
 // Everything the control task needs, in the PSRAM
 struct Test {
@@ -36,6 +36,9 @@ struct Test {
   abtest::Sweep abLast;
   abtest::Head abHead;
   abtest::Live live;
+  quickcal::Runner quick;        // v3.61
+  quickcal::Live ql;
+  thermal::Adjust qAdj;          // what it was measured with
   uint32_t checkMs = 0;          // when C4 was last checked
   bool checked = false;          // since the test (re)started
   bool nextDown = false, keyOnFlash = false;
@@ -298,6 +301,7 @@ static bool markAb(uint32_t kind) {
 static void leave(const char *why) {
   t().run.stop();
   t().keyRun.stop();
+  t().quick.stop();
   const bool part = t().ab.cut(millis());  // half a validation sweep is worth keeping, marked
   freq::toneStop();
   if (state == State::Running) {
@@ -318,6 +322,7 @@ static void leave(const char *why) {
   t().st.state = State::Off;
   t().st.step = -1;
   t().st.note = why;
+  if (t().ql.busy()) t().ql.phase = quickcal::Phase::Failed, t().ql.note = why;  // cancelled, or the switch was turned
 }
 
 // The results of a sweep, for the screen and the web page
@@ -537,6 +542,7 @@ void begin() {
 const char *tune() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running";
+  if (state == State::Quick) return "Quick Cal is measuring";
   Guard lk;
   ask = Ask::Tune;
   return "";
@@ -544,6 +550,7 @@ const char *tune() {
 const char *start(const Plan &c) {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running already";
+  if (state == State::Quick) return "Quick Cal is measuring";
   if (now() < CLOCK_OK) return "No clock yet: it needs WiFi once";
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < 100 * 1024) return "The memory is full: delete an old test";
   if (c.keys && roomFor(datalog::sdPresent()) < needs(checked(c)))
@@ -552,6 +559,32 @@ const char *start(const Plan &c) {
   askCfg = checked(c);
   ask = Ask::Start;
   return "";
+}
+const char *quickStart() {
+  if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
+  if (state == State::Running) return "A drift test is running";
+  if (std::isnan(thermalcal::climate(NAN).filteredC)) return "No temperature: the sensor does not answer";
+  Guard lk;
+  if (t().ql.busy()) return "It is measuring already";
+  ask = Ask::Quick;
+  return "";
+}
+const char *quickApply() {
+  if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
+  if (state == State::Running) return "A drift test is running";
+  const thermal::Adjust a = thermalcal::adjust();
+  static thermal::Cal &now = inPsram<thermal::Cal>();
+  Guard lk;
+  float trim[2];
+  thermalcal::frozen(now, trim);
+  if (!t().ql.canApply()) return "Measure first";
+  if (!(a == t().qAdj) || now.sum != t().quick.model.cal.sum) return "The calibration changed since: measure again";
+  ask = Ask::Apply;
+  return "";
+}
+quickcal::Live quickLive() {
+  Guard lk;
+  return t().ql;
 }
 void stop() {
   Guard lk;
@@ -579,7 +612,7 @@ static void startNow(const Plan &c) {
     const thermalcal::Settings s = thermalcal::settings();
     h.magic = abtest::HEAD;
     a.base = h;
-    thermalcal::get(a.setup.cal);
+    thermalcal::frozen(a.setup.cal, a.setup.trim);
     a.setup.opt = s.opt, a.setup.tauS = s.tauS, a.setup.turns = s.turns;
     ok = append(pathOf(h.session, Kind::Ab), &a, sizeof a, sd);
     thermalcal::smoothing(s.tauS);
@@ -600,6 +633,45 @@ static void startNow(const Plan &c) {
   enter(State::Running);
 }
 
+// ---------------------------------------------------------------- Quick Cal (v3.61)
+static void quickNow(bool apply) {
+  Test &x = t();
+  quickcal::Live l = quickLive();
+  if (apply) {
+    thermal::Adjust a = thermalcal::adjust();
+    for (int o = 0; o < OSCS; o++) {
+      l.before[o] = l.now[o].rms, l.predicted[o] = NAN;
+      if (l.now[o].wantsChange()) a.trim[o] = (float)l.now[o].suggested, l.predicted[o] = l.now[o].predicted;
+    }
+    thermalcal::setAdjust(a, "quick cal", true);
+  } else {
+    l = quickcal::Live();
+  }
+  x.qAdj = thermalcal::adjust();
+  thermalcal::frozen(x.quick.model.cal, x.quick.model.trim);
+  x.quick.model.opt = thermalcal::settings().opt;
+  for (int o = 0; o < OSCS; o++) l.trim[o] = x.quick.model.trim[o];
+  l.phase = apply ? quickcal::Phase::Verifying : quickcal::Phase::Measuring;
+  l.done = 0, l.note = "";
+  enter(State::Quick);
+  x.quick.start(millis());
+  Guard lk;
+  x.ql = l;
+}
+static void quickReady() {
+  Test &x = t();
+  const quickcal::Result &a = x.quick.result(0), &b = x.quick.result(1);
+  {
+    Guard lk;
+    quickcal::Live &l = x.ql;
+    l.now[0] = a, l.now[1] = b;
+    // (after Apply too: if it is still off, the new suggestion can be applied again)
+    l.phase = !a.usable() && !b.usable() ? quickcal::Phase::Failed
+              : l.phase == quickcal::Phase::Verifying ? quickcal::Phase::Verified : quickcal::Phase::Suggest;
+  }
+  leave("");
+}
+
 // ---------------------------------------------------------------- from the control task
 bool poll(bool climateOk, float tempC, float rh) {
   Test &x = t();
@@ -613,6 +685,7 @@ bool poll(bool climateOk, float tempC, float rh) {
   if (a == Ask::Stop && state != State::Off) leave("Stopped");
   if (a == Ask::Tune && state != State::Running) enter(State::Tuning), x.tuneMs = millis();
   if (a == Ask::Start && state != State::Running) startNow(c);
+  if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick) quickNow(a == Ask::Apply);
   const uint32_t ms = millis();
   if (state == State::Off) return false;
 
@@ -751,7 +824,39 @@ bool poll(bool climateOk, float tempC, float rh) {
       }
     }
   }
-  const bool sweeping = x.run.running() || kr.running() || ab.running();
+  // --- or Quick Cal
+  quickcal::Runner &q = x.quick;
+  if (q.wantsNote()) {
+    float v[OSCS], hint[OSCS];
+    uint16_t dac[OSCS];
+    bool clip[OSCS];
+    uint32_t seq[OSCS];
+    for (int o = 0; o < OSCS; o++) hint[o] = r[o].valid ? r[o].hz : 0;
+    q.prepare(thermalcal::climate(rh).filteredC, hint, v);
+    for (int o = 0; o < OSCS; o++) {
+      tuner::tuners[o].hold(v[o], false);
+      const voctcode::Code code = voct::codeFor(o, v[o]);
+      dac[o] = code.code();
+      clip[o] = code.clip() != 0;
+      seq[o] = freq::latestFast(o).seq;
+    }
+    q.began(seq, dac, clip, ms);
+  }
+  if (q.running()) {
+    for (int o = 0; o < OSCS; o++) {
+      tonemeter::Point p[8];
+      const int n = freq::tonePoints(o, p, 8);
+      for (int i = 0; i < n; i++) q.add(o, p[i], ms);
+      double hz;
+      if (q.wantsMeter(o, ms, hz)) freq::toneStart(o, hz);
+      q.rough(o, r[o].seq, r[o].valid, r[o].hz, r[o].vpp);
+    }
+    if (q.tick(ms)) {
+      quickReady();
+      return true;
+    }
+  }
+  const bool sweeping = x.run.running() || kr.running() || ab.running() || q.running();
   // Back at C4: 3 seconds until the 1 s readings are clean again
   const bool after = x.sweptBefore && !sweeping && ms - x.sweepEndMs < 3000;
 
@@ -802,6 +907,7 @@ bool poll(bool climateOk, float tempC, float rh) {
       x.live.checking = ab.running() && !ab.sweeping();
       x.live.comp = ab.running() && ab.way() == abtest::COMP;
     }
+    if (q.running()) x.ql.done = q.done(), x.ql.key = q.key();
     x.st.climateOk = climateOk;
     x.st.tempC = tempC;
     x.st.rh = rh;

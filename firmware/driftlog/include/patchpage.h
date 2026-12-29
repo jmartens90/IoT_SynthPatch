@@ -1382,7 +1382,7 @@ function drawCards(){if(!PL)return;const by={},put=(it,h)=>{const g=groupOf(it);
  $('plist').innerHTML=groupsOf().filter(g=>catFilter=='All'?by[g]||(sortBy=='style'&&g!=NOSTY):g==catFilter).map(g=>{const s=sortBy=='style'&&STY.find(x=>x.name==g);
   return `<div class="grp-h">${g}</div>${s?cableList(s):''}${by[g]?`<div class="cards">${by[g].join('')}</div>`:`<p class="hint">${g=='Tuning'?'No patches: these cables are for the <a href="#tools">Tools</a> tab.':'no patches here yet'}</p>`}`;}).join('');}
 // ---------------------------------------------------------------- v3.41 the Tools tab
-function drawTools(){$('toolcards').innerHTML=monCard()+thCard()+octCard()+calCard()+sweepCard();drawMon();drawDrift();}
+function drawTools(){$('toolcards').innerHTML=monCard()+qcCard()+thCard()+octCard()+calCard()+sweepCard();drawMon();drawDrift();}
 // v3.47 the multi-octave drift test
 let OD=null;
 const OCTN=['C4','C2','C3','C4','C5','C6','C7','C4'];
@@ -1391,8 +1391,34 @@ function octCard(){return `<div class="card" style="grid-column:1/-1"><h3>Drift 
 const hm=s=>String(Math.floor(s/3600)).padStart(2,'0')+':'+String(Math.floor(s/60)%60).padStart(2,'0'),ct2=v=>v==null?'&ndash;':(v>0?'+':'')+v.toFixed(2);
 // v3.59 the thermal validation. Its state is OD too (it is the third kind of drift test), OD.th = the live numbers and the table
 let thForm='';
+// v3.61 Quick Cal and the trims. Its state is in OD.th too: q = the measuring, trim, coef, reft and off = the numbers per oscillator
+function qcCard(){return `<div class="card" style="grid-column:1/-1"><h3>Quick Cal and scale trim</h3><p>Did you turn the SCALE screw of an oscillator? This plays C2 to C7 a few times, measures what is still wrong, and suggests how much wider or narrower the octaves must get. The 88 numbers of the table stay as they are. It takes about 45 seconds.</p><p class="hint"><b>Patch it:</b> V/oct to the oscillators, their sound straight to IN L and R, a square wave is the steadiest. SW3 at &minus;5..+5 V.</p><div id="qcHead"></div><div id="qcOut"></div></div>`;}
+let qcForm='';
+function drawQc(){const o=OD,t=o.th;if(!t||!t.q||!$('qcOut'))return;const q=t.q,busy=q.phase==1||q.phase==3,run=o.state==2;
+ const f=[busy,run,q.apply,t.undo,t.old,t.id,t.own,t.play].join();
+ const td=(a,u='')=>a.map(v=>`<td>${v==null?'&ndash;':v+u}</td>`).join(''),pm=a=>a.map(v=>v==null?null:(v>0?'+':'')+v.toFixed(2));
+ let h='';
+ if(busy)h=`<p><b>${q.phase==3?'Checking the new trim':'Measuring'}</b>: ${keyName(q.key)}, ${q.done+1} of ${q.all}</p><progress max="${q.all}" value="${q.done}" style="width:100%"></progress>`;
+ else if(q.slope){const c=q.phase==4;h=`<div style="overflow-x:auto"><table><tr class="hint"><td>${c?'after the change':'measured'}</td><td>VCO 1</td><td>VCO 2</td></tr><tr><td>Off per octave</td>${td(pm(q.slope),' ct')}</tr>${c?`<tr><td>Error before (RMS)</td>${td(q.before,' ct')}</tr><tr><td>Expected</td>${td(q.promised,' ct')}</tr><tr><td><b>Measured now</b></td>${td(q.rms,' ct')}</tr>`:`<tr><td>Error now (RMS)</td>${td(q.rms,' ct')}</tr>`}${q.apply?`<tr><td><b>Suggested trim</b></td>${td(pm(q.suggest),' ct/oct')}</tr><tr><td>Expected error with that</td>${td(q.pred,' ct')}</tr>`:''}<tr><td>Result</td>${td(q.say)}</tr></table>
+  <table><tr class="hint"><td>still off, ct</td>${['C2','C3','C4','C5','C6','C7'].map(n=>`<td>${n}</td>`).join('')}</tr>${q.ct.map((r,i)=>`<tr><td>VCO ${i+1}</td>${td(pm(r))}</tr>`).join('')}</table></div>`;}
+ if(q.note)h+=`<p class="bad">${q.note}</p>`;
+ $('qcHead').innerHTML=h;
+ // The fields are only drawn again when something else changes them, so typing isn't disturbed
+ if(qcForm===f&&$('qcBtns')){qcVals();return;}qcForm=f;
+ const inp=(k,i,st,lo,hi)=>`<td><input type="number" data-qc="${k}${i}" step="${st}" min="${lo}" max="${hi}" style="width:92px" onchange="qcSet(${i},'${k}',this.value)"></td>`;
+ const row=(n,k,st,lo,hi)=>`<tr><td>${n}</td>${[0,1].map(i=>inp(k,i,st,lo,hi)).join('')}</tr>`;
+ $('qcOut').innerHTML=`<div class="btns" id="qcBtns">${busy?'<button class="bad" onclick="thSet(\'do=cancel\')">Stop</button>':run?'<span class="hint">A drift test is running. Stop that one first to measure.</span>':`<button class="pri" onclick="thSet('do=quick')">${q.slope?'Measure again':'Measure'}</button>${q.apply?'<button class="pri" onclick="thSet(\'do=apply\')">Use the suggestion and check it</button>':''}`}${busy?'':'<button onclick="openOct(4)">Open on the module</button>'}</div>
+  ${busy?'':`<div class="row"><label><input type="checkbox" style="width:auto;min-width:0"${t.play?' checked':''} onchange="thSet('play='+ +this.checked)"> <b>Correct while playing</b> (MIDI and sequencers). Off = all this only counts in the tests</label></div>
+  <div style="overflow-x:auto"><table><tr class="hint"><td></td><td>VCO 1</td><td>VCO 2</td></tr>${row('Scale trim, ct per octave','trim',.01,-30,30)}<tr class="hint"><td>that gives at C2 / C6 / C8</td><td id="qcE0"></td><td id="qcE1"></td></tr>${row('Pitch offset, ct','off',.1,-100,100)}${row('Thermal scale, ct per octave per &deg;C','coef',.01,-10,10)}${row('Table made at, &deg;C','reft',.1,5,45)}</table></div>
+  <div class="btns">${t.undo?'<button onclick="thSet(\'do=undo\')">Undo the last change</button>':''}<button onclick="qcZero()">Trims to 0</button>${t.own?'<button onclick="qcTemp()">Thermal numbers as in the table</button>':''}<a href="/thermal.csv?baked=1"><button>&#8595; Table with the trims in it</button></a><a href="/thermal_log.csv"><button>&#8595; List of changes</button></a></div>
+  <p class="hint">+ makes the octaves wider. The pitch offset always counts, the others only with Correct while playing on. You hear a change at once, and it is saved by itself after 5 seconds. An A/B test keeps the numbers it began with. If you import a table with the trims in it, they go to 0 by themselves.</p>`}`;qcVals();}
+function qcVals(){const t=OD.th;for(const e of document.querySelectorAll('[data-qc]'))if(e!==document.activeElement){const k=e.dataset.qc;e.value=t[k.slice(0,-1)][+k.slice(-1)];}
+ for(const i of [0,1])if($('qcE'+i))$('qcE'+i).textContent=[-2,2,4].map(x=>(x*t.trim[i]>0?'+':'')+(x*t.trim[i]).toFixed(1)).join(' / ')+' ct';}
+const qcSet=(i,k,v)=>{if(v===''||isNaN(v))return qcVals();return thPost('osc='+(i+1)+'&'+k+'='+(+v));};
+async function qcZero(){await thPost('osc=1&trim=0');await thPost('osc=2&trim=0');}
+async function qcTemp(){await thPost('osc=1&coef=&reft=');await thPost('osc=2&coef=&reft=');}
 function thCard(){return `<div class="card" style="grid-column:1/-1"><h3>Thermal A/B validation</h3><p>Plays all 88 keys and measures every one twice: <b>raw</b>, and then with the voltage <b>corrected</b> for temperature. So you see how well the correction really works, also in a room that is colder than where the table was made. One sweep takes about 6 minutes, a day fills about 2 MB.</p><p class="hint"><b>Patch it:</b> V/oct to the oscillators, their sound straight to IN L and R, a square wave is the steadiest. SW3 at &minus;5..+5 V. First tune both to C4 at 0 V, then leave the knobs alone. After a power cut it goes on by itself, with the table it began with.</p><div id="thOut"></div></div>`;}
-function drawTh(){const o=OD,t=o.th;if(!t||!$('thOut'))return;const run=o.state==2,mine=run&&o.ab,f=[o.state,o.ab,t.id,t.old].join();
+function drawTh(){drawQc();const o=OD,t=o.th;if(!t||!$('thOut'))return;const run=o.state==2,mine=run&&o.ab,f=[o.state,o.ab,t.id,t.old].join();
  if(thForm!==f||!$('thHead')){thForm=f;const op=(l,v)=>l.map((n,i)=>`<option value="${i}"${i==v?' selected':''}>${n}</option>`).join('');
   $('thOut').innerHTML=`<div id="thHead"></div>${run?'':`<div class="row">every <input id="thI" type="number" min="4" max="60" value="${o.ab?o.interval/60:10}" style="width:64px"> min &nbsp; for <input id="thH" type="number" min="0" max="336" value="${o.ab?o.duration/3600:48}" style="width:64px"> hours <span class="hint">0 = until you stop it</span> &nbsp; calculation <select id="thC" onchange="thSet('calc='+this.value)">${op(['plain formula','exact','in turns'],t.calc)}</select></div>
   <p class="hint"><b>Exact</b> uses the same table, but looks the error up at the voltage the jack really gets. That only matters when it is several degrees colder or warmer. <b>In turns</b> does four sweeps with one and four with the other, so one test compares both.</p>`}
@@ -1409,7 +1435,7 @@ function drawTh(){const o=OD,t=o.th;if(!t||!$('thOut'))return;const run=o.state=
  const tr=(n,a,u=' ct')=>a?`<tr><td>${n}</td>${a.map(v=>`<td>${v==null?'&ndash;':v+u}</td>`).join('')}</tr>`:'';
  $('thTab').innerHTML=o.ab&&(t.raw||t.c4raw)?`<div style="overflow-x:auto"><table><tr class="hint"><td>last sweep</td><td>VCO 1</td><td>VCO 2</td></tr>${tr('Raw error (RMS)',t.raw)}${tr('Corrected error (RMS)',t.rms)}${tr('95 % of the keys within',t.p95)}${tr('Largest error',t.max)}${tr('Better by',t.better,' %')}${tr('Better than only keeping C4 in tune',t.betterc4,' %')}${tr('C2 to C7, raw',t.span0)}${tr('C2 to C7, corrected',t.span1)}${tr('C4 now, raw',t.c4raw)}${tr('C4 now, corrected',t.c4comp)}<tr><td>Good pairs in this test</td>${[0,1].map(i=>`<td>${o.good[i]} of ${o.good[i]+o.bad[i]}</td>`).join('')}</tr></table></div><p class="hint">${o.took?'One sweep takes '+Math.floor(o.took/60)+':'+String(o.took%60).padStart(2,'0')+'. ':''}Saved: ${(o.kb/1024).toFixed(1)} MB on the ${o.sd?'SD card':'flash'}.</p>`:'';}
 const thStart=()=>octDo(`start&keys=2&interval=${+$('thI').value||10}&hours=${+$('thH').value||0}`);
-async function thPost(q,body){const r=await fetch('/api/thermal?'+q,{method:'POST',headers:{'Content-Type':'text/plain'},body:body||''});if(!r.ok)return toast(await r.text());OD.th=await r.json();thForm='';drawTh();const d=$('thOut').querySelector('details');if(d&&!q.startsWith('calc'))d.open=true;return 1;}
+async function thPost(q,body){const r=await fetch('/api/thermal?'+q,{method:'POST',headers:{'Content-Type':'text/plain'},body:body||''});if(!r.ok)return toast(await r.text());const wasOpen=$('thOut').querySelector('details[open]');OD.th=await r.json();thForm='';drawTh();const d=$('thOut').querySelector('details');if(d&&wasOpen)d.open=true;if([1,3].includes(OD.th.q.phase)){clearTimeout(monT);monT=setTimeout(monPoll,1000);}return 1;}
 const thSet=q=>thPost(q);
 async function thImport(e){const f=e.files[0];e.value='';if(f&&await thPost('name='+encodeURIComponent(f.name.replace(/\.csv$/i,'').slice(0,23)),await f.text()))toast('This table is in use now');}
 async function thGraph(){const s=OD.valid[OD.valid.length-1];$('octSes').value=s;octLinks();await graphLoad();$('octG').scrollIntoView({behavior:'smooth'});}
@@ -1520,7 +1546,7 @@ async function octDo(q){const r=await fetch('/api/octdrift?do='+q,{method:'POST'
 const octStart=()=>octDo(`start&keys=${$('octK').value}&interval=${+$('octI').value||5}&hours=${+$('octH').value||0}&settle=${+$('octS').value||500}`);
 function octStop(){if(OD.state!=2||confirm('Stop the drift test? What is measured stays.'))octDo('stop');}
 function octDel(){const s=$('octSes').value;if(s[0]=='a')return toast('Choose one test');if(confirm('Delete this drift test from the module? Download it first if you want to keep it.'))octDo('delete&session='+s);}
-async function openOct(n){const k=$('octK')?$('octK').value=='1':OD.keys;if(await post('/api/calibrate?octdrift='+(n||(k?2:1))))toast('Look at the module: the drift test is open on its screen');}
+async function openOct(n){const k=$('octK')?$('octK').value=='1':OD.keys;if(await post('/api/calibrate?octdrift='+(n||(k?2:1))))toast('Look at the module: it is open on its screen');}
 function calCard(){return `<div class="card"><h3>VCO calibration</h3><p>Measures how well an oscillator follows 1 V/oct and tells you which trimmer to turn.</p><p class="hint"><b>Patch it:</b> V/oct out to the oscillator, its audio to the input that belongs to it. Let it warm up for half an hour first. The CV outs go to 0 V while it runs.</p>
   <div class="btns"><button class="pri" onclick="openCal()">Open on the module</button></div></div>`;}
 async function openCal(){if(await post('/api/calibrate'))toast('Look at the module: calibration is open on its screen');}
@@ -1536,7 +1562,7 @@ function drawMon(){if(!MO||!$('monOn'))return;$('monOn').innerHTML=['Off','On'].
  $('monOut').innerHTML=MO.on?`<table><tr class="hint"><td></td><td>note</td><td>off</td><td>drift</td><td>lowest / highest</td><td>stable for</td></tr>${MO.osc.map((m,i)=>`<tr${m.state==3?'':' class="hint"'}><td>Oscillator ${i+1}</td>`+(m.started?`<td><b>${note(m.note)}</b></td><td class="${m.warn?'bad':''}">${ctS(m.dev)} ct</td><td>${ctS(m.drift)} ct</td><td>${ctS(m.low)} / ${ctS(m.high)}</td><td>${m.state==3?durS(m.seconds):m.state==2?'waits for 5 s on one note':'no signal'}</td></tr>`:`<td colspan="5">${m.state==1?'no signal':'waits for 5 s on one note'}</td></tr>`)).join('')}</table>`:'';}
 async function setMon(q){const r=await fetch('/api/monitor?'+q,{method:'POST'});if(!r.ok)return toast(await r.text());MO=await r.json();drawMon();}
 // Only while this tab is open, and slowly: every request costs WiFi traffic
-async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();OD=await (await fetch('/api/octdrift')).json();drawDrift();}catch(e){}}monT=setTimeout(monPoll,5000);}
+async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();OD=await (await fetch('/api/octdrift')).json();drawDrift();}catch(e){}}monT=setTimeout(monPoll,OD&&OD.th&&OD.th.q&&[1,3].includes(OD.th.q.phase)?1500:5000);}
 let monWas=[0,0];
 function monWarn(l){if(!l)return;l.forEach(([w,n,d],i)=>{if(w&&!monWas[i])toast(`Oscillator ${i+1} is out of tune: ${note(n)} ${ctS(d)} ct`);monWas[i]=w;});}
 async function openMon(){if(await post('/api/calibrate?monitor=1'))toast('Look at the module: the oscillator monitor is open on its screen');}

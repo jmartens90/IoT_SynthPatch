@@ -200,6 +200,15 @@ class FirmwareHost : public UiHost {
     s.play = on;
     thermalcal::set(s);
   }
+  quickcal::Live quickLive() override { return octdrift::quickLive(); }
+  std::string quickStart() override { return octdrift::quickStart(); }
+  std::string quickApply() override { return octdrift::quickApply(); }
+  thermal::Adjust thermalAdjust() override { return thermalcal::adjust(); }
+  void setThermalAdjust(const thermal::Adjust &a, const char *why) override { thermalcal::setAdjust(a, why); }
+  thermal::Slope thermalSlope(int o) override { return thermalcal::slope(o); }
+  bool canUndoAdjust() override { return thermalcal::canUndo(); }
+  void undoAdjust() override { thermalcal::undoAdjust(); }
+  void voctSetOffset(int ch, float cents) override { tuner::tuners[ch].setOffset(cents); }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }

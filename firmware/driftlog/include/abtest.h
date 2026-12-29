@@ -39,7 +39,9 @@ struct Setup {  // what the whole test keeps using, whatever is imported or swit
   thermal::Options opt;
   float tauS;
   uint8_t turns;  // 1 = four sweeps with the plain formula, four with the exact one, and so on (thermal.h)
-  uint8_t spare[15];
+  uint8_t spare[3];
+  float trim[OSCS];  // v3.61 the scale trim, ct per octave (older files have 0 here, and that is right)
+  uint8_t spare2[4];
 };
 struct Head {
   octdrift::FileHead base;  // its magic is HEAD
@@ -84,7 +86,7 @@ inline double errorOf(const Point &p, int key) { return p.hz > 0 ? 1200.0 * std:
 inline thermal::Correction correctionOf(const Place &p, const Setup &s, int o, int key) {
   thermal::Options opt = s.opt;
   opt.exact = p.flags & flag::EXACT;
-  return thermal::correct(s.cal, opt, o, key, p.usedC, p.refCt[o]);
+  return thermal::correct(s.cal, opt, o, key, p.usedC, p.refCt[o], s.trim[o]);
 }
 inline bool done(const Place &p) { return p.flags & flag::DONE; }
 inline bool pairOk(const Place &p, int o) {  // both measurements are good, and B really had a reference
@@ -198,7 +200,7 @@ inline int graphLine(char *out, int size, const Sweep &w, int o, int way) {
 }
 
 // ---- CSV: one line per note per oscillator, with both measurements
-constexpr int CSV_LINE = 1100;
+constexpr int CSV_LINE = 1250;
 constexpr const char *RAW_HEAD =
     "session_id,sweep_id,direction,step,oscillator,is_reference,midi,note,target_hz,raw_unix_time,comp_unix_time,raw_utc,comp_utc,"
     "temp_raw_c,temp_filtered_c,temp_rate_c_per_min,rh_pct,nominal_cv,raw_dac_code,raw_hz,raw_error_ct,raw_relative_error_ct,"
@@ -207,7 +209,8 @@ constexpr const char *RAW_HEAD =
     "compensated_error_ct,compensated_relative_error_ct,raw_jitter_ct,compensated_jitter_ct,raw_spread_ct,compensated_spread_ct,"
     "raw_valid,compensated_valid,retries,saturated,extrapolated,flags,order,temp_comp_raw_c,trend,raw_std_error_ct,"
     "compensated_std_error_ct,raw_ms_in_sweep,compensated_ms_in_sweep,raw_settling_ms,compensated_settling_ms,raw_measurement_ms,"
-    "compensated_measurement_ms,raw_vpp,compensated_vpp,calculation,calibration_id\n";
+    "compensated_measurement_ms,raw_vpp,compensated_vpp,calculation,calibration_id,"
+    "manual_scale_trim,effective_scale_trim,thermal_scale_coeff,live_offset_ct,static_correction_ct,thermal_correction_ct,scale_correction_ct\n";
 inline void cell(Line &l, uint32_t t) {  // ,2026-12-29 01:17:00
   char ts[24];
   const time_t tt = t;
@@ -277,8 +280,15 @@ inline int rawLine(char *out, int size, uint32_t session, const Setup &set, cons
   l.num(deg(pl.rawC100[COMP]), 2);
   l.put(",%s", thermal::trend((float)rate));
   both([](const Point &p) { return p.sureC100 / 100.0; }, 2);
-  l.put(",%lu,%lu,%u,%u,%u,%u,%.2f,%.2f,%s,%s\n", (unsigned long)a.atMs, (unsigned long)b.atMs, a.settleMs, b.settleMs, a.measureMs, b.measureMs,
+  l.put(",%lu,%lu,%u,%u,%u,%u,%.2f,%.2f,%s,%s", (unsigned long)a.atMs, (unsigned long)b.atMs, a.settleMs, b.settleMs, a.measureMs, b.measureMs,
         a.vpp20 / 20.0, b.vpp20 / 20.0, c.exact ? "exact" : "formula", calId.c_str());
+  // v3.61: the layers as corrections in cents. Together: total_correction_v x 1200 (unless it was clipped)
+  const thermal::Table &table = set.cal.osc[o];
+  l.num(set.trim[o], 3);
+  l.num(set.trim[o] - (c.noTemp ? 0 : table.scale * (c.used - table.refTemp)), 3);  // what the octaves get wider by, all in all
+  l.num(table.scale, 6);
+  l.num(c.noReference ? NAN : -c.reference, 3), l.num(-c.fixed, 4), l.num(-c.thermal, 4), l.num(c.trim + 0.0f, 4);  // (+ 0: no "-0.0000")
+  l.put("%s", "\n");
   return (int)(l.at - out);
 }
 
@@ -291,8 +301,8 @@ constexpr const char *SUMMARY_HEAD =
     "comp_c1_c2_ct,comp_c2_c3_ct,comp_c3_c4_ct,comp_c4_c5_ct,comp_c5_c6_ct,comp_c6_c7_ct,comp_c7_c8_ct,"
     "within_0_5_ct_pct,within_1_ct_pct,within_2_ct_pct,within_5_ct_pct,improvement_pct,improvement_relative_pct,"
     "improvement_over_c4_only_pct,calculation,calibration_id,reference_temp_c,scale_ct_per_oct_per_c,training_min_c,training_max_c,"
-    "temp_filter_s,correction_limit_ct,firmware,flags\n";
-constexpr int SUMMARY_COLS = 64;
+    "temp_filter_s,correction_limit_ct,manual_scale_trim,firmware,flags\n";
+constexpr int SUMMARY_COLS = 65;
 inline int summaryLine(char *out, int size, const Head &h, const Sweep &w, int o) {
   const Setup &set = h.setup;
   const Stats r = stats(w, o);
@@ -326,7 +336,7 @@ inline int summaryLine(char *out, int size, const Head &h, const Sweep &w, int o
   l.num(r.better, 2), l.num(r.betterRel, 2), l.num(r.betterC4, 2);
   l.put(",%s,%s", w.place[0].flags & flag::EXACT ? "exact" : "formula", thermal::idOf(set.cal).c_str());
   l.num(set.cal.osc[o].refTemp, 2), l.num(set.cal.osc[o].scale, 6), l.num(set.cal.trainLo, 2), l.num(set.cal.trainHi, 2);
-  l.num(set.tauS, 0), l.num(set.opt.limitCt, 0);
+  l.num(set.tauS, 0), l.num(set.opt.limitCt, 0), l.num(set.trim[o], 3);
   l.put(",%.20s,", h.base.fw);
   const char *sep = "";
   auto name = [&](bool on, const char *t) {
@@ -420,7 +430,7 @@ class Runner {
       if (w == COMP) p.refCt[o] = ref, p.refAgeMs[o] = std::isnan(ref) ? 0 : ms - ref_[o].ms;
       thermal::Options opt = set_.opt;
       opt.exact = exact_;
-      const thermal::Correction c = thermal::correct(set_.cal, opt, o, k, now.filteredC, ref);
+      const thermal::Correction c = thermal::correct(set_.cal, opt, o, k, now.filteredC, ref, set_.trim[o]);
       const double target = keydrift::targetHz(k);
       volts_[o] = keydrift::voltsOf(k) + (w == COMP ? c.volts() : 0);
       // Where to look for the note. A cold oscillator can be more than 100 ct away when it is not corrected.

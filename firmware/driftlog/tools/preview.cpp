@@ -42,6 +42,21 @@ class FakeHost : public UiHost {
   void setThermalCalc(int v) override { calc = v; }
   bool thermalPlay() override { return play; }
   void setThermalPlay(bool on) override { play = on; }
+  quickcal::Live ql;
+  thermal::Adjust adj;
+  quickcal::Live quickLive() override { return ql; }
+  std::string quickStart() override { return ql.phase = quickcal::Phase::Measuring, ""; }
+  std::string quickApply() override { return ql.phase = quickcal::Phase::Verifying, ""; }
+  thermal::Adjust thermalAdjust() override { return adj; }
+  void setThermalAdjust(const thermal::Adjust &a, const char *) override { adj = a; }
+  thermal::Slope thermalSlope(int o) override {
+    static thermal::Cal c;
+    thermal::builtin(c);
+    return thermal::slopeOf(c, adj, o);
+  }
+  bool canUndoAdjust() override { return true; }
+  void undoAdjust() override {}
+  void voctSetOffset(int, float) override {}
   std::string octTune() override {
     octS.state = octdrift::State::Tuning;
     return "";
@@ -566,6 +581,23 @@ int main(int argc, char **argv) {
   ui.turn(1), ui.press(), ui.turn(1), ui.press();
   if (host.octS.state != octdrift::State::Off) printf("the drift test did NOT stop\n");
   host.octS = octdrift::Status();
+  ui.home();
+  // v3.61 Quick Cal: nothing yet, measuring, the suggestion, and what it did
+  ui.openTool(Ui::Tool::Quick);
+  ui.draw(c, l), save(c, dir + "61a_quick.ppm");
+  host.ql.phase = quickcal::Phase::Measuring, host.ql.done = 9, host.ql.key = 84;
+  ui.draw(c, l), save(c, dir + "61b_quick_run.ppm");
+  host.ql.phase = quickcal::Phase::Suggest;
+  for (int o = 0; o < 2; o++) {
+    quickcal::Result &r = host.ql.now[o];
+    r.verdict = o ? quickcal::Verdict::Curved : quickcal::Verdict::Adjust;
+    r.slope = o ? 6.03 : 5.03, r.suggested = -r.slope, r.rms = o ? 12.99 : 10.83, r.predicted = o ? 1.05 : 0.92;
+  }
+  ui.draw(c, l), ui.turn(1), ui.draw(c, l), save(c, dir + "61c_quick_suggest.ppm");
+  host.ql.phase = quickcal::Phase::Verified;
+  for (int o = 0; o < 2; o++) host.ql.before[o] = host.ql.now[o].rms, host.ql.predicted[o] = host.ql.now[o].predicted, host.ql.now[o].rms = 0.97, host.ql.now[o].slope = 0.04, host.ql.now[o].verdict = quickcal::Verdict::Good, host.adj.trim[o] = -5.03f - o;
+  ui.draw(c, l), save(c, dir + "61d_quick_done.ppm");
+  host.ql = quickcal::Live(), host.adj = thermal::Adjust();
   ui.home();
   // v3.41: the oscillator monitor: off, one oscillator after nine hours and one that waits, and a warning
   ui.openTool(Ui::Tool::Monitor);

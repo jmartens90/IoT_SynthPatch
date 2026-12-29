@@ -499,7 +499,7 @@ class HomePage : public Page {
       seg(1, x0, yOf(0), xa, yOf(peak));
       // v3.43: the natural curve in 8 short lines, fast first and then slower
       auto fall = [&](int part, int ax, int ay, int bx, int by) {
-        if (!s.envCurve[m < 0 ? i : m]) return seg(part, ax, ay, bx, by);
+        if (!s.curveOf(m < 0 ? i : m)) return seg(part, ax, ay, bx, by);
         int px = ax, py = ay;
         for (int k = 1; k <= 8; k++) {
           const int nx = ax + (bx - ax) * k / 8, ny = k == 8 ? by : by + (int)((ay - by) * std::exp(-0.575f * k));
@@ -623,7 +623,7 @@ class HomePage : public Page {
       return;
     }
     if (const int m = voctModule(s.voct[o]); m >= 0) {  // v3.38
-      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.out[m].mode], modeColour(s.out[m].mode), Font::Small, Align::Right);
+      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.module(m).mode], modeColour(s.module(m).mode), Font::Small, Align::Right);
       c.text(Canvas::W / 2, 110, volts(l.voctV[o]), col::TEXT, Font::Big, Align::Center);
       c.text(Canvas::W / 2, 160, "module " + std::to_string(m + 1), col::DIM, Font::Small, Align::Center);
       return;
@@ -2287,6 +2287,110 @@ class OctDriftPage : public MenuPage {
   std::string msg_;
 };
 
+// ---------------------------------------------------------------- Quick Cal and scale trim (v3.61)
+// Somebody turned the SCALE screw? This measures what is left, and the trim takes it off (quickcal.h). The
+// numbers can also be turned by hand: you hear it at once when "Correct while playing" is on.
+class QuickPage : public MenuPage {
+ public:
+  explicit QuickPage(Ui &ui) : MenuPage("Quick Cal"), ui_(ui) {
+    using thermal::Adjust;
+    add(std::make_unique<Action>("Measure (45 s)", [this](Ui &u) { msg_ = u.host().quickStart(); }))->showIf([this] { return !l_.busy(); });
+    add(std::make_unique<Action>("Use the suggestion", [this](Ui &u) { msg_ = u.host().quickApply(); }))->showIf([this] { return l_.canApply(); });
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.busy(); });
+    auto idle = [this] { return !l_.busy(); };
+    add(std::make_unique<Choice>("Correct while playing", std::vector<std::string>{"off", "on"}, [this] { return ui_.host().thermalPlay() ? 1 : 0; },
+                                 [this](int v) { ui_.host().setThermalPlay(v == 1); }))->showIf(idle);
+    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"VCO 1", "VCO 2"}, [this] { return osc_; }, [this](int v) { osc_ = v; }))->showIf(idle);
+    auto trim = [this] { return slope().trim; };
+    auto setTrim = [this](float v) { change([&](Adjust &a) { a.trim[osc_] = v; }); };
+    add(std::make_unique<Number>("Scale trim", trim, setTrim, -thermal::MAX_TRIM, thermal::MAX_TRIM, 0.5f, Number::Scale::Linear, "ct/oct", 2))->showIf(idle);
+    add(std::make_unique<Number>("Scale trim, fine", trim, setTrim, -thermal::MAX_TRIM, thermal::MAX_TRIM, 0.01f, Number::Scale::Linear, "ct/oct", 2))->showIf(idle);
+    add(std::make_unique<Number>("Pitch offset", [this] { return offset_[osc_]; }, [this](float v) { ui_.host().voctSetOffset(osc_, offset_[osc_] = v); }, -100, 100,
+                                 0.1f, Number::Scale::Linear, "ct", 1))->showIf(idle);
+    add(std::make_unique<Number>("Per degree", [this] { return slope().scale; }, [this](float v) { change([&](Adjust &a) { a.coef[osc_] = v; }); },
+                                 -thermal::MAX_COEF, thermal::MAX_COEF, 0.01f, Number::Scale::Linear, "ct/oct/C", 2))->showIf(idle);
+    add(std::make_unique<Number>("Table made at", [this] { return slope().refTemp; }, [this](float v) { change([&](Adjust &a) { a.refTemp[osc_] = v; }); },
+                                 thermal::MIN_REF, thermal::MAX_REF, 0.1f, Number::Scale::Linear, "C", 1))->showIf(idle);
+    add(std::make_unique<Action>("Undo the last change", [](Ui &u) { u.host().undoAdjust(); }))->showIf([this] { return !l_.busy() && ui_.host().canUndoAdjust(); });
+    add(std::make_unique<Action>("Trim back to 0", [this](Ui &) { change([&](Adjust &a) { a.trim[osc_] = 0; }, "trim reset"); }))->showIf(idle);
+    add(std::make_unique<Action>("Temperature as in table", [this](Ui &) {
+      change([&](Adjust &a) { a.coef[osc_] = a.refTemp[osc_] = NAN; }, "temperature numbers reset");
+    }))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().quickLive();
+    msg_.clear();
+  }
+  bool keepAwake() const override { return l_.busy(); }
+
+ protected:
+  int header(Canvas &c, const UiLive &live, int y) override {
+    using quickcal::Phase;
+    l_ = ui_.host().quickLive();
+    for (int o = 0; o < 2; o++) offset_[o] = live.drift[o].offsetV * 1200;
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](double v, const char *f = "%+.2f") { return std::isnan(v) ? std::string("--") : std::fabs(v) < 0.005 ? std::string("0.00") : fmt(f, (float)v); };
+    if (l_.busy()) {
+      msg_.clear();
+      const int all = quickcal::PASSES * quickcal::STEPS;
+      c.text(8, ry, std::string(l_.phase == Phase::Verifying ? "Checking the new trim: " : "Measuring: ") + noteName(l_.key), col::TEXT);
+      c.text(312, ry, std::to_string(l_.done + 1) + " / " + std::to_string(all), col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, 304 * l_.done / all, 6, col::ACCENT);
+      ry += 12;
+    }
+    if (!l_.busy()) line("cents", "VCO1", "VCO2", col::DIM);
+    const thermal::Slope s[2] = {ui_.host().thermalSlope(0), ui_.host().thermalSlope(1)};
+    if (l_.phase == Phase::Suggest || l_.phase == Phase::Verified || l_.phase == Phase::Failed) {
+      const bool check = l_.phase == Phase::Verified;
+      line("Off per octave", num(l_.now[0].slope), num(l_.now[1].slope), col::TEXT);
+      line("Trim, now", num(s[0].trim), num(s[1].trim), col::TEXT);
+      if (check) line("RMS before", num(l_.before[0], "%.2f"), num(l_.before[1], "%.2f"), col::TEXT);
+      else line("Trim, suggested", num(l_.now[0].suggested), num(l_.now[1].suggested), col::ACCENT);
+      line(check ? "RMS promised" : "RMS now", num(check ? l_.predicted[0] : l_.now[0].rms, "%.2f"), num(check ? l_.predicted[1] : l_.now[1].rms, "%.2f"), col::TEXT);
+      line(check ? "RMS measured" : "RMS with that", num(check ? l_.now[0].rms : l_.now[0].predicted, "%.2f"),
+           num(check ? l_.now[1].rms : l_.now[1].predicted, "%.2f"), check ? col::ACCENT : col::TEXT);
+      for (int o = 0; o < 2; o++) {
+        const quickcal::Verdict v = l_.now[o].verdict;
+        if (v == quickcal::Verdict::None || v == quickcal::Verdict::Good || v == quickcal::Verdict::Adjust) continue;
+        c.text(8, ry, ("VCO" + std::to_string(o + 1) + ": " + quickcal::text(v)).substr(0, 38), col::WARN);
+        ry += 16;
+      }
+    } else if (!l_.busy()) {
+      line("Trim per octave", num(s[0].trim), num(s[1].trim), col::TEXT);
+      line("Gives at C2", num(s[0].trim * -2), num(s[1].trim * -2), col::TEXT);
+      line("Gives at C6", num(s[0].trim * 2), num(s[1].trim * 2), col::TEXT);
+      line("Gives at C8", num(s[0].trim * 4), num(s[1].trim * 4), col::TEXT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  thermal::Slope slope() const { return ui_.host().thermalSlope(osc_); }
+  template <typename F>
+  void change(F f, const char *why = "by hand") {
+    thermal::Adjust a = ui_.host().thermalAdjust();
+    f(a);
+    ui_.host().setThermalAdjust(a, why);
+  }
+  Ui &ui_;
+  quickcal::Live l_;
+  float offset_[2] = {0, 0};
+  int osc_ = 0;
+  std::string msg_;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
@@ -3344,6 +3448,7 @@ void Ui::build() {
   oct_ = make(std::make_unique<OctDriftPage>(*this, false));
   keyDrift_ = make(std::make_unique<OctDriftPage>(*this, true));
   thermal_ = make(std::make_unique<OctDriftPage>(*this, true, true));
+  quick_ = make(std::make_unique<QuickPage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3354,6 +3459,7 @@ void Ui::build() {
     tuning.add(std::make_unique<Action>(name, [this](Ui &u) { u.push(oct_); }, [] { return std::string("drift test is on"); }))
         ->showIf([jacksFree] { return !jacksFree(); });
   }
+  tuning.add(std::make_unique<Link>("Quick Cal / scale trim", quick_));
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
   tuning.add(std::make_unique<Link>("Thermal A/B test", thermal_));
@@ -3436,14 +3542,14 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
 }
 Ui::Tool Ui::tool() const {
   const Page *p = current();
-  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : Tool::None;
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : Tool::None;
 }
 void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
   if (tool() == Tool::None) return draw(c, l);

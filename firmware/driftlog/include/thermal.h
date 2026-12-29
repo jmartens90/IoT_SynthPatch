@@ -9,6 +9,8 @@
 //   thermal = scale (ct per octave per degree) x octaves from C4 x (temperature - reference temperature)
 //
 // C4 has 0 octaves, so 2 and 3 never move C4 itself: nothing is corrected twice.
+// v3.61: and on top of those a scale TRIM per oscillator: how many cents per octave to make wider (+) or narrower
+// (-). It is for when somebody turned the SCALE screw after the table was made. include/quickcal.h measures it.
 // Only maths here, tested on a PC with tools/test_thermal.cpp. src/thermalcal.cpp keeps the table.
 #pragma once
 #include <algorithm>
@@ -50,7 +52,7 @@ inline uint32_t sumOf(const Cal &c) {  // FNV-1a
 inline void seal(Cal &c) { c.magic = MAGIC, c.sum = sumOf(c); }
 inline void builtin(Cal &c) {
   memset(&c, 0, sizeof c);
-  snprintf(c.name, sizeof c.name, "fit-20261228");
+  snprintf(c.name, sizeof c.name, "scale-ab-20261229");
   c.trainLo = 22.58f, c.trainHi = 24.52f;
   for (int o = 0; o < OSCS; o++) {
     c.osc[o].refTemp = FIT_REF_TEMP, c.osc[o].scale = FIT_SCALE[o];
@@ -92,14 +94,19 @@ struct Options {
 struct Correction {  // all in cents of expected ERROR; the voltage goes the other way
   float used = NAN;  // the temperature it was calculated with
   float reference = 0, fixed = 0, thermal = 0;
-  float total = 0;   // what is really applied, after the limit: -(reference + fixed + thermal)
+  float trim = 0;    // v3.61: this one is a correction, not an error, so its sign is the other way
+  float total = 0;   // what is really applied, after the limit: trim - (reference + fixed + thermal)
   bool clipped = false, extrapolated = false, edge = false, noTemp = false, noReference = false, exact = false;
   float volts() const { return total / 1200; }
-  float predicted() const { return reference + fixed + thermal; }
+  float predicted() const { return reference + fixed + thermal - trim; }
 };
 // key may be in between two keys (pitch bend, glide): then a straight line between them.
 // tempC / referenceCt = NAN: not known, that part is left out. Outside the piano nothing is known: no correction.
-inline Correction correct(const Cal &c, const Options &opt, int osc, float key, float tempC, float referenceCt) {
+// slope = other numbers than those of the table (thermalcal.cpp glides them)
+struct Slope {
+  float scale, refTemp, trim;
+};
+inline Correction correct(const Cal &c, const Options &opt, int osc, float key, float tempC, float referenceCt, const Slope &slope) {
   Correction r;
   if (osc < 0 || osc >= OSCS || !std::isfinite(key)) return r;
   r.noReference = !std::isfinite(referenceCt);
@@ -119,13 +126,66 @@ inline Correction correct(const Cal &c, const Options &opt, int osc, float key, 
       const float at = std::min((float)KEYS - 1, std::max(0.0f, look - FIRST));
       const int i = std::min((int)at, KEYS - 2);
       r.fixed = t.error[i] + (t.error[i + 1] - t.error[i]) * (at - i);
-      if (!r.noTemp) r.thermal = t.scale * (look - REF) / 12 * (r.used - t.refTemp);
+      if (!r.noTemp) r.thermal = slope.scale * (look - REF) / 12 * (r.used - slope.refTemp);
+      r.trim = slope.trim * (look - REF) / 12;
     }
     r.total = -r.predicted();
     if (std::fabs(r.total) > opt.limitCt) r.total = std::copysign(opt.limitCt, r.total), r.clipped = true;
     look = key + r.total / 100;  // 100 cents = 1 key
   }
   return r;
+}
+inline Correction correct(const Cal &c, const Options &opt, int osc, float key, float tempC, float referenceCt, float trimCt = 0) {
+  if (osc < 0 || osc >= OSCS) return Correction();
+  return correct(c, opt, osc, key, tempC, referenceCt, Slope{c.osc[osc].scale, c.osc[osc].refTemp, trimCt});
+}
+
+// ---- v3.61 what you change by hand, or with Quick Cal. The imported table itself never changes.
+constexpr float MAX_TRIM = 30, MAX_COEF = 10, MIN_REF = 5, MAX_REF = 45;
+struct Adjust {
+  float trim[OSCS] = {0, 0};        // cents per octave
+  float coef[OSCS] = {NAN, NAN};    // cents per octave per degree. NAN = as in the table
+  float refTemp[OSCS] = {NAN, NAN};
+  bool operator==(const Adjust &b) const {
+    auto same = [](float x, float y) { return x == y || (std::isnan(x) && std::isnan(y)); };
+    for (int o = 0; o < OSCS; o++)
+      if (!same(trim[o], b.trim[o]) || !same(coef[o], b.coef[o]) || !same(refTemp[o], b.refTemp[o])) return false;
+    return true;
+  }
+  void limit() {
+    auto in = [](float &v, float lo, float hi) { v = std::min(hi, std::max(lo, v)); };
+    for (int o = 0; o < OSCS; o++) {
+      if (!std::isfinite(trim[o])) trim[o] = 0;
+      in(trim[o], -MAX_TRIM, MAX_TRIM);
+      if (std::isinf(coef[o])) coef[o] = NAN;
+      if (std::isinf(refTemp[o])) refTemp[o] = NAN;
+      if (!std::isnan(coef[o])) in(coef[o], -MAX_COEF, MAX_COEF);
+      if (!std::isnan(refTemp[o])) in(refTemp[o], MIN_REF, MAX_REF);
+    }
+  }
+};
+inline Slope slopeOf(const Cal &c, const Adjust &a, int o) {
+  return {std::isnan(a.coef[o]) ? c.osc[o].scale : a.coef[o], std::isnan(a.refTemp[o]) ? c.osc[o].refTemp : a.refTemp[o], a.trim[o]};
+}
+// The table with another coefficient or reference temperature filled in (a test keeps such a copy). The trim is NOT in it
+inline void fill(Cal &c, const Adjust &a) {
+  for (int o = 0; o < OSCS; o++) {
+    const Slope s = slopeOf(c, a, o);
+    c.osc[o].scale = s.scale, c.osc[o].refTemp = s.refTemp;
+  }
+  seal(c);
+}
+// Works the trim into the 88 numbers, for a new table. The trim must be 0 when that table is used, or it counts twice
+inline void bake(Cal &c, const Adjust &a) {
+  fill(c, a);
+  for (int o = 0; o < OSCS; o++) {
+    Table &t = c.osc[o];
+    // (the file has one reference temperature for both, so the second one is calculated to that of the first)
+    const float perOct = t.scale * (c.osc[0].refTemp - t.refTemp) - a.trim[o];
+    t.refTemp = c.osc[0].refTemp;
+    for (int i = 0; i < KEYS; i++) t.error[i] += perOct * (FIRST + i - REF) / 12;
+  }
+  seal(c);
 }
 
 // ---- the temperature: a sensor is a bit restless and can fail, an oscillator is slow

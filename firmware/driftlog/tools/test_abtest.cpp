@@ -129,7 +129,7 @@ int main() {
   CHECK_(near(s.way[COMP].span27, 0, 0.2) && near(s.way[COMP].spanAll, 0, 0.3) && near(s.way[RAW].c4, -92, 0.1) && s.betterC4 > 99);
   CHECK_(a.tookMs < 420000);
   // A0 is more than 200 ct from its note here: also found at the first try
-  CHECK_(near(errorOf(a.place[1].p[RAW][0], 21), -92 + 11.7336 - 3.716761 * -3.25 * -8, 0.2) && a.place[1].p[RAW][0].tries == 0);
+  CHECK_(near(errorOf(a.place[1].p[RAW][0], 21), -92 - 4.61211 - 3.716761 * -3.25 * -8, 0.2) && a.place[1].p[RAW][0].tries == 0);
   CHECK_(a.place[1].p[RAW][0].atMs < a.place[1].p[COMP][0].atMs && a.place[1].p[RAW][0].dac != a.place[1].p[COMP][0].dac);
 
   // a note never corrects itself: only one oscillator's key 70 is suddenly 5 ct off -> still 5 ct off after the correction
@@ -195,6 +195,14 @@ int main() {
                              atof(col(RAW_HEAD, t, "thermal_error_ct").c_str())) / 1200;
   CHECK_(near(atof(col(RAW_HEAD, t, "compensated_cv").c_str()), cv, 2e-6));
   CHECK_(near(a.place[1].p[COMP][0].dac, 32768 + cv * 6553.6, 1));
+  // v3.61 with a scale trim: the four layers together are the voltage, and the first sweep of a file without one stays as it was
+  Setup tr = set;
+  tr.trim[0] = -5.03f;
+  t = test(RAW_HEAD, rawLine(line, sizeof line, 1800000000, tr, id, a.t, a.id, &a, 1, a.place[1], 0));
+  double sum = 0;
+  for (const char *n : {"live_offset_ct", "static_correction_ct", "thermal_correction_ct", "scale_correction_ct"}) sum += atof(col(RAW_HEAD, t, n).c_str());
+  CHECK_(near(sum / 1200, atof(col(RAW_HEAD, t, "total_correction_v").c_str()), 2e-6) && near(atof(col(RAW_HEAD, t, "scale_correction_ct").c_str()), 5.03 * 3.25, 1));
+  CHECK_(col(RAW_HEAD, t, "manual_scale_trim") == "-5.030" && offsetof(Setup, trim) == 776);
   t = test(RAW_HEAD, rawLine(line, sizeof line, 1800000000, set, id, d.t, d.id, &d, 5, d.place[5], 1));
   CHECK_(col(RAW_HEAD, t, "raw_hz").empty() && col(RAW_HEAD, t, "raw_valid") == "0" && col(RAW_HEAD, t, "flags").find("raw_no_signal") == 0);
   CHECK_(t.find("no_reference") != std::string::npos && t.find("temperature_held") != std::string::npos);

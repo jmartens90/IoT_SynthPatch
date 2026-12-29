@@ -124,6 +124,7 @@ void Tuner::update(const freq::Reading &r) {
   // The monitor hears every reading, whoever plays the oscillator, but not what the tuner or a
   // calibration does with it. A hold that MIDI took over is a fixed voltage now: no correction.
   mon_.add(r.valid && !paused_ ? r.hz : 0, s_.mode == Mode::Quantize ? s_.qCorrV : s_.mode == Mode::Hold && !external_ ? s_.corrV : 0.0f);
+  if (offSaveMs_ && millis() - offSaveMs_ > 3000 && voct::flashQuiet()) offSaveMs_ = 0, save();
   if (monSaveMs_ && millis() - monSaveMs_ > 3000 && voct::flashQuiet()) {
     monSaveMs_ = 0;
     voct::Busy busy("save monitor");
@@ -351,6 +352,16 @@ bool Tuner::recenter(const freq::Reading &r) {
   }
   settingChanged();
   return true;
+}
+
+void Tuner::setOffset(float cents) {
+  Guard lk;
+  const float v = constrain(cents / 1200.0f, -0.5f, 0.5f);
+  if (s_.mode == Mode::Hold && s_.targetHz > 0) s_.targetHz *= powf(2.0f, v - s_.offsetV), nHist_ = 0;  // (as in recenter)
+  s_.offsetV = v;
+  changed_ = true;
+  offSaveMs_ = millis() | 1;
+  apply();
 }
 
 void Tuner::resetOffset() {
