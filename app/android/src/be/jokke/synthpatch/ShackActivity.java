@@ -1,11 +1,13 @@
 // The Android side of the app. An "activity" is one screen of an app, and Qt draws everything in one.
 //
-// Why not just Qt's own QtActivity: Android can throw away the screen of an app you left and still keep its
-// process (its memory and threads). Qt can only start once per process, so when you came back you got an
-// empty white screen until you closed the app by force. This class makes sure that you get a page:
-//   1. a new screen in a process where Qt already ran: start the app again, in a fresh process
-//   2. the app came back but drew nothing for some seconds: the same
-//   3. the screen is thrown away: stop the process for sure, so nothing half stays behind
+// Why not just Qt's own QtActivity: with that one you got an empty white screen when you opened the app again
+// after a while, until you closed it by force. Android closes apps you left when it needs the memory, and
+// keeps a small note ("saved state") for when you come back. Qt 6.8.3 writes "already started" in that note,
+// believes it in the new process, and then never starts. So this class
+//   1. never reads that note: the app just starts                      (this was the white screen)
+// and for two rarer cases, where the process is still there but the screen is not:
+//   2. a new screen in a process where Qt already ran, which Qt can't do: start again in a fresh process
+//   3. the app came back but drew nothing for some seconds: the same
 // Starting again costs a few seconds. The module keeps the patch, so nothing is lost there.
 package be.jokke.synthpatch;
 
@@ -46,7 +48,13 @@ public class ShackActivity extends QtActivity
         }
         qtRan = true;
         now = this;
-        super.onCreate(state);
+        super.onCreate(null);  // null: as if there is no note
+    }
+
+    @Override
+    protected void onRestoreInstanceState(Bundle state)
+    {
+        // Empty on purpose, see 1. Qt's version sets "already started" here
     }
 
     @Override
