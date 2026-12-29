@@ -112,7 +112,7 @@ These come from the module's own recordings, in December 2026.
 | Docker | `docker-compose.yml` | `docker compose ps` |
 | Starts by itself | `restart: unless-stopped` | Restart the PC |
 | Dashboard with trends and limits | Range, oscillator, alarm limits | Set the limit below the temperature: alarm |
-| Data analysis | Cents per degree, 88-key test | The graph of the 88 keys |
+| Data analysis | Cents per degree, 88-key test, and a correction for temperature that is measured again (A/B test) | The graph "Raw and corrected" |
 | Own PCB | `hardware/` | The boards |
 | CI | `.github/workflows` | The green check on GitHub |
 | Historical values | Dashboard, module, app | Last 7 days |

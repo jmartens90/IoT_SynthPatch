@@ -17,6 +17,7 @@
 #include "freq.h"
 #include "modengine.h"
 #include "octdrift_task.h"
+#include "thermalcal.h"
 #include "panel.h"
 #include "sampler.h"
 #include "splash.h"
@@ -176,6 +177,22 @@ class FirmwareHost : public UiHost {
   OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
   octdrift::Status octStatus() override { return octdrift::status(); }
   std::string octStart(const octdrift::Plan &c) override { return octdrift::start(c); }
+  abtest::Live abLive() override { return octdrift::abLive(); }
+  int thermalCalc() override {
+    const auto s = thermalcal::settings();
+    return s.turns ? 2 : s.opt.exact;
+  }
+  void setThermalCalc(int v) override {
+    auto s = thermalcal::settings();
+    s.turns = v == 2, s.opt.exact = v == 1;
+    thermalcal::set(s);
+  }
+  bool thermalPlay() override { return thermalcal::settings().play; }
+  void setThermalPlay(bool on) override {
+    auto s = thermalcal::settings();
+    s.play = on;
+    thermalcal::set(s);
+  }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }

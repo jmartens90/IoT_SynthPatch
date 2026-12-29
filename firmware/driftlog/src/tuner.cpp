@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "thermalcal.h"
 #include "voct.h"
 
 namespace tuner {
@@ -383,7 +384,11 @@ void Tuner::setZeroNote(int n) {
 }
 
 bool Tuner::tableFits() const { return table_.fits(zeroNote(), voct::bipolar(), voct::swapped()); }
-float Tuner::lin(float v, bool evenIfOff) const { return (linOn_ || evenIfOff) && tableFits() ? table_.volts(v) : 0.0f; }
+float Tuner::lin(float v, bool evenIfOff) const {
+  // v3.59: the thermal table takes the place of this one, never both. It only fits when 0 V = C4
+  if (!evenIfOff && zeroNote() == 60 && thermalcal::settings().play) return thermalcal::playVolts(ch_, v);
+  return (linOn_ || evenIfOff) && tableFits() ? table_.volts(v) : 0.0f;
+}
 float Tuner::linVolts(float v, bool evenIfOff) {
   Guard lk;
   return lin(v, evenIfOff);
@@ -391,6 +396,10 @@ float Tuner::linVolts(float v, bool evenIfOff) {
 Tuner::Lin Tuner::linState() {
   Guard lk;
   return table_.empty() ? Lin::None : !tableFits() ? Lin::NoFit : linOn_ ? Lin::On : Lin::Off;
+}
+void Tuner::refresh() {
+  Guard lk;
+  apply();
 }
 void Tuner::setLin(bool on) {
   Guard lk;

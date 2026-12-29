@@ -34,6 +34,14 @@ class FakeHost : public UiHost {
     octS.cfg = c, octS.state = octdrift::State::Running;
     return "";
   }
+  abtest::Live ab;
+  int calc = 0;
+  bool play = false;
+  abtest::Live abLive() override { return ab; }
+  int thermalCalc() override { return calc; }
+  void setThermalCalc(int v) override { calc = v; }
+  bool thermalPlay() override { return play; }
+  void setThermalPlay(bool on) override { play = on; }
   std::string octTune() override {
     octS.state = octdrift::State::Tuning;
     return "";
@@ -531,6 +539,21 @@ int main(int argc, char **argv) {
     ui.openTool(Ui::Tool::KeyDrift);
     ui.draw(c, l);
     save(c, dir + "58_keys_run.ppm");
+    s = octdrift::Status();
+    // v3.59 the thermal validation, in a cold room
+    s.state = octdrift::State::Running, s.cfg = octdrift::Plan::standard(true, true), s.step = 60, s.steps = 97, s.key = 78, s.down = true;
+    s.elapsedS = 25500, s.done = 42, s.tookS = 352, s.fileKb = 510, s.sd = true, s.climateOk = true, s.tempC = 18.4f;
+    s.good[0] = s.good[1] = 3696;
+    abtest::Live &t = host.ab;
+    t.haveSweep = true, t.filteredC = 18.42f, t.refTemp = 23.5f, t.rate = -0.05f, t.beyond = true, t.comp = true;
+    t.rawRms[0] = 31.24f, t.rawRms[1] = 29.87f, t.compRms[0] = 0.82f, t.compRms[1] = 0.61f, t.p95[0] = 1.48f, t.p95[1] = 1.12f;
+    t.max[0] = 2.71f, t.max[1] = 2.08f, t.better[0] = 97.4f, t.better[1] = 98.0f;
+    ui.openTool(Ui::Tool::Thermal);
+    ui.draw(c, l);
+    save(c, dir + "58b_thermal_run.ppm");
+    s.state = octdrift::State::Off, s.note = "Stopped";
+    ui.draw(c, l);
+    save(c, dir + "58c_thermal_off.ppm");
     s = octdrift::Status();
     ui.home(), ui.openTool(Ui::Tool::KeyDrift);
     ui.draw(c, l);

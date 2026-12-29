@@ -33,10 +33,12 @@ struct Config {
 // v3.48: which test. All 88 keys (keydrift.h) take about 3 minutes and find out the waiting time themselves
 struct Plan : Config {
   bool keys = false;
-  static Plan standard(bool keys) {
+  bool ab = false;  // v3.59: the thermal validation (abtest.h): all keys, raw and compensated. Then keys is true too
+  static Plan standard(bool keys, bool ab = false) {
     Plan p;
-    p.keys = keys;
-    if (keys) p.intervalS = 600, p.settleMs = 500;
+    p.keys = keys || ab, p.ab = ab;
+    if (p.keys) p.intervalS = 600, p.settleMs = 500;
+    if (ab) p.durationS = 48 * 3600;
     return p;
   }
 };

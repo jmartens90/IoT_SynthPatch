@@ -10,6 +10,7 @@
 #include "modengine.h"
 #include "psram_alloc.h"
 #include "tftbus.h"
+#include "thermalcal.h"
 #include "tuner.h"
 #include "voct.h"
 
@@ -31,6 +32,12 @@ struct Test {
   keydrift::Runner keyRun;       // v3.48 the 88 keys
   keydrift::Baseline keyBase;
   keydrift::Sweep keyLast;
+  abtest::Runner ab;             // v3.59 the thermal validation
+  abtest::Sweep abLast;
+  abtest::Head abHead;
+  abtest::Live live;
+  uint32_t checkMs = 0;          // when C4 was last checked
+  bool checked = false;          // since the test (re)started
   bool nextDown = false, keyOnFlash = false;
   uint32_t session = 0;
   int32_t lastId = -1;
@@ -51,7 +58,11 @@ static Ask ask = Ask::None;
 static Plan askCfg;
 static volatile State state = State::Off;
 
-static String pathOf(uint32_t session, bool keys = false) { return "/multi/" + String(session) + (keys ? ".key" : ".oct"); }
+enum class Kind : uint8_t { Six, Keys, Ab };
+static Kind kindOf(const Plan &p) { return p.ab ? Kind::Ab : p.keys ? Kind::Keys : Kind::Six; }
+static String pathOf(uint32_t session, Kind k = Kind::Six) {
+  return "/multi/" + String(session) + (k == Kind::Ab ? ".abt" : k == Kind::Keys ? ".key" : ".oct");
+}
 static uint32_t now() { return (uint32_t)time(nullptr); }
 
 // ---------------------------------------------------------------- files
@@ -74,8 +85,8 @@ static void listDir(bool sd, std::vector<Session> &v) {
   for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
     String n = f.name();
     n = n.substring(n.lastIndexOf('/') + 1);
-    const bool keys = n.endsWith(".key");
-    if (keys || n.endsWith(".oct")) v.push_back({(uint32_t)strtoul(n.c_str(), nullptr, 10), keys});
+    const bool ab = n.endsWith(".abt"), keys = ab || n.endsWith(".key");
+    if (keys || n.endsWith(".oct")) v.push_back({(uint32_t)strtoul(n.c_str(), nullptr, 10), keys, ab});
   }
 }
 // The web page asks for this every 5 seconds, so it is remembered until something changes
@@ -96,39 +107,39 @@ std::vector<Session> sessions() {
   return known;
 }
 
-// One file, on the card or the flash. Between two sweeps the screen gets its turn.
-static bool readKeyFile(bool sd, uint32_t session, FileHead &head, uint32_t &why, keydrift::Sweep &w,
-                        const std::function<void(const keydrift::Sweep &)> &fn) {
+// One file, on the card or the flash: a head and then records that each begin with their own magic number.
+// size(magic) = how long such a record is (0 = there is no such record), take(buf) gets every whole one.
+// Between two records the screen gets its turn.
+static bool walk(bool sd, const String &path, void *head, size_t headSize, uint32_t headMagic, uint8_t *buf,
+                 const std::function<size_t(uint32_t)> &sizeOf, const std::function<void()> &take) {
   File f;
   bool ok;
-  size_t at = sizeof head, size = 0;
+  size_t at = headSize, size = 0;
   {
     CardLock lk(sd);
-    const String path = pathOf(session, true);
     if (!fsOf(sd).exists(path)) return false;
     f = fsOf(sd).open(path, FILE_READ);
-    ok = f && f.read((uint8_t *)&head, sizeof head) == sizeof head && head.magic == keydrift::HEAD;
+    ok = f && f.read((uint8_t *)head, headSize) == headSize && !memcmp(head, &headMagic, 4);
     if (ok) size = f.size();
   }
   int lost = 0;
   while (ok && at + 12 <= size && lost < 64) {
-    uint32_t mark[3];
-    bool sweep = false;
+    size_t n = 0;
     {
       CardLock lk(sd);
-      if (!f.seek(at) || f.read((uint8_t *)mark, 12) != 12) break;
-      if (mark[0] == keydrift::SWEEP && at + sizeof w <= size) {
-        memcpy(&w, mark, 12);
-        sweep = f.read((uint8_t *)&w + 12, sizeof w - 12) == sizeof w - 12;
+      uint32_t magic;
+      if (!f.seek(at) || f.read((uint8_t *)&magic, 4) != 4) break;
+      n = sizeOf(magic);
+      if (n && at + n <= size) {
+        memcpy(buf, &magic, 4);
+        if (f.read(buf + 4, n - 4) != n - 4) n = 0;
+      } else {
+        n = 0;
       }
     }
-    if (sweep) {
-      why = 0;  // it went on after a restart
-      at += sizeof w;
-      fn(w);
-    } else if (mark[0] == keydrift::END) {
-      why = mark[2];
-      at += sizeof(keydrift::End);
+    if (n) {
+      at += n;
+      take();
     } else {  // a record that was cut off by a power cut: look for the next one
       lost++;
       bool found = false;
@@ -136,13 +147,13 @@ static bool readKeyFile(bool sd, uint32_t session, FileHead &head, uint32_t &why
       for (at++; at + 4 <= size && !found;) {
         CardLock lk(sd);
         if (!f.seek(at)) break;
-        const int n = f.read(part, sizeof part);
-        if (n < 4) break;
+        const int got = f.read(part, sizeof part);
+        if (got < 4) break;
         int i = 0;
-        for (; i + 4 <= n; i++) {
+        for (; i + 4 <= got; i++) {
           uint32_t m;
           memcpy(&m, part + i, 4);
-          if (m == keydrift::SWEEP || m == keydrift::END) {
+          if (sizeOf(m)) {
             found = true;
             break;
           }
@@ -157,13 +168,38 @@ static bool readKeyFile(bool sd, uint32_t session, FileHead &head, uint32_t &why
   f.close();
   return ok;
 }
+template <typename T>
+using PsramVector = std::vector<T, PsramAllocator<T>>;
 bool readKeys(uint32_t session, FileHead &head, uint32_t &why, const std::function<void(const keydrift::Sweep &)> &fn) {
   // Two tasks may read: each its own buffer, 5 KB from the PSRAM for a moment
-  std::vector<keydrift::Sweep, PsramAllocator<keydrift::Sweep>> w(1);
+  PsramVector<keydrift::Sweep> w(1);
+  uint8_t *buf = (uint8_t *)w.data();
   why = 0;
-  bool ok = datalog::sdPresent() && readKeyFile(true, session, head, why, w[0], fn);
+  auto size = [](uint32_t m) -> size_t { return m == keydrift::SWEEP ? sizeof(keydrift::Sweep) : m == keydrift::END ? sizeof(keydrift::End) : 0; };
+  auto take = [&] {
+    if (w[0].magic == keydrift::SWEEP) why = 0, fn(w[0]);  // (0: it went on after a restart)
+    else why = ((const keydrift::End *)buf)->why;
+  };
+  const String path = pathOf(session, Kind::Keys);
+  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, keydrift::HEAD, buf, size, take);
   // The card failed halfway? Then the rest went to the flash
-  if (readKeyFile(false, session, head, why, w[0], fn)) ok = true;
+  if (walk(false, path, &head, sizeof head, keydrift::HEAD, buf, size, take)) ok = true;
+  return ok;
+}
+bool readAb(uint32_t session, abtest::Head &head, const AbReader &to) {
+  PsramVector<abtest::Sweep> w(1);
+  uint8_t *buf = (uint8_t *)w.data();
+  auto size = [](uint32_t m) -> size_t {
+    return m == abtest::SWEEP ? sizeof(abtest::Sweep) : m == abtest::CHECK ? sizeof(abtest::Check) : m == abtest::MARK ? sizeof(abtest::Mark) : 0;
+  };
+  auto take = [&] {
+    if (w[0].magic == abtest::SWEEP && to.sweep) to.sweep(w[0]);
+    if (w[0].magic == abtest::CHECK && to.check) to.check(*(const abtest::Check *)buf);
+    if (w[0].magic == abtest::MARK && to.mark) to.mark(*(const abtest::Mark *)buf);
+  };
+  const String path = pathOf(session, Kind::Ab);
+  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, abtest::HEAD, buf, size, take);
+  if (walk(false, path, &head, sizeof head, abtest::HEAD, buf, size, take)) ok = true;
   return ok;
 }
 
@@ -182,11 +218,13 @@ bool erase(uint32_t session) {
   if (state == State::Running && session == t().session) return false;
   listOk = false;
   bool ok = LittleFS.remove(pathOf(session));
-  const String keys = pathOf(session, true);
-  if (LittleFS.exists(keys)) ok |= LittleFS.remove(keys);
-  if (datalog::sdPresent()) {
-    CardLock lk(true);
-    if (SD.exists(keys)) ok |= SD.remove(keys);
+  for (Kind k : {Kind::Keys, Kind::Ab}) {
+    const String path = pathOf(session, k);
+    if (LittleFS.exists(path)) ok |= LittleFS.remove(path);
+    if (datalog::sdPresent()) {
+      CardLock lk(true);
+      if (SD.exists(path)) ok |= SD.remove(path);
+    }
   }
   return ok;
 }
@@ -204,13 +242,15 @@ static bool append(const String &path, const void *data, size_t n, bool sd = fal
 // For the 88 keys: to the card, and if that fails from there on to the flash
 static bool appendKeys(const void *data, size_t n) {
   Test &x = t();
-  const String path = pathOf(x.session, true);
+  const String path = pathOf(x.session, kindOf(x.st.cfg));
   if (!x.keyOnFlash) {
     if (append(path, data, n, true)) return true;
     x.keyOnFlash = true;
   }
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < n + 100 * 1024) return false;
-  if (!LittleFS.exists(path)) {
+  if (!LittleFS.exists(path) && x.st.cfg.ab) {
+    if (!append(path, &x.abHead, sizeof x.abHead)) return false;
+  } else if (!LittleFS.exists(path)) {
     FileHead h{};
     h.magic = keydrift::HEAD, h.session = x.session, h.cfg = x.st.cfg;
     snprintf(h.fw, sizeof h.fw, "%s", FW_VERSION);
@@ -227,7 +267,9 @@ static uint64_t roomFor(bool sd) {  // bytes. The drift log wants to keep 300 KB
   return left > 0 ? left : 0;
 }
 static uint64_t needs(const Plan &c) {  // no end = count on a week
-  return (uint64_t)((c.durationS ? c.durationS : 7 * 86400) / c.intervalS + 1) * sizeof(keydrift::Sweep);
+  const uint32_t s = c.durationS ? c.durationS : 7 * 86400;
+  if (c.ab) return (uint64_t)(s / c.intervalS + 1) * (sizeof(abtest::Sweep) + sizeof(abtest::Mark)) + s / 60 * sizeof(abtest::Check);
+  return (uint64_t)(s / c.intervalS + 1) * sizeof(keydrift::Sweep);
 }
 
 // ---------------------------------------------------------------- the jacks
@@ -248,17 +290,27 @@ static void enter(State s) {
   t().st.note = "";
 }
 
+static bool markAb(uint32_t kind) {
+  const abtest::Mark m = {abtest::MARK, now(), kind, (uint32_t)t().lastId};
+  return appendKeys(&m, sizeof m);
+}
+
 static void leave(const char *why) {
   t().run.stop();
   t().keyRun.stop();
+  const bool part = t().ab.cut(millis());  // half a validation sweep is worth keeping, marked
   freq::toneStop();
   if (state == State::Running) {
     LittleFS.remove(RUN_FILE);
-    if (t().st.cfg.keys) {
+    if (t().st.cfg.ab) {
+      if (part) appendKeys(&t().ab.sweep(), sizeof(abtest::Sweep));
+      markAb(strcmp(why, "Finished") ? abtest::STOPPED : abtest::FINISHED);
+    } else if (t().st.cfg.keys) {
       const keydrift::End e = {keydrift::END, now(), strcmp(why, "Finished") ? 2u : 1u};
       appendKeys(&e, sizeof e);
     }
   }
+  thermalcal::smoothing(NAN);
   state = State::Off;
   holdBoth(NAN, true);
   modengine::setTestHold(false);
@@ -308,6 +360,95 @@ static void showKeys(const keydrift::Sweep &w, bool count = false) {
   x.st.fileKb = (uint32_t)((uint64_t)x.st.done * sizeof w / 1024);
   x.nextDown = !w.down();
 }
+// v3.59 the thermal validation
+static void showC4(const abtest::Place &p, uint32_t at) {  // needs the Guard
+  abtest::Live &l = t().live;
+  for (int o = 0; o < OSCS; o++) {
+    l.c4Raw[o] = p.p[abtest::RAW][o].valid() ? abtest::errorOf(p.p[abtest::RAW][o], 60) : NAN;
+    l.c4Comp[o] = p.p[abtest::COMP][o].valid() ? abtest::errorOf(p.p[abtest::COMP][o], 60) : NAN;
+  }
+  l.c4At = at;
+  l.haveCheck = true;
+}
+static void showAb(const abtest::Sweep &w, bool count = false) {
+  Test &x = t();
+  Guard lk;
+  bool bad = false;
+  abtest::Live &l = x.live;
+  if (!count) x.abLast = w;
+  for (int o = 0; o < OSCS; o++) {
+    int good = 0, all = 0;
+    for (int s = 0; s < abtest::PLACES; s++)
+      if (!abtest::isRef(s) && abtest::done(w.place[s])) all++, good += abtest::pairOk(w.place[s], o);
+    x.st.good[o] += good, x.st.bad[o] += all - good;
+    bad |= good < all;
+    if (count) continue;
+    const abtest::Stats s = abtest::stats(w, o);
+    const abtest::Errors &a = s.way[abtest::RAW], &b = s.way[abtest::COMP];
+    l.rawRms[o] = a.rms, l.compRms[o] = b.rms, l.p95[o] = b.p95, l.max[o] = b.max;
+    l.better[o] = s.better, l.betterC4[o] = s.betterC4, l.raw27[o] = a.span27, l.comp27[o] = b.span27;
+  }
+  if (!count) {
+    l.haveSweep = true;
+    if (!(w.flags & abtest::CUT)) showC4(w.place[abtest::PLACES - 1], w.t + w.tookMs / 1000);
+  }
+  x.st.done++;
+  x.st.failed += bad;
+  x.st.tookS = (w.tookMs + 500) / 1000;
+  x.st.missed = w.id + 1 - x.st.done;
+  x.st.fileKb = (uint32_t)((uint64_t)x.st.done * sizeof w / 1024);
+}
+static void newLive() {  // needs the Guard
+  abtest::Live &l = t().live;
+  l = abtest::Live();
+  for (float *v : {l.rawRms, l.compRms, l.p95, l.max, l.better, l.betterC4, l.raw27, l.comp27, l.c4Raw, l.c4Comp}) v[0] = v[1] = NAN;
+}
+static bool recallAb(uint32_t session) {
+  Test &x = t();
+  {
+    Guard lk;
+    newLive();
+    x.lastId = -1;
+    x.st.good[0] = x.st.good[1] = x.st.bad[0] = x.st.bad[1] = 0;
+    x.st.done = x.st.failed = x.st.missed = x.st.tookS = x.st.fileKb = 0;
+    x.st.have = false;
+  }
+  AbReader to;
+  to.sweep = [&](const abtest::Sweep &w) {
+    x.lastId = w.id;
+    x.abLast = w;
+    showAb(w, true);
+  };
+  to.mark = [&](const abtest::Mark &m) {  // a sweep that began but was lost must not be done twice
+    if (m.kind == abtest::BEGAN) x.lastId = std::max(x.lastId, (int32_t)m.id);
+  };
+  if (!readAb(session, x.abHead, to)) return false;
+  if (x.st.done) {  // the numbers of the last one
+    const uint32_t kb = x.st.fileKb, good[2] = {x.st.good[0], x.st.good[1]}, bad[2] = {x.st.bad[0], x.st.bad[1]};
+    const uint32_t n = x.st.done, failed = x.st.failed, missed = x.st.missed;
+    showAb(x.abLast);
+    Guard lk;
+    x.st.done = n, x.st.failed = failed, x.st.missed = missed, x.st.fileKb = kb;
+    for (int o = 0; o < OSCS; o++) x.st.good[o] = good[o], x.st.bad[o] = bad[o];
+  }
+  x.keyOnFlash = !datalog::sdPresent();
+  x.ab.setup(x.abHead.setup);  // the table of when it began, whatever was imported since
+  x.checked = false;
+  Guard lk;
+  x.session = x.st.session = session;
+  static_cast<Config &>(x.st.cfg) = x.abHead.base.cfg;
+  x.st.cfg.keys = x.st.cfg.ab = true;
+  x.st.cfg = octdrift::checked(x.st.cfg);
+  x.st.sd = !x.keyOnFlash;
+  x.live.refTemp = x.abHead.setup.cal.osc[0].refTemp;
+  snprintf(x.live.id, sizeof x.live.id, "%s", thermal::idOf(x.abHead.setup.cal).c_str());
+  return true;
+}
+abtest::Live abLive() {
+  Guard lk;
+  return t().live;
+}
+
 static bool recallKeys(uint32_t session) {
   Test &x = t();
   FileHead h;
@@ -331,28 +472,27 @@ static bool recallKeys(uint32_t session) {
   Guard lk;
   x.session = x.st.session = session;
   static_cast<Config &>(x.st.cfg) = h.cfg;
-  x.st.cfg.keys = true;
+  x.st.cfg.keys = true, x.st.cfg.ab = false;
   x.st.cfg = checked(x.st.cfg);
   x.st.sd = !x.keyOnFlash;
   return true;
 }
 bool lastKeys(const std::function<void(const keydrift::Sweep &, const keydrift::Baseline &)> &fn) {
   Guard lk;
-  if (!t().st.cfg.keys || !t().st.done) return false;
+  if (!t().st.cfg.keys || t().st.cfg.ab || !t().st.done) return false;
   fn(t().keyLast, t().keyBase);
   return true;
 }
 
 // Fills in everything from the file: after a restart, and for the last test when none runs
 static bool recall(uint32_t session) {
-  if (LittleFS.exists(pathOf(session, true))) return recallKeys(session);
-  if (datalog::sdPresent()) {
-    bool there;
-    {
+  for (Kind k : {Kind::Keys, Kind::Ab}) {
+    bool there = LittleFS.exists(pathOf(session, k));
+    if (!there && datalog::sdPresent()) {
       CardLock lk(true);
-      there = SD.exists(pathOf(session, true));
+      there = SD.exists(pathOf(session, k));
     }
-    if (there) return recallKeys(session);
+    if (there) return k == Kind::Ab ? recallAb(session) : recallKeys(session);
   }
   Test &x = t();
   FileHead h;
@@ -368,7 +508,7 @@ static bool recall(uint32_t session) {
   if (!ok) return false;
   x.session = x.st.session = session;
   static_cast<Config &>(x.st.cfg) = checked(h.cfg);
-  x.st.cfg.keys = false;
+  x.st.cfg.keys = x.st.cfg.ab = false;
   return true;
 }
 
@@ -383,6 +523,7 @@ void begin() {
   if (File f = LittleFS.open(RUN_FILE, FILE_READ)) f.read((uint8_t *)&session, sizeof session);
   if (session && recall(session) && voct::bipolar()) {
     t().restarted = true;
+    if (t().st.cfg.ab) markAb(abtest::RESTARTED), thermalcal::smoothing(t().abHead.setup.tauS);
     enter(State::Running);  // the jacks go to 0 V now, the sweeps wait for the clock
     return;
   }
@@ -431,7 +572,20 @@ static void startNow(const Plan &c) {
   h.cfg = c;
   snprintf(h.fw, sizeof h.fw, "%s", FW_VERSION);
   const bool sd = c.keys && datalog::sdPresent();
-  const bool ok = append(pathOf(h.session, c.keys), &h, sizeof h, sd);
+  bool ok;
+  if (c.ab) {  // the table and the settings go into the file: what happens to them later doesn't matter
+    abtest::Head &a = x.abHead;
+    memset((void *)&a, 0, sizeof a);
+    const thermalcal::Settings s = thermalcal::settings();
+    h.magic = abtest::HEAD;
+    a.base = h;
+    thermalcal::get(a.setup.cal);
+    a.setup.opt = s.opt, a.setup.tauS = s.tauS, a.setup.turns = s.turns;
+    ok = append(pathOf(h.session, Kind::Ab), &a, sizeof a, sd);
+    thermalcal::smoothing(s.tauS);
+  } else {
+    ok = append(pathOf(h.session, kindOf(c)), &h, sizeof h, sd);
+  }
   listOk = false;
   File f = LittleFS.open(RUN_FILE, FILE_WRITE);
   const bool marked = f && f.write((const uint8_t *)&h.session, 4) == 4;
@@ -542,7 +696,62 @@ bool poll(bool climateOk, float tempC, float rh) {
       }
     }
   }
-  const bool sweeping = x.run.running() || kr.running();
+  // --- or the thermal validation: each note raw and compensated, so each jack gets its own voltage
+  abtest::Runner &ab = x.ab;
+  if (ab.wantsNote()) {
+    float v[OSCS], hint[OSCS];
+    uint16_t dac[OSCS];
+    bool clip[OSCS];
+    uint32_t seq[OSCS];
+    for (int o = 0; o < OSCS; o++) hint[o] = r[o].valid ? r[o].hz : 0;
+    ab.prepare(thermalcal::climate(rh), ms, hint, v);
+    for (int o = 0; o < OSCS; o++) {
+      tuner::tuners[o].hold(v[o], false);
+      const voctcode::Code code = voct::codeFor(o, v[o]);
+      dac[o] = code.code();
+      clip[o] = code.clip() != 0;
+      seq[o] = freq::latestFast(o).seq;
+    }
+    ab.began(seq, dac, clip, ms);
+  }
+  if (ab.running()) {
+    for (int o = 0; o < OSCS; o++) {
+      tonemeter::Point p[8];
+      const int n = freq::tonePoints(o, p, 8);
+      for (int i = 0; i < n; i++) ab.add(o, p[i], ms);
+      double hz;
+      if (ab.wantsMeter(o, ms, hz)) freq::toneStart(o, hz);
+      ab.rough(o, r[o].seq, r[o].valid, r[o].hz, r[o].vpp);
+    }
+    const abtest::Runner::Ready ready = ab.tick(ms);
+    if (ready != abtest::Runner::Ready::No) {
+      freq::toneStop();
+      holdBoth(0, false);
+      x.sweepEndMs = x.checkMs = ms;
+      x.sweptBefore = x.checked = true;
+      const bool sweep = ready == abtest::Runner::Ready::Sweep;
+      if (!(sweep ? appendKeys(&ab.sweep(), sizeof(abtest::Sweep)) : appendKeys(&ab.check(), sizeof(abtest::Check)))) {
+        Guard lk;
+        x.st.note = "Could not save the last measurement";
+      } else if (x.keyOnFlash && datalog::sdPresent()) {
+        Guard lk;
+        x.st.sd = false;
+        x.st.note = "SD card failed: saving to the flash";
+      }
+      if (sweep) {
+        showAb(ab.sweep());
+        if (x.st.freeMb10) {  // looked up before: then it is quick
+          const uint32_t mb10 = (uint32_t)(roomFor(!x.keyOnFlash) * 10 / 1048576);
+          Guard lk;
+          x.st.freeMb10 = mb10;
+        }
+      } else {
+        Guard lk;
+        showC4(ab.check().place, ab.check().t);
+      }
+    }
+  }
+  const bool sweeping = x.run.running() || kr.running() || ab.running();
   // Back at C4: 3 seconds until the 1 s readings are clean again
   const bool after = x.sweptBefore && !sweeping && ms - x.sweepEndMs < 3000;
 
@@ -555,7 +764,19 @@ bool poll(bool climateOk, float tempC, float rh) {
       return after;
     }
     const int32_t id = due(x.session, x.st.cfg, x.lastId, clock);
-    if (id >= 0) {
+    const bool isAb = x.st.cfg.ab;
+    const uint32_t left = x.st.cfg.intervalS - (clock - x.session) % x.st.cfg.intervalS;
+    if (isAb && ((id < 0 && ms - x.checkMs >= 60000 && left > 15) || !x.checked)) {
+      // C4 once a minute, and always before the first sweep: that one needs a reference too
+      ab.startCheck(clock, x.lastId, ms, x.st.cfg.settleMs);
+    } else if (id >= 0 && isAb) {
+      x.lastId = id;
+      markAb(abtest::BEGAN);
+      const uint32_t n = x.st.done;  // up, down, and the order of raw and compensated, in turns
+      ab.start(clock, id, ms, x.st.cfg.settleMs, (x.restarted ? flag::RESTART : 0) | (n % 2 ? keydrift::flag::DOWN : 0), n,
+               (clock - x.session - id * x.st.cfg.intervalS) * 1000);
+      x.restarted = false;
+    } else if (id >= 0) {
       x.lastId = id;
       const uint8_t again = x.restarted ? flag::RESTART : 0;
       if (x.st.cfg.keys) kr.start(clock, id, ms, x.st.cfg.settleMs, again | (x.nextDown ? keydrift::flag::DOWN : 0));
@@ -569,9 +790,18 @@ bool poll(bool climateOk, float tempC, float rh) {
     x.reassertMs = ms;
     if (!sweeping) holdBoth(0, !after);
     Guard lk;
-    x.st.step = x.run.running() ? x.run.step() : kr.running() ? kr.step() : -1;
+    x.st.step = x.run.running() ? x.run.step() : kr.running() ? kr.step() : ab.sweeping() ? ab.step() : -1;
     x.st.steps = x.st.cfg.keys ? keydrift::STEPS : STEPS;
     if (kr.running()) x.st.key = kr.key(), x.st.down = kr.down();
+    if (ab.running()) x.st.key = ab.key(), x.st.down = ab.down();
+    if (x.st.cfg.ab) {
+      const abtest::Climate c = thermalcal::climate(rh);
+      const thermal::Cal &cal = x.abHead.setup.cal;
+      x.live.filteredC = c.filteredC, x.live.rate = c.rate;
+      x.live.beyond = c.filteredC < cal.trainLo || c.filteredC > cal.trainHi;
+      x.live.checking = ab.running() && !ab.sweeping();
+      x.live.comp = ab.running() && ab.way() == abtest::COMP;
+    }
     x.st.climateOk = climateOk;
     x.st.tempC = tempC;
     x.st.rh = rh;

@@ -19,7 +19,7 @@ patch::Settings settings();      // a copy of the current settings
 // From the web page (another task): replace the patch part of the settings (outputs, V/oct,
 // MIDI, clock, sequencer). The ui task applies it at its next frame; screen/WiFi stay as they are.
 void requestPatch(const patch::Settings &s);
-void requestTool(int tool);  // open a tool on the screen: 1 VCO calibration, 2 piano sweep, 3 oscillator monitor, 4 drift test, 5 the same with 88 keys
+void requestTool(int tool);  // open a tool on the screen: 1 VCO calibration, 2 piano sweep, 3 oscillator monitor, 4 drift test, 5 the same with 88 keys, 6 thermal validation
 // v3.52, for the phone app: the open tool as JSON (toolview.h), and using it
 std::string toolJson();
 void useTool(const std::string &label, int d);  // d = 0: push that line, else turn its value

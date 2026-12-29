@@ -37,6 +37,7 @@
 #include "webupdate.h"
 #include "secrets.h"
 #include "sht45.h"
+#include "thermalcal.h"
 #include "tuner.h"
 #include "sampler.h"
 #include "ui_task.h"
@@ -45,7 +46,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.58";
+const char *FW_VERSION = "driftlog-3.59";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -149,6 +150,7 @@ static void controlTask(void *) {
       lastShtMs = millis();
       auto t = sht45::read();
       env.shtOk = t.ok;
+      thermalcal::addTemp(t.ok, t.tempC);
       if (t.ok) {
         env.tempC = t.tempC;
         env.rh = t.rh;
@@ -345,6 +347,7 @@ void setup() {
   ui_task::recover();
   heapMark("storage");
   tuner::begin();
+  thermalcal::begin();  // before the test: that one uses the table
   octdrift::begin();  // goes on with a test that was running
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");

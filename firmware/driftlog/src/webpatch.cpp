@@ -37,6 +37,7 @@
 
 #include "modengine.h"
 #include "octdrift_task.h"
+#include "thermalcal.h"
 #include "patchio.h"
 #include "patchpage.h"
 #include "presets.h"
@@ -311,14 +312,70 @@ static void setMonitor() {  // on=0/1, limit=cents, restart=1: only what changes
 
 // v3.47 the multi-octave drift test (octdrift.h), for the Tools tab. A number that is not there = null
 static String jnum(double v, int digits) { return std::isnan(v) ? String("null") : String(v, digits); }
+// v3.59 the thermal validation: the live numbers, the settings, and which table there is
+static String thermalJson() {
+  const abtest::Live l = octdrift::abLive();
+  const thermalcal::Settings c = thermalcal::settings();
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  const abtest::Climate k = thermalcal::climate(NAN);
+  auto two = [](const char *name, const float *v, int digits) { return ",\"" + String(name) + "\":[" + jnum(v[0], digits) + "," + jnum(v[1], digits) + "]"; };
+  String j;
+  j.reserve(900);
+  j = "{\"id\":\"" + String(thermal::idOf(cal).c_str()) + "\",\"test\":\"" + l.id + "\",\"ref\":" + String(cal.osc[0].refTemp, 2) + ",\"scale\":[" +
+      String(cal.osc[0].scale, 6) + "," + String(cal.osc[1].scale, 6) + "],\"range\":[" + String(cal.trainLo, 2) + "," + String(cal.trainHi, 2) +
+      "],\"old\":" + String((int)thermalcal::hasOld()) + ",\"play\":" + String((int)c.play) + ",\"calc\":" + String(c.turns ? 2 : c.opt.exact ? 1 : 0) +
+      ",\"beyond\":" + String((int)c.opt.beyond) + ",\"tau\":" + String(c.tauS, 0) + ",\"limit\":" + String(c.opt.limitCt, 0) +
+      ",\"temp\":" + jnum(k.filteredC, 2) + ",\"rate\":" + jnum(k.rate, 3) + ",\"trend\":\"" + thermal::trend(k.rate) + "\",\"out\":" +
+      String((int)(k.filteredC < cal.trainLo || k.filteredC > cal.trainHi)) + ",\"comp\":" + String((int)l.comp) + ",\"check\":" + String((int)l.checking);
+  if (l.haveCheck) j += two("c4raw", l.c4Raw, 2) + two("c4comp", l.c4Comp, 2) + ",\"c4at\":" + String(l.c4At);
+  if (l.haveSweep)
+    j += two("raw", l.rawRms, 2) + two("rms", l.compRms, 2) + two("p95", l.p95, 2) + two("max", l.max, 2) + two("better", l.better, 1) +
+         two("betterc4", l.betterC4, 1) + two("span0", l.raw27, 2) + two("span1", l.comp27, 2);
+  return j + "}";
+}
+static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
+// calc = 0 plain formula, 1 exact, 2 in turns; play, beyond, tau (s), limit (ct); do = restore | factory.
+// A table: the text of the CSV as the body, name = what to call it
+static void setThermal() {
+  std::string err;
+  if (srv->hasArg("name")) {
+    const String body = srv->arg("plain");
+    err = body.length() > 20000 ? "That file is too big for a table" : thermalcal::import(body.c_str(), srv->arg("name").c_str());
+  } else if (srv->arg("do") == "restore") {
+    err = thermalcal::restore();
+  } else if (srv->arg("do") == "factory") {
+    err = thermalcal::factory();
+  } else {
+    thermalcal::Settings c = thermalcal::settings();
+    if (srv->hasArg("play")) c.play = srv->arg("play") == "1";
+    if (srv->hasArg("beyond")) c.opt.beyond = srv->arg("beyond") == "1";
+    if (srv->hasArg("tau")) c.tauS = srv->arg("tau").toFloat();
+    if (srv->hasArg("limit")) c.opt.limitCt = srv->arg("limit").toFloat();
+    if (srv->hasArg("calc")) c.opt.exact = srv->arg("calc") == "1", c.turns = srv->arg("calc") == "2";
+    thermalcal::set(c);
+  }
+  if (!err.empty()) return srv->send(400, "text/plain", err.c_str());
+  sendThermal();
+}
+static void thermalCsv() {
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  String text = thermal::CSV_HEAD;
+  text.reserve(6000);
+  for (int i = 0; i < thermal::KEYS; i++) text += thermal::csvLine(cal, i).c_str();
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(thermal::idOf(cal).c_str()) + ".csv\"");
+  srv->send(200, "text/csv", text);
+}
+
 static void sendOct() {
   const octdrift::Status s = octdrift::status();
   String j;
-  j.reserve(2400);
+  j.reserve(3400);
   j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
       ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
       ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
-      ",\"keys\":" + String((int)s.cfg.keys) + ",\"steps\":" + String(s.steps) + ",\"key\":" + String(s.key) + ",\"down\":" + String((int)s.down) +
+      ",\"keys\":" + String((int)s.cfg.keys) + ",\"ab\":" + String((int)s.cfg.ab) + ",\"steps\":" + String(s.steps) + ",\"key\":" + String(s.key) + ",\"down\":" + String((int)s.down) +
       ",\"missed\":" + String(s.missed) + ",\"took\":" + String(s.tookS) + ",\"good\":[" + String(s.good[0]) + "," + String(s.good[1]) +
       "],\"bad\":[" + String(s.bad[0]) + "," + String(s.bad[1]) + "],\"rms\":[" + jnum(s.rms[0], 2) + "," + jnum(s.rms[1], 2) + "],\"peroct\":[" +
       jnum(s.perOct[0], 2) + "," + jnum(s.perOct[1], 2) + "],\"c4drift\":[" + jnum(s.refDrift[0], 2) + "," + jnum(s.refDrift[1], 2) +
@@ -332,7 +389,11 @@ static void sendOct() {
   first = true;
   for (const octdrift::Session &x : octdrift::sessions())
     if (x.keys) j += (first ? "" : ",") + String(x.id), first = false;
-  j += "],\"osc\":[";
+  j += "],\"valid\":[";  // and which are a thermal validation
+  first = true;
+  for (const octdrift::Session &x : octdrift::sessions())
+    if (x.ab) j += (first ? "" : ",") + String(x.id), first = false;
+  j += "],\"th\":" + thermalJson() + ",\"osc\":[";
   for (int o = 0; s.have && o < octdrift::OSCS; o++) {
     j += o ? ",{\"notes\":[" : "{\"notes\":[";
     for (int i = 0; i < octdrift::STEPS; i++) {  // [Hz, error, drift, tracking drift, jitter, valid]
@@ -346,11 +407,11 @@ static void sendOct() {
   }
   srv->send(200, "application/json", j + "]}");
 }
-static void setOct() {  // do=start (keys = 1: all 88, interval = min, hours, settle = ms) | tune | stop | delete (session)
+static void setOct() {  // do=start (keys = 1: all 88, 2: thermal validation, interval = min, hours, settle = ms) | tune | stop | delete (session)
   const String what = srv->arg("do");
   const char *err = "";
   if (what == "start") {
-    octdrift::Plan c = octdrift::Plan::standard(srv->arg("keys") == "1");
+    octdrift::Plan c = octdrift::Plan::standard(srv->arg("keys") == "1", srv->arg("keys") == "2");
     if (srv->hasArg("interval")) c.intervalS = lroundf(srv->arg("interval").toFloat() * 60);
     if (srv->hasArg("hours")) c.durationS = lroundf(srv->arg("hours").toFloat() * 3600);
     if (srv->hasArg("settle")) c.settleMs = srv->arg("settle").toInt();
@@ -370,13 +431,68 @@ static void setOct() {  // do=start (keys = 1: all 88, interval = min, hours, se
 }
 // The whole test as text, made line by line from the small file. summary=1: one line per oscillator per
 // sweep. session=all: every test with six notes, session=allkeys: every one with 88. Works while a test runs.
+// v3.59 the thermal validation as text: every measurement, or (sum) one line per oscillator per sweep. What
+// happened in between (a restart, a sweep that was lost) has its own line in the summary.
+static void abCsv(uint32_t id, bool sum, String &chunk) {
+  struct Line {
+    char s[abtest::CSV_LINE];
+  };
+  static Line &line = inPsram<Line>();
+  static abtest::Head &h = inPsram<abtest::Head>();
+  auto put = [&](int n) {
+    chunk.concat(line.s, n);
+    if (chunk.length() > 3000) srv->sendContent(chunk), chunk = "";
+  };
+  auto here = [] { return srv->client().connected(); };  // else the download was cancelled
+  std::string cal;
+  bool open = false, ended = false;  // open = a sweep began, and its result has not come yet
+  uint32_t began = 0, beganId = 0;
+  auto lost = [&] {
+    if (open && sum && here()) put(abtest::markLine(line.s, sizeof line.s, id, began, beganId, "sweep_lost"));
+    open = false;
+  };
+  octdrift::AbReader to;
+  to.sweep = [&](const abtest::Sweep &w) {
+    open = ended = false;
+    if (!here()) return;
+    if (cal.empty()) cal = thermal::idOf(h.setup.cal);
+    for (int s = 0; s < (sum ? 1 : abtest::PLACES); s++)
+      for (int o = 0; o < abtest::OSCS; o++)
+        if (sum) put(abtest::summaryLine(line.s, sizeof line.s, h, w, o));
+        else if (abtest::done(w.place[s])) put(abtest::rawLine(line.s, sizeof line.s, id, h.setup, cal, w.t, w.id, &w, s, w.place[s], o));
+  };
+  to.check = [&](const abtest::Check &c) {
+    if (sum || !here()) return;
+    if (cal.empty()) cal = thermal::idOf(h.setup.cal);
+    for (int o = 0; o < abtest::OSCS; o++) put(abtest::rawLine(line.s, sizeof line.s, id, h.setup, cal, c.t, c.id, nullptr, 0, c.place, o));
+  };
+  to.mark = [&](const abtest::Mark &m) {
+    if (m.kind == abtest::BEGAN) {
+      lost();
+      open = true, began = m.t, beganId = m.id;
+      return;
+    }
+    lost();
+    if (m.kind != abtest::RESTARTED) ended = true;
+    if (sum && here())
+      put(abtest::markLine(line.s, sizeof line.s, id, m.t, UINT32_MAX,
+                           m.kind == abtest::RESTARTED ? "module_restarted" : m.kind == abtest::FINISHED ? "test_finished" : "test_stopped"));
+  };
+  octdrift::readAb(id, h, to);
+  if (!sum || ended) return;
+  const bool runs = octdrift::active() && octdrift::status().session == id;
+  if (!runs) lost();
+  put(abtest::markLine(line.s, sizeof line.s, id, time(nullptr), UINT32_MAX, runs ? "test_running" : "test_interrupted"));
+}
 static void octCsv() {
-  const bool sum = srv->arg("summary") == "1", allSix = srv->arg("session") == "all", allKeys = srv->arg("session") == "allkeys";
+  const bool sum = srv->arg("summary") == "1", allSix = srv->arg("session") == "all", allAb = srv->arg("session") == "allab",
+             allKeys = srv->arg("session") == "allkeys" || allAb;
   const auto list = octdrift::sessions();
   const uint32_t want = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : list.empty() ? 0 : list.back().id;
-  bool found = false, keys = allKeys;
+  bool found = false, keys = allKeys, ab = allAb;
+  auto wanted = [&](const octdrift::Session &x) { return allSix || allKeys ? x.keys == allKeys && x.ab == allAb : x.id == want; };
   for (const octdrift::Session &x : list)
-    if (allSix || allKeys ? x.keys == allKeys : x.id == want) found = true, keys = x.keys;
+    if (wanted(x)) found = true, keys = x.keys, ab = x.ab;
   if (!found) return srv->send(404, "text/plain", "no such drift test");
   char name[96], when[20] = "all";
   if (!allSix && !allKeys) {  // the local time it began
@@ -385,13 +501,15 @@ static void octCsv() {
     localtime_r(&t, &g);
     strftime(when, sizeof when, "%Y%m%d_%H%M", &g);
   }
-  snprintf(name, sizeof name, "attachment; filename=\"%s_%s_%s.csv\"", keys ? "full_keyboard" : "multioctave", sum ? "summary" : "drift", when);
+  if (ab) snprintf(name, sizeof name, "attachment; filename=\"thermal_validation_%s%s.csv\"", sum ? "summary_" : "", when);
+  else snprintf(name, sizeof name, "attachment; filename=\"%s_%s_%s.csv\"", keys ? "full_keyboard" : "multioctave", sum ? "summary" : "drift", when);
   srv->sendHeader("Content-Disposition", name);
   srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv->send(200, "text/csv", "");
   String chunk;
   chunk.reserve(4096);
-  chunk = keys ? (sum ? keydrift::SUMMARY_HEAD : keydrift::RAW_HEAD) : sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
+  if (ab) chunk = sum ? abtest::SUMMARY_HEAD : abtest::RAW_HEAD;
+  else chunk = keys ? (sum ? keydrift::SUMMARY_HEAD : keydrift::RAW_HEAD) : sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
   char line[400];
   auto put = [&](int n) {
     chunk.concat(line, n);
@@ -401,7 +519,11 @@ static void octCsv() {
   static keydrift::Baseline &keyBase = inPsram<keydrift::Baseline>();
   octdrift::FileHead h;
   for (const octdrift::Session &x : list) {
-    if (allSix || allKeys ? x.keys != allKeys : x.id != want) continue;
+    if (!wanted(x)) continue;
+    if (ab) {
+      abCsv(x.id, sum, chunk);
+      continue;
+    }
     if (keys) {
       keyBase = keydrift::Baseline();
       uint32_t why;
@@ -434,12 +556,13 @@ static void octCsv() {
 
 // The numbers behind the graphs (keydrift::graphLine). First line: 1 = all 88 keys, 0 = six notes.
 // from = a sweep: only the newer ones, so a page that stays open gets little.
+// A thermal validation has two sets: way=0 the raw notes, way=1 the compensated ones.
 static void octGraph() {
   const uint32_t want = strtoul(srv->arg("session").c_str(), nullptr, 10);
   const int64_t from = srv->hasArg("from") ? srv->arg("from").toInt() : 0;
-  bool found = false, keys = false;
+  bool found = false, keys = false, ab = false;
   for (const octdrift::Session &x : octdrift::sessions())
-    if (x.id == want) found = true, keys = x.keys;
+    if (x.id == want) found = true, keys = x.keys, ab = x.ab;
   if (!found) return srv->send(404, "text/plain", "no such drift test");
   srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv->send(200, "text/plain", "");
@@ -459,7 +582,16 @@ static void octGraph() {
   };
   octdrift::FileHead h;
   uint32_t why;
-  if (keys) octdrift::readKeys(want, h, why, sweep);
+  if (ab) {
+    static abtest::Head &head = inPsram<abtest::Head>();
+    const int way = srv->arg("way") == "1" ? abtest::COMP : abtest::RAW;
+    octdrift::AbReader to;
+    to.sweep = [&](const abtest::Sweep &w) {
+      if ((int64_t)w.id < from || w.flags & abtest::CUT || !srv->client().connected()) return;
+      for (int o = 0; o < abtest::OSCS; o++) put(abtest::graphLine(line.s, sizeof line.s, w, o, way));
+    };
+    octdrift::readAb(want, head, to);
+  } else if (keys) octdrift::readKeys(want, h, why, sweep);
   else octdrift::read(want, h, sweep);
   if (chunk.length()) srv->sendContent(chunk);
   srv->sendContent("");
@@ -981,6 +1113,9 @@ void begin(WebServer &server) {
   server.on("/api/octdrift", HTTP_GET, sendOct);
   server.on("/api/octdrift", HTTP_POST, setOct);
   server.on("/multioctave.csv", octCsv);
+  server.on("/api/thermal", HTTP_GET, sendThermal);
+  server.on("/api/thermal", HTTP_POST, setThermal);
+  server.on("/thermal.csv", thermalCsv);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
@@ -1012,7 +1147,7 @@ void begin(WebServer &server) {
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
     if (octdrift::active() && srv->arg("monitor") != "1" && !srv->arg("octdrift").toInt())
       return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
-    ui_task::requestTool(srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    ui_task::requestTool(srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

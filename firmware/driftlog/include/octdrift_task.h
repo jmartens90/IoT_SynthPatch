@@ -7,12 +7,15 @@
 //
 // v3.48: the 88-note test (keydrift.h) runs here too. Its files are /multi/<start>.key, on the SD card when
 // there is one (0.7 MB per day), else on the flash: a head, a record of 5 KB per sweep, and an end mark.
+//
+// v3.59: and the thermal validation (abtest.h), in /multi/<start>.abt, in the same place. 12 KB per sweep.
 #pragma once
 #include <Arduino.h>
 
 #include <functional>
 #include <vector>
 
+#include "abtest.h"
 #include "keydrift.h"
 #include "octdrift.h"
 
@@ -32,13 +35,22 @@ bool active();  // tuning or running: the jacks are not free
 
 struct Session {
   uint32_t id;
-  bool keys;
+  bool keys;  // all 88
+  bool ab;    // v3.59 the thermal validation (then keys is true too)
 };
 std::vector<Session> sessions();  // oldest first
 // The 88-note test, sweep by sweep. why = 0: runs or was cut off, 1 = finished, 2 = stopped
 bool readKeys(uint32_t session, FileHead &head, uint32_t &why, const std::function<void(const keydrift::Sweep &)> &fn);
 // The last complete sweep of it: fn gets it while nobody changes it. False = there is none
 bool lastKeys(const std::function<void(const keydrift::Sweep &, const keydrift::Baseline &)> &fn);
+// v3.59 the thermal validation. `mark` gets everything that is not a sweep or a check
+struct AbReader {
+  std::function<void(const abtest::Sweep &)> sweep;
+  std::function<void(const abtest::Check &)> check;
+  std::function<void(const abtest::Mark &)> mark;
+};
+bool readAb(uint32_t session, abtest::Head &head, const AbReader &to);
+abtest::Live abLive();
 bool read(uint32_t session, FileHead &head, const std::function<void(const Sweep &)> &fn);
 bool erase(uint32_t session);  // not the one that runs
 

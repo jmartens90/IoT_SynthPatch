@@ -109,6 +109,7 @@ class Tuner {
   Lin linState();
   float linVolts(float pitchV, bool evenIfOff = false);
   void setLin(bool on);
+  void refresh();  // v3.59: the correction changed (thermalcal.h): give the jack its voltage again
   bool saveTable(const VcoTable &t);  // and switches it on
   void reapply();            // after SW3 changed: clamp base and rewrite the DAC
   bool consumeChanged();     // true once after any setting changed (for the log flags)

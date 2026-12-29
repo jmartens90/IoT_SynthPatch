@@ -557,3 +557,13 @@ where the next question starts (`include/logpart.h`). That one, `GET /api/sample
 module, a dot or a cable to see only its own cables. *Tidy up* places the modules by itself (short cables, few crossings), and the
 browser remembers the layout of every patch.
 
+**v3.59:** thermal A/B validation (Menu > Tuning > Thermal A/B test, or web page Tools > Thermal A/B validation). Every one of the 88
+keys is played twice: raw, and then with the voltage the compensation asks for. Both are really measured.
+  - Correction = -(error of the key + scale x octaves from C4 x (T - 23.5 C)) / 1200, plus the last raw C4 that was measured *before*
+    the note. The table is frozen: the test never changes it. The built-in one is docs/calibration/VCO_thermal_fit_20261228.csv.
+  - The corrected jack gets another voltage than the key's own, and there the VCO has a slightly different error. "Calculation" chooses
+    the plain formula, "exact" (looks the error up at the voltage that is really sent) or "in turns" (4 sweeps with each).
+  - Maths and state machine: include/thermal.h and include/abtest.h (tools/test_thermal.cpp, tools/test_abtest.cpp).
+    Table and settings on the module: src/thermalcal.cpp. Jacks, schedule and files: src/octdrift.cpp.
+  - CSV: `/multioctave.csv?session=..` (`&summary=1`), `session=allab` for every A/B test. Table: `GET/POST /api/thermal`, `/thermal.csv`.
+  - "Correct while playing" uses the same table for normal notes, with interpolation in between. It is off by default.

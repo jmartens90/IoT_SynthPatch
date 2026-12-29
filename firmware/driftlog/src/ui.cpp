@@ -2070,9 +2070,11 @@ class MonitorPage : public MenuPage {
 // The 24-hour test of octdrift.h. This page only shows it and starts or stops it: the test itself runs
 // in the control task, so you can leave this page and the screen may go off.
 // v3.49.1: the test with six notes and the one with all 88 keys each have their own page (keys = the second).
+// v3.59: and the thermal validation (ab): the 88 keys raw and compensated.
 class OctDriftPage : public MenuPage {
  public:
-  OctDriftPage(Ui &ui, bool keys) : MenuPage(keys ? "88-key drift" : "Multi-octave drift"), ui_(ui), keys_(keys) {
+  OctDriftPage(Ui &ui, bool keys, bool ab = false)
+      : MenuPage(ab ? "Thermal A/B test" : keys ? "88-key drift" : "Multi-octave drift"), ui_(ui), keys_(keys), ab_(ab) {
     using octdrift::State;
     add(std::make_unique<Action>("Tune both to C4 at 0 V", [this](Ui &u) { msg_ = u.host().octTune(); }))
         ->showIf([this] { return st_.state == State::Off; });
@@ -2089,6 +2091,12 @@ class OctDriftPage : public MenuPage {
     add(std::make_unique<Number>("Settle", [this] { return (float)cfg_.settleMs; },
                                  [this](float v) { cfg_.settleMs = (uint32_t)std::lround(v / 250) * 250; }, 250, 5000, 250,
                                  Number::Scale::Linear, "ms per note", 0))->showIf([this] { return st_.state != State::Running; });
+    if (ab_) {
+      add(std::make_unique<Choice>("Calculation", std::vector<std::string>{"plain formula", "exact", "in turns"}, [this] { return ui_.host().thermalCalc(); },
+                                   [this](int v) { ui_.host().setThermalCalc(v); }))->showIf([this] { return st_.state != State::Running; });
+      add(std::make_unique<Choice>("Correct while playing", std::vector<std::string>{"off", "on"}, [this] { return ui_.host().thermalPlay() ? 1 : 0; },
+                                   [this](int v) { ui_.host().setThermalPlay(v == 1); }))->showIf([this] { return st_.state == State::Off; });
+    }
     // At the end of the list and behind a question: one wrong push would end a day of measuring
     add(std::make_unique<Choice>("Stop", std::vector<std::string>{"no", "yes, stop"}, [] { return 0; }, [this](int v) {
       if (v == 1) ui_.host().octStop();
@@ -2097,7 +2105,7 @@ class OctDriftPage : public MenuPage {
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
     st_ = ui.host().octStatus();
-    cfg_ = st_.cfg.keys == keys_ ? st_.cfg : octdrift::Plan::standard(keys_);
+    cfg_ = mine() ? st_.cfg : octdrift::Plan::standard(keys_, ab_);
     msg_.clear();
   }
 
@@ -2136,22 +2144,51 @@ class OctDriftPage : public MenuPage {
       }
       return end(c, note, ry, y);
     } else {
-      const bool mine = s.cfg.keys == keys_ && s.done;  // the last test was one of this kind
-      row(mine ? "Last test" : "Not running", mine ? std::to_string(s.done) + " sweeps" : "", col::DIM);
+      const bool have = mine() && s.done;  // the last test was one of this kind
+      row(have ? "Last test" : "Not running", have ? std::to_string(s.done) + " sweeps" : "", col::DIM);
     }
-    if (s.cfg.keys && (s.state == State::Running || (keys_ && s.done))) {
+    if (s.cfg.ab && (s.state == State::Running || (ab_ && s.done))) {
+      abTable(c, s, ry);
+    } else if (s.cfg.keys && !s.cfg.ab && (s.state == State::Running || (keys_ && !ab_ && s.done))) {
       keyTable(c, s, ry);
     } else if (s.have && (!keys_ || s.state == State::Running)) {
       table(c, s, ry);
     } else if (s.state == State::Off) {
-      row(keys_ ? "A0 to C8 on both oscillators, with raw" : "C2 to C7 on both oscillators, with raw", "", col::DIM);
-      row("voltages. V/oct to the VCOs, their", "", col::DIM);
+      row(ab_ ? "Every key twice: raw, and corrected for" : keys_ ? "A0 to C8 on both oscillators, with raw" : "C2 to C7 on both oscillators, with raw", "", col::DIM);
+      row(ab_ ? "temperature. V/oct to the VCOs, their" : "voltages. V/oct to the VCOs, their", "", col::DIM);
       row("sound to IN L and R. SW3 at -5..+5 V.", "", col::DIM);
     }
     return end(c, note, ry, y);
   }
 
  private:
+  bool mine() const { return st_.cfg.keys == keys_ && st_.cfg.ab == ab_; }
+  // The thermal validation: how far off without and with the correction, in the last sweep
+  void abTable(Canvas &c, const octdrift::Status &s, int &ry) const {
+    const abtest::Live l = ui_.host().abLive();
+    ry += 3;
+    auto line = [&](const char *name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(200, ry, a, colour, Font::Small, Align::Right);
+      c.text(300, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](bool have, float v, const char *f = "%.2f") { return !have || std::isnan(v) ? std::string("--") : fmt(f, v); };
+    if (!std::isnan(l.filteredC)) {
+      c.text(8, ry, fmt("%+.2f C vs table", l.filteredC - l.refTemp), l.beyond ? col::ACCENT : col::DIM);
+      c.text(Canvas::W - 8, ry, l.beyond ? "outside range" : thermal::trend(l.rate), l.beyond ? col::ACCENT : col::DIM, Font::Small, Align::Right);
+      ry += 16;
+    }
+    line("cents", "VCO1", "VCO2", col::DIM);
+    line("Raw RMS", num(l.haveSweep, l.rawRms[0]), num(l.haveSweep, l.rawRms[1]), col::TEXT);
+    line("Corrected RMS", num(l.haveSweep, l.compRms[0]), num(l.haveSweep, l.compRms[1]), col::TEXT);
+    line("95 % within", num(l.haveSweep, l.p95[0]), num(l.haveSweep, l.p95[1]), col::TEXT);
+    line("Largest error", num(l.haveSweep, l.max[0]), num(l.haveSweep, l.max[1]), col::TEXT);
+    line("Better by", num(l.haveSweep, l.better[0], "%.1f %%"), num(l.haveSweep, l.better[1], "%.1f %%"), col::TEXT);
+    const std::string took = s.tookS ? "1 sweep = " + clock(s.tookS) + ", " : "";
+    c.text(8, ry, took + fmt("%.1f MB", s.fileKb / 1024.0f) + (s.sd ? " on SD" : " on flash") + (s.missed ? ", " + std::to_string(s.missed) + " missed" : ""), col::DIM);
+    ry += 16;
+  }
   static std::string clock(uint32_t v) {
     char b[16];
     snprintf(b, sizeof b, "%02u:%02u", (unsigned)(v / 60), (unsigned)(v % 60));
@@ -2236,7 +2273,7 @@ class OctDriftPage : public MenuPage {
   Ui &ui_;
   octdrift::Status st_;
   octdrift::Plan cfg_;
-  const bool keys_;
+  const bool keys_, ab_;
   int view_ = 0;
   std::string msg_;
 };
@@ -3297,6 +3334,7 @@ void Ui::build() {
   monitor_ = make(std::make_unique<MonitorPage>(*this));
   oct_ = make(std::make_unique<OctDriftPage>(*this, false));
   keyDrift_ = make(std::make_unique<OctDriftPage>(*this, true));
+  thermal_ = make(std::make_unique<OctDriftPage>(*this, true, true));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3309,6 +3347,7 @@ void Ui::build() {
   }
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
+  tuning.add(std::make_unique<Link>("Thermal A/B test", thermal_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3388,14 +3427,14 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
 }
 Ui::Tool Ui::tool() const {
   const Page *p = current();
-  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : Tool::None;
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : Tool::None;
 }
 void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
   if (tool() == Tool::None) return draw(c, l);
