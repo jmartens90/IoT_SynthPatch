@@ -281,7 +281,14 @@ void poll() {
 
 bool sdPresent() { return sdOk; }
 uint32_t recordCount() { return nTotal; }
-size_t fsTotal() { return LittleFS.totalBytes(); }
+// v3.59.1 the size never changes, so ask once. LittleFS.totalBytes() also counts every used block, which
+// reads the whole file table, and both cores stand still while the flash is read. The screen asked for it
+// on every frame: that made the CV engine need 3 to 5 ms for a round of 1 ms.
+size_t fsTotal() {
+  static size_t total = 0;
+  if (!total) total = LittleFS.totalBytes();  // 0 = not started yet
+  return total;
+}
 size_t fsUsed() {
   if (!usedCache) {  // only after a write
     voct::Busy busy("flash size");

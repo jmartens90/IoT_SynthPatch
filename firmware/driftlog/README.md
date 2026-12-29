@@ -567,3 +567,7 @@ keys is played twice: raw, and then with the voltage the compensation asks for. 
     Table and settings on the module: src/thermalcal.cpp. Jacks, schedule and files: src/octdrift.cpp.
   - CSV: `/multioctave.csv?session=..` (`&summary=1`), `session=allab` for every A/B test. Table: `GET/POST /api/thermal`, `/thermal.csv`.
   - "Correct while playing" uses the same table for normal notes, with interpolation in between. It is off by default.
+
+**v3.59.1:** the screen asked for the size of the flash on every frame, and the file system then counts all its blocks with both cores
+standing still. That made the CV engine late (3 to 5 ms per round of 1 ms). The size is now asked once. 32 KB of buffers of the
+frequency counter moved to the PSRAM, so WiFi, Bluetooth and samples fit together again.

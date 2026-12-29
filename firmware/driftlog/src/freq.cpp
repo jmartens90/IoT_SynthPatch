@@ -6,6 +6,7 @@
 #include <algorithm>
 
 #include "pins.h"
+#include "psram_alloc.h"
 
 namespace freq {
 
@@ -44,7 +45,7 @@ struct Counter {
   bool armed = false;
   float prev = 0;
   double lastCross = -1;
-  float periods[MAXP];         // ring buffer of periods in samples
+  float *periods = nullptr;    // ring buffer of MAXP periods in samples, in the PSRAM (begin())
   int head = 0, nPer = 0;      // write position, how many valid (max MAXP)
   uint32_t inGate = 0;
   float mn = 0, mx = 0;
@@ -70,7 +71,9 @@ static void publish(int ch, const Counter &c, bool valid, float hz) {
 
 // Step 4: from the periods of this gate to one frequency. Returns 0 if they make no sense.
 static float analyse(const Counter &c) {
-  static float seq[MAXP], tmp[MAXP];  // static: too big for the task's stack
+  struct Work { float seq[MAXP], tmp[MAXP]; };
+  static Work &w = inPsram<Work>();  // too big for the task's stack, and internal RAM is scarce
+  float *const seq = w.seq, *const tmp = w.tmp;
   int n = c.nPer;
   if (n < 3) return 0;
   for (int i = 0; i < n; i++) seq[i] = c.periods[(c.head - n + i + MAXP) % MAXP];  // oldest first
@@ -233,7 +236,13 @@ static void captureTask(void *) {
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  // v3.59.1: six rings of 4 KB. They are written once per period, so the slower PSRAM is fine
+  struct Rings { float ring[3 * CHANNELS][MAXP]; };
+  Rings &r = inPsram<Rings>();
   for (int ch = 0; ch < CHANNELS; ch++) {
+    counters[ch].periods = r.ring[3 * ch];
+    fastCounters[ch].periods = r.ring[3 * ch + 1];
+    quickCounters[ch].periods = r.ring[3 * ch + 2];
     counters[ch].out = last;
     fastCounters[ch].out = lastFast;
     fastCounters[ch].gate = FAST_GATE;
