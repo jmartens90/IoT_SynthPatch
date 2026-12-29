@@ -17,6 +17,7 @@
 #include "DemoLink.h"
 #include "History.h"
 #include "Module.h"
+#include "Phone.h"
 #include "WifiLink.h"
 #include "decode.h"
 #include "logo_svg.h"
@@ -58,7 +59,9 @@ int main(int argc, char *argv[]) {
   const bool dark = args.isSet("dark") || phoneDark;
   const QStringList size = args.value("size").split('x');
 
+  Phone phone;
   QQmlApplicationEngine engine;
+  engine.rootContext()->setContextProperty("phone", &phone);
   engine.rootContext()->setContextProperty("synth", &module);
   engine.rootContext()->setContextProperty("logbook", &history);
   engine.rootContext()->setContextProperty("brandName", BRAND_NAME);
@@ -75,6 +78,8 @@ int main(int argc, char *argv[]) {
 #else
   engine.load(QUrl(QStringLiteral("qrc:/SynthPatch/qml/Main.qml")));
 #endif
+  if (!engine.rootObjects().isEmpty())
+    if (auto *w = qobject_cast<QQuickWindow *>(engine.rootObjects().first())) phone.watch(w);
   connection.start();
   return app.exec();
 }

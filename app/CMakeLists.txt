@@ -5,7 +5,7 @@
 #   * "Desktop Qt 6.x"        runs on the PC. Start it with --demo to try the pages without the module
 # Android needs Qt 6.5 or newer (for the Bluetooth permission).
 cmake_minimum_required(VERSION 3.16)
-project(SynthPatchApp VERSION 2.8 LANGUAGES CXX)
+project(SynthPatchApp VERSION 2.8.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,7 +21,7 @@ if(QT_KNOWN_POLICY_QTP0004)
 endif()
 
 qt_add_executable(SynthPatchApp
-    src/main.cpp
+    src/main.cpp src/Phone.h
     src/Link.h
     src/BleLink.h src/BleLink.cpp
     src/WifiLink.h src/WifiLink.cpp src/mdns.h
@@ -71,8 +71,8 @@ target_link_libraries(SynthPatchApp PRIVATE Qt6::Quick Qt6::QuickControls2 Qt6::
 set_target_properties(SynthPatchApp PROPERTIES
     QT_ANDROID_PACKAGE_NAME be.jokke.synthpatch
     QT_ANDROID_TARGET_SDK_VERSION 34
-    QT_ANDROID_VERSION_NAME 2.8
-    QT_ANDROID_VERSION_CODE 10
+    QT_ANDROID_VERSION_NAME 2.8.1
+    QT_ANDROID_VERSION_CODE 11
     WIN32_EXECUTABLE TRUE
     MACOSX_BUNDLE TRUE
 )
@@ -85,7 +85,10 @@ if(ANDROID)
     file(READ "${Qt6_DIR}/../../../src/android/templates/AndroidManifest.xml" manifest)
     string(REPLACE "android:label=\"-- %%INSERT_APP_NAME%% --\"" "android:label=\"${brand}\"" manifest "${manifest}")
     string(REPLACE "<application" "<application android:icon=\"@drawable/icon\"" manifest "${manifest}")
-    file(COPY android/res DESTINATION "${CMAKE_BINARY_DIR}/android-files")
+    # Our own activity, that also comes back when Android threw the screen away (ShackActivity.java)
+    string(REPLACE "org.qtproject.qt.android.bindings.QtActivity" "be.jokke.synthpatch.ShackActivity" manifest "${manifest}")
+    string(REPLACE "</application>" "<activity android:name=\"be.jokke.synthpatch.RestartActivity\" android:process=\":restart\" android:exported=\"false\" android:excludeFromRecents=\"true\" android:theme=\"@android:style/Theme.Translucent.NoTitleBar\"/>\n    </application>" manifest "${manifest}")
+    file(COPY android/res android/src DESTINATION "${CMAKE_BINARY_DIR}/android-files")
     file(WRITE "${CMAKE_BINARY_DIR}/android-files/AndroidManifest.xml" "${manifest}")
     set_target_properties(SynthPatchApp PROPERTIES QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_BINARY_DIR}/android-files")
 endif()

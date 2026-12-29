@@ -122,3 +122,7 @@ ctest --test-dir build
 ```
 
 `test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module, sends it a sound and copies its log. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.
+
+`tests/phone/reopen.sh` leaves the app and opens it again on a virtual phone, in the ways Android can treat an app you left: keep it, throw its screen away, or throw all of it away. GitHub runs it with every change and keeps the pictures ("phone-pictures").
+
+Leaving the app once gave an empty white screen after coming back (until 2.8). Qt starts only once per process, and Android can keep the process while the screen is gone. `android/src/be/jokke/synthpatch/ShackActivity.java` sees that and starts the app again. The back button now puts the app in the background instead of closing it.

@@ -32,17 +32,14 @@ ApplicationWindow {
     title: brandName
     color: cBg
 
-    // The back button of the phone: one step up, and only leave the app from a page itself
+    // The back button of the phone: one step up. On a page itself it puts the app in the background
     onClosing: close => {
-        if (Qt.platform.os === "android" && synth.ready && linking) {
-            close.accepted = false
-            return network.back()
-        }
+        if (Qt.platform.os !== "android") return
+        close.accepted = false
+        if (synth.ready && linking) return network.back()
         const here = [null, bay, build, seq, tune, null][page]
-        if (Qt.platform.os === "android" && synth.ready && here && here.deep) {
-            close.accepted = false
-            here.back()
-        }
+        if (synth.ready && here && here.deep) return here.back()
+        phone.toBackground()
     }
 
     header: Rectangle {
