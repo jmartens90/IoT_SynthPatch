@@ -486,7 +486,7 @@ bool swapped() { return swap_; }
 const char *jack(int ch) { return dacCh(ch & 1) == 0 ? "J23" : "J22"; }
 
 // CV out i, 0..7 = CV1..CV8 as printed on the panel (v3.35.2)
-void setCv(int i, float v) {
+void HOT setCv(int i, float v) {
   if (i < 0 || i > 7) return;
   v = constrain(v, cvMin(i), cvMax(i));
   long code = constrain(lroundf(cvCal[i].a * v + cvCal[i].b), 0L, 4095L);

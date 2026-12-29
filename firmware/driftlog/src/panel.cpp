@@ -1,5 +1,6 @@
 #include "panel.h"
 
+#include "Hot.h"
 #include "pins.h"
 
 #include <soc/gpio_reg.h>
@@ -75,7 +76,7 @@ static inline void quarterUs() {  // counts processor cycles, 240 in a microseco
   while (ESP.getCycleCount() - from < 60) {}
 }
 
-State read() {
+State HOT read() {
   // PL low copies all 24 inputs into the chain at the same moment; then clock them out.
   pinSet(PIN_165_PL, false);
   quarterUs();

@@ -585,3 +585,10 @@ hardware for `double`, and more than 20 questions a millisecond to the clock ("w
 reading the buttons and gates waited 50 times a microsecond or more; and the V/oct jacks took a lock for every number they read.
 The answers are the same as before (test_clock.cpp compares them). `/api/status` now also has `engine.avg`, the average time (us) of the
 10 parts of a round, and `engine.rate`, rounds per second.
+
+**v3.60.2:** every patch showed about the same load, so it was not the modules. The ESP32-S3 runs its program from the flash through a cache of
+16 KB, shared by both processors. One round of the engine touched about 15 KB of program, and in the millisecond between two rounds the
+screen, WiFi and samples had pushed it out again. Now (1) a round skips what the patch doesn't use: `plan()` in modengine.cpp works that out when
+the settings change; (2) what seldom runs is in functions of its own (`SELDOM`); (3) what is left is small enough for the internal RAM (`HOT`).
+To make room there, the modules, the screen's settings and its strip buffer moved to the PSRAM. A random test on the PC (notes, gates, buttons,
+patch changes) gave the same voltages as 3.60.1.

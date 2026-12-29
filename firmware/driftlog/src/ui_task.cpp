@@ -37,7 +37,13 @@ extern volatile uint32_t loopsPerSec;  // main.cpp: how often loop() ran in the 
 
 namespace ui_task {
 
-static patch::Settings cfg;          // THE settings; the Ui edits them through a reference
+// THE settings; the Ui edits them through a reference. In the PSRAM (v3.60.2): the engine needs the internal RAM.
+// Made by begin(), because the PSRAM does not work yet before setup().
+static patch::Settings &settingsRef() {
+  static patch::Settings &t = inPsram<patch::Settings>();
+  return t;
+}
+#define cfg settingsRef()
 static std::atomic<uint8_t> wifiReq{(uint8_t)patch::WifiMode::On};
 static St7789 tft;
 static bool screenOn = true;
