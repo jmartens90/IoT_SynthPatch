@@ -37,7 +37,12 @@ jobs:
           modules: qtconnectivity qtmultimedia
           cache: true
       - name: Android NDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+        run: |  # the download sometimes arrives broken, so try it three times
+          for try in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null && break
+            rm -rf "$ANDROID_HOME/.temp" "$ANDROID_HOME/ndk/$NDK"; sleep 10
+          done
+          test -f "$ANDROID_HOME/ndk/$NDK/source.properties"
       # Android only updates an app that is signed with the same key, so keep the test key of the first run
       - uses: actions/cache@v4
         with: { path: ~/.android/debug.keystore, key: android-debug-key }
@@ -82,7 +87,12 @@ jobs:
           modules: qtconnectivity qtmultimedia
           cache: true
       - name: Android NDK
-        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+        run: |  # the download sometimes arrives broken, so try it three times
+          for try in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null && break
+            rm -rf "$ANDROID_HOME/.temp" "$ANDROID_HOME/ndk/$NDK"; sleep 10
+          done
+          test -f "$ANDROID_HOME/ndk/$NDK/source.properties"
       - name: Build for the virtual phone
         run: |
           "$QT_ROOT_DIR/bin/qt-cmake" -S app -B build-phone -DCMAKE_BUILD_TYPE=Debug \
