@@ -53,6 +53,7 @@ class TempoClock {
   // v3.16 gate inputs: back to the start (reset), and stop / go (run)
   void resetPos() {
     pos_ = midiTicks_ = 0;
+    split();
     sinceTickMs_ = 0;
     restarted_ = true;
   }
@@ -63,6 +64,7 @@ class TempoClock {
   }
   void midiStart() {
     pos_ = midiTicks_ = 0;
+    split();
     sinceTickMs_ = 0;
     running_ = restarted_ = firstAfterStart_ = true;
     held_ = false;
@@ -84,8 +86,9 @@ class TempoClock {
       float lim = lastStep_ - 0.001f;  // never run past the next pulse
       pos_ = midiTicks_ + (f < lim ? f : lim);
     } else if (running_) {
-      pos_ += dtS * bpm() / 60.0 * 24.0;
+      pos_ += dtS * bpm() * (24.0f / 60.0f);
     }
+    split();
   }
 
   void setBpm(float b) { bpm_ = b; midiBpm_ = 0; }  // a new tempo from the menu wins
@@ -100,13 +103,25 @@ class TempoClock {
   bool consumeRestart() { bool r = restarted_; restarted_ = false; return r; }
 
   // Helpers for a note length of `div` ticks:
-  bool pulse(uint16_t div) const { return running_ && std::fmod(pos_, (double)div) < div * 0.5; }  // 50 % duty
+  bool pulse(uint16_t div) const { return running_ && in(div) < div * 0.5f; }  // 50 % duty
   // High for the first half of every `div` ticks, but never longer than a 1/8: a trigger for long notes
-  bool mark(uint16_t div) const { return running_ && std::fmod(pos_, (double)div) < (div < 24 ? div * 0.5 : 12); }
-  uint32_t count(uint16_t div) const { return (uint32_t)(pos_ / div); }       // which one we're in
-  float phase(uint16_t div) const { return (float)(std::fmod(pos_, (double)div) / div); }  // 0..1 inside it
+  bool mark(uint16_t div) const { return running_ && in(div) < (div < 24 ? div * 0.5f : 12.0f); }
+  uint32_t count(uint16_t div) const { return whole_ / div; }       // which one we're in
+  float phase(uint16_t div) const { return in(div) / div; }  // 0..1 inside it
+
+  // How many ticks (with a fraction) are we inside the note length we're in now?
+  float in(uint16_t div) const { return (float)(whole_ % div) + part_; }
 
  private:
+  // v3.60.1: the ESP32 can only calculate with a double in software, and slowly. More than 20 questions a millisecond
+  // ("where are we in this note length?") did that. Now the position is split once: whole ticks and the rest.
+  void split() {
+    whole_ = (uint32_t)pos_;
+    part_ = (float)(pos_ - whole_);
+    if (part_ > 0.9998f) part_ = 0.9998f;  // so that adding whole ticks never rounds it up to the next one
+  }
+  uint32_t whole_ = 0;
+  float part_ = 0;
   double pos_ = 0, midiTicks_ = 0;
   float bpm_ = 120, midiBpm_ = 0, tickMs_ = 0, sinceTickMs_ = 0;
   uint32_t lastMidiMs_ = 0, timeoutMs_ = 500;

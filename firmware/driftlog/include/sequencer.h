@@ -115,7 +115,10 @@ class Sequencer {
   // `at` goes below 0 when the direction input turns the walk around.
   static int position(int64_t at, int n, uint8_t dir) {
     const int64_t period = dir == 2 ? (n < 2 ? 1 : 2 * n - 2) : n;
-    const uint32_t pos = dir == 3 ? (uint32_t)at : (uint32_t)(((at % period) + period) % period);
+    // (dividing 64 bits is slow on the ESP32; the count almost always fits in 32)
+    const uint32_t pos = dir == 3 ? (uint32_t)at
+                         : at >= 0 && at <= UINT32_MAX ? (uint32_t)at % (uint32_t)period
+                                                      : (uint32_t)(((at % period) + period) % period);
     switch (dir) {
       case 1: return n - 1 - (int)(pos % n);
       case 2: {

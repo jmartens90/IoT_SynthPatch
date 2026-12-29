@@ -411,7 +411,12 @@ static void handleStatus() {
     uint32_t parts[10];  // the slowest time of each part of a tick in the last second (secMark)
     modengine::sectionUs(parts);
     for (int k = 0; k < 10; k++) j += String(k ? "," : "") + String(parts[k]);
-    j += "]}";
+    j += "],\"avg\":[";  // v3.60.1 the average of each part, and how many rounds a second it really does
+    modengine::sectionUs(parts, true);
+    for (int k = 0; k < 10; k++) j += String(k ? "," : "") + String(parts[k]);
+    uint32_t avgUs, rate, missed;
+    modengine::engineStats(avgUs, rate, missed);
+    j += "],\"rate\":" + String(rate) + "}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"step2\":" + String(ml.seqStep2) + ",\"bank\":" + String(ml.seqBank[0] + 1) +

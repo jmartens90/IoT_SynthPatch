@@ -262,8 +262,8 @@ void Tuner::quickUpdate(const freq::Reading &r) {
   apply();
 }
 
+// The engine asks these two every millisecond. Reading one float can't go wrong halfway, so they need no lock
 float Tuner::quantCorr() {
-  Guard lk;
   return s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f;
 }
 
@@ -424,10 +424,7 @@ bool Tuner::saveTable(const VcoTable &t) {
   return true;
 }
 
-float Tuner::offsetVolts() {
-  Guard lk;
-  return s_.offsetV;
-}
+float Tuner::offsetVolts() { return s_.offsetV; }
 
 void Tuner::reapply() {
   Guard lk;

@@ -428,11 +428,14 @@ class MidiParser {
 // a tick take milliseconds. secMark(k) = "part k starts now".
 static uint32_t statSumUs = 0, statTicks = 0, statMissed = 0;
 static volatile uint32_t engAvgUs = 0, engTicksPerSec = 0, engMissedPerSec = 0;
-static uint32_t secT0 = 0, secMax[10] = {}, secShow[10] = {};
+static uint32_t secT0 = 0, secMax[10] = {}, secShow[10] = {}, secSum[10] = {}, secAvg[10] = {};  // avg: v3.60.1
 static int secPrev = -1;
 static void secMark(int k) {
   uint32_t t = micros();
-  if (secPrev >= 0 && t - secT0 > secMax[secPrev]) secMax[secPrev] = t - secT0;
+  if (secPrev >= 0) {
+    if (t - secT0 > secMax[secPrev]) secMax[secPrev] = t - secT0;
+    secSum[secPrev] += t - secT0;
+  }
   secPrev = k;
   secT0 = t;
 }
@@ -461,7 +464,8 @@ static void task(void *) {
   bool seqPortWas[2][2] = {};
   uint8_t trigMutes = 0;          // lanes muted by their mute input
   bool portWas[2 + patch::NUM_PADS] = {};  // the drum inputs at the last tick, for their edges
-  double lastBarPos = 0;
+  uint32_t lastBar = 0;
+  double lastBarLen = 0;
   static bool prevTrig[patch::TRIG_COUNT] = {};  // all trigger sources at the last tick, for the
                                                  // inputs of the sequencers (they run before the sources)
   uint8_t prevDrumOut = 0;
@@ -522,6 +526,7 @@ static void task(void *) {
       vTaskDelayUntil(&wake, 1);
     }
     uint32_t t0 = micros();
+    const uint32_t nowMs = millis();  // once: it divides a 64-bit number
     secPrev = -1;
     // Real time since the last tick. Normally 1 ms, but while the flash is being written
     // (settings saved, log written) the ESP32 pauses code running from flash on BOTH cores
@@ -625,7 +630,7 @@ static void task(void *) {
           break;
         case F::TapTempo:
           if (down) {
-            uint32_t now = millis(), d = now - tapMs;
+            uint32_t now = nowMs, d = now - tapMs;
             tapMs = now;
             // two taps 0.2..3 s apart = one quarter note (300..20 BPM)
             if (d >= 200 && d <= 3000) clk.setBpm(60000.0f / d);
@@ -675,9 +680,9 @@ static void task(void *) {
       uint8_t st, d1, d2, rt;
       uint8_t b = Serial1.read();
       midiBytes++;
-      midiLastMs = millis();
+      midiLastMs = nowMs;
       bool msg = parser.feed(b, st, d1, d2, rt);
-      if (rt == 0xF8) clk.midiTick(millis());
+      if (rt == 0xF8) clk.midiTick(nowMs);
       else if (rt == 0xFA) clk.midiStart();
       else if (rt == 0xFB) clk.midiContinue();
       else if (rt == 0xFC) clk.midiStop();
@@ -698,14 +703,14 @@ static void task(void *) {
           if (cfg.io.note[k] == d1) noteHit[k] = true, noteVel[k] = d2;
       }
       else if (type == 0x80 || type == 0x90) {  // note on with velocity 0 = off
-        voices.noteOff(d1, millis());
+        voices.noteOff(d1, nowMs);
         noteRec.noteOff(d1, clk.pos());
         if (d1 == liveKey) liveOn = false;
         keyDown[(d1 & 127) >> 5] &= ~(1u << (d1 & 31));
       }
       else if (type == 0xC0) {  // program change
         for (int k = 0; k < patch::NUM_PC_OUT; k++)
-          if (cfg.io.pc[k] == d1) pcMs[k] = millis() | 1;
+          if (cfg.io.pc[k] == d1) pcMs[k] = nowMs | 1;
         if (cfg.io.pcLoad) {
           Lock lk;
           patchGoto = d1;
@@ -716,7 +721,7 @@ static void task(void *) {
         ccVal[d1 & 127] = d2;
         lastCc = d1;
       }
-      if (type == 0xB0 && d1 == 64) voices.pedal(d2 >= 64, millis());  // v3.43 the sustain pedal
+      if (type == 0xB0 && d1 == 64) voices.pedal(d2 >= 64, nowMs);  // v3.43 the sustain pedal
       if (type == 0xB0 && d1 == 1) modWheel = d2;
       else if (type == 0xB0 && (d1 == 123 || d1 == 120)) {  // all notes / sound off
         voices.allOff();
@@ -725,7 +730,7 @@ static void task(void *) {
       }
     }
 
-    voices.tick(millis());
+    voices.tick(nowMs);
 
     secMark(2);
     // 3b. clock and sequencer
@@ -742,8 +747,8 @@ static void task(void *) {
       const auto &gi = cfg.gatein;
       if (gateRose(gi.reset, joins::IN_CLOCK + 1)) clk.resetPos();
       if (gateRose(gi.clock, joins::IN_CLOCK))
-        clk.gateTick(millis(), patch::DIV_TICKS[gi.div < patch::DIV_COUNT ? gi.div : 14]);
-      {
+        clk.gateTick(nowMs, patch::DIV_TICKS[gi.div < patch::DIV_COUNT ? gi.div : 14]);
+      if (runReq >= 0 || rewindReq) {
         Lock lk;
         if (runReq >= 0) clk.setRunning(runReq);
         runReq = -1;
@@ -753,7 +758,7 @@ static void task(void *) {
       if (gi.run) clk.setRunning(gateOn(gi.run, joins::IN_CLOCK + 2));  // a patched Run input has the last word
       prevGates = ps.gates;
     }
-    clk.tick(dt, millis(), cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
+    clk.tick(dt, nowMs, cfg.clock.source == patch::ClockSrc::Midi || cfg.gatein.clock);
     // v3.25 drum sequencer: Record, then one step of the pattern
     {
       uint8_t req;
@@ -808,7 +813,7 @@ static void task(void *) {
                             : r.source == Source::CvOut ? prevCv[r.which]
                             : r.source == Source::Key   ? keyDown[r.which >> 5] >> (r.which & 31) & 1
                                                         : ccVal[r.which];
-        if (!w.tick(millis(), value, r.only == patch::TRIG_NONE || prevTrig[r.only])) continue;
+        if (!w.tick(nowMs, value, r.only == patch::TRIG_NONE || prevTrig[r.only])) continue;
         const int dir = r.to == TO_NEXT ? 1 : r.to == TO_PREV ? -1 : 0, to = r.to - TO_FIRST;
         if (r.target == Target::Patch) {
           Lock lk;
@@ -843,9 +848,10 @@ static void task(void *) {
         }
       }
       // Change pattern on the bar (at once when nothing plays), and never during a recording
-      const double pos = clk.pos();
-      const bool newBar = std::floor(pos / bar) != std::floor(lastBarPos / bar);
-      lastBarPos = pos;
+      const uint32_t barNow = clk.count((uint16_t)bar);
+      const bool newBar = barNow != lastBar && bar == lastBarLen;  // not because the bars got another length
+      lastBar = barNow;
+      lastBarLen = bar;
       for (int q = 0; q < 2; q++)
         if (nextSeq[q] >= 0 && (newBar || !clk.running())) {
           seqBank[q] = nextSeq[q];
@@ -861,7 +867,7 @@ static void task(void *) {
           drumPat = nextPat;
           nextPat = -1;
           dcfg = patch::drumWith(cfg, drumPat);
-          drums.startAt(std::floor(pos / bar) * bar);
+          drums.startAt(barNow * bar);
         }
       }
       if (req == 2) {
@@ -959,7 +965,8 @@ static void task(void *) {
     patch::PlayCfg play2;
     play2.transpose = cfg.seq2.transpose;
     play2.direction = cfg.seq2.direction;
-    seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(1), &smore[1]);
+    if (two2 || noteRec.state() != NoteRec::State::Idle)  // off: nobody listens
+      seqB.tick(clk, scfg[1], nullptr, play2, moveT, seqInputs(1), &smore[1]);
     // While you record into a sequencer it is silent, and its jacks play your keys: you hear the
     // same sound as when it plays back
     const bool recNow = noteRec.state() >= NoteRec::State::Count;
@@ -970,7 +977,7 @@ static void task(void *) {
       const Sequencer &sq = q ? seqB : seq;
       const bool on = cfg.seqMore[q].toMidi && (q == 0 || two2) && !(recNow && recSeq == q) && sq.gate();
       if (seqKey[q] >= 0 && (!on || sq.retrig())) {
-        voices.noteOff((uint8_t)seqKey[q], millis());
+        voices.noteOff((uint8_t)seqKey[q], nowMs);
         seqKey[q] = -1;
       }
       if (on && seqKey[q] < 0) {
@@ -1037,8 +1044,8 @@ static void task(void *) {
     }
     // v3.16 audio inputs: level (an envelope follower) and a threshold gate with hysteresis.
     // The pitch counter measures the peak-to-peak level every 50 ms; read it every 10 ms.
-    if (millis() - audioReadMs >= 10) {
-      audioReadMs = millis();
+    if (nowMs - audioReadMs >= 10) {
+      audioReadMs = nowMs;
       for (int c = 0; c < 2; c++) {
         freq::Reading r = freq::latestQuick(c);
         float lv = r.vpp / 10.0f;
@@ -1072,7 +1079,7 @@ static void task(void *) {
       noteHit[k] = false;
     }
     for (int k = 0; k < patch::NUM_PC_OUT; k++) {
-      srcTrig[patch::TRIG_PC1 + k] = pcMs[k] && millis() - pcMs[k] < 20;  // a pulse of 20 ms
+      srcTrig[patch::TRIG_PC1 + k] = pcMs[k] && nowMs - pcMs[k] < 20;  // a pulse of 20 ms
       srcVel[patch::TRIG_PC1 + k] = 1.0f;
     }
     for (int k = 0; k < patch::NUM_CLK_OUT; k++) {
@@ -1268,7 +1275,6 @@ static void task(void *) {
     secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
     clickTick++;
-    const float beatMs = noteRec.inBeat(clk) * 60000.0f / 24 / (clk.bpm() < 20 ? 20 : clk.bpm());
     const int clickCv = recNow && clk.running() && !cvQuiet() ? patch::clickJack(cfg) : -1;
     int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
     int hissCv = -1;  // v3.46 or noise at the speed of sound, when no jack plays samples
@@ -1321,6 +1327,7 @@ static void task(void *) {
         // v3.45 the click: a short beep, high and loud on beat 1. A square wave that turns around every
         // tick is 500 Hz, every second tick 250 Hz
         const bool one = noteRec.beat(clk) == 1, up = one ? clickTick & 1 : clickTick >> 1 & 1;
+        const float beatMs = noteRec.inBeat(clk) * 60000.0f / 24 / (clk.bpm() < 20 ? 20 : clk.bpm());
         const float size = beatMs > (one ? 40 : 25) ? 0 : one ? 4.0f : 2.0f;
         v = patch::outMin(n) < 0 ? (up ? size : -size) : (up ? 2 * size : 0);
       }
@@ -1462,17 +1469,19 @@ static void task(void *) {
       continue;
     }
     skipped = 0;
-    if (millis() - worstReset > 1000) {
-      worstReset = millis();
+    if (nowMs - worstReset > 1000) {
+      worstReset = nowMs;
       l.tickUs = worstUs;
       engAvgUs = statTicks ? statSumUs / statTicks : 0;
       engTicksPerSec = statTicks;
       engMissedPerSec = statMissed;
-      statSumUs = statTicks = statMissed = 0;
       for (int k = 0; k < 10; k++) {
         secShow[k] = secMax[k];
         secMax[k] = 0;
+        secAvg[k] = statTicks ? secSum[k] / statTicks : 0;
+        secSum[k] = 0;
       }
+      statSumUs = statTicks = statMissed = 0;
       // v3.60 how full the engine is: 100 % = a round takes the whole millisecond it has
       l.load = (uint8_t)(engAvgUs / 10 > 200 ? 200 : engAvgUs / 10);
       l.gapUs = gapWorstUs;  // longest time between two ticks in the last second
@@ -1496,7 +1505,7 @@ static void task(void *) {
     l.midiLastCh = midiLastCh;
     l.lastCc = (int16_t)lastCc;
     l.lastCcVal = lastCc >= 0 ? ccVal[lastCc & 127] : 0;
-    l.midiAgeMs = midiBytes ? millis() - midiLastMs : UINT32_MAX;
+    l.midiAgeMs = midiBytes ? nowMs - midiLastMs : UINT32_MAX;
     l.panel = ps;
     l.bpm = clk.bpm();
     l.clockExt = clk.external();
@@ -1638,8 +1647,8 @@ void engineStats(uint32_t &avgUs, uint32_t &ticksPerSec, uint32_t &missedPerSec)
   missedPerSec = engMissedPerSec;
 }
 
-void sectionUs(uint32_t out[10]) {
-  for (int k = 0; k < 10; k++) out[k] = secShow[k];
+void sectionUs(uint32_t out[10], bool average) {
+  for (int k = 0; k < 10; k++) out[k] = average ? secAvg[k] : secShow[k];
 }
 
 void setMutes(uint8_t mask) {

@@ -2,6 +2,8 @@
 
 #include "pins.h"
 
+#include <soc/gpio_reg.h>
+
 namespace panel {
 
 // ---------------------------------------------------------------- encoder
@@ -58,19 +60,34 @@ void begin() {
   attachInterrupt(PIN_ENC_B, encIsr, CHANGE);
 }
 
+// v3.60.1 This runs a thousand times a second. digitalWrite() and delayMicroseconds() made one reading take about
+// 0.1 ms, a tenth of all the time there is. Writing to the pin registers directly takes a few nanoseconds; the
+// 74HC165 needs less than 0.1 us per step, it gets 0.25.
+static inline void pinSet(int pin, bool high) {
+  if (pin < 32) REG_WRITE(high ? GPIO_OUT_W1TS_REG : GPIO_OUT_W1TC_REG, 1u << pin);
+  else REG_WRITE(high ? GPIO_OUT1_W1TS_REG : GPIO_OUT1_W1TC_REG, 1u << (pin - 32));
+}
+static inline bool pinGet(int pin) {
+  return pin < 32 ? REG_READ(GPIO_IN_REG) >> pin & 1 : REG_READ(GPIO_IN1_REG) >> (pin - 32) & 1;
+}
+static inline void quarterUs() {  // counts processor cycles, 240 in a microsecond
+  const uint32_t from = ESP.getCycleCount();
+  while (ESP.getCycleCount() - from < 60) {}
+}
+
 State read() {
   // PL low copies all 24 inputs into the chain at the same moment; then clock them out.
-  digitalWrite(PIN_165_PL, LOW);
-  delayMicroseconds(1);
-  digitalWrite(PIN_165_PL, HIGH);
-  delayMicroseconds(1);
+  pinSet(PIN_165_PL, false);
+  quarterUs();
+  pinSet(PIN_165_PL, true);
+  quarterUs();
   uint32_t raw = 0;
   for (int i = 0; i < 24; i++) {
-    raw = (raw << 1) | (digitalRead(PIN_165_Q7) ? 1 : 0);
-    digitalWrite(PIN_165_CP, HIGH);
-    delayMicroseconds(1);
-    digitalWrite(PIN_165_CP, LOW);
-    delayMicroseconds(1);
+    raw = (raw << 1) | (pinGet(PIN_165_Q7) ? 1 : 0);
+    pinSet(PIN_165_CP, true);
+    quarterUs();
+    pinSet(PIN_165_CP, false);
+    quarterUs();
   }
   // raw bits 23..16 = IC6 D7..D0 (gates), 15..8 = IC13 D7..D0 (mutes), 7..0 = IC17 (menu)
   uint8_t ic6 = raw >> 16, ic13 = raw >> 8, ic17 = raw;

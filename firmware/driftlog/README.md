@@ -579,3 +579,9 @@ ones on an older firmware. The real limit is time: the module works out all CVs 
 and the app (Advanced) show how full that is, and warn from 85 %. Over 100 % nothing stops, the CVs move in bigger steps.
 To make room, the sample mixer, the LFOs and the envelopes now run from the fast internal memory (`HOT`, Hot.h), and the values
 for the screen are copied 250 times a second instead of 1000.
+
+**v3.60.1:** the CV engine again. On the module 3.60 showed a load of 130 %. Three things took time for nothing: the ESP32 has no
+hardware for `double`, and more than 20 questions a millisecond to the clock ("where are we in this note?") were worked out that way;
+reading the buttons and gates waited 50 times a microsecond or more; and the V/oct jacks took a lock for every number they read.
+The answers are the same as before (test_clock.cpp compares them). `/api/status` now also has `engine.avg`, the average time (us) of the
+10 parts of a round, and `engine.rate`, rounds per second.

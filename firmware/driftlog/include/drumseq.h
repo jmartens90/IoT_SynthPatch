@@ -67,11 +67,15 @@ class DrumSeq {
     last_ = pos;
     if (rec_ == Rec::Armed && pos >= start_) begin(c);
     if (rec_ == Rec::Recording && c.recBeats && pos >= start_ + c.recBeats * 24) finish(pos, c);
+    if (!c.on || !clk.running()) {  // nothing to play: no arithmetic
+      step_ = -1;
+      return 0;
+    }
     const int div = ticks(c);
     const double p = (pos - origin_) / div;
     const int64_t k = (int64_t)std::floor(p);
     uint8_t out = 0;
-    if (c.on && clk.running() && k >= 0) {
+    if (k >= 0) {
       step_ = (int)(k % length(c));
       if (p - k < 0.5)  // high for the first half of the step
         for (int l = 0; l < patch::NUM_PADS; l++)
