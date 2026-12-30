@@ -46,6 +46,10 @@ class FakeHost : public UiHost {
   thermal::Adjust adj;
   quickcal::Live quickLive() override { return ql; }
   std::string quickStart() override { return ql.phase = quickcal::Phase::Measuring, ""; }
+  warmup::Live wl;
+  warmup::Live warmLive() override { return wl; }
+  std::string warmStart(const warmup::Config &c) override { return wl.cfg = c, wl.running = true, ""; }
+  std::string warmArm(bool on, const warmup::Config &c) override { return wl.cfg = c, wl.armed = on, ""; }
   std::string quickApply() override { return ql.phase = quickcal::Phase::Verifying, ""; }
   thermal::Adjust thermalAdjust() override { return adj; }
   void setThermalAdjust(const thermal::Adjust &a, const char *) override { adj = a; }
@@ -685,5 +689,18 @@ int main(int argc, char **argv) {
     ui.back();
     ui.draw(c, l);
     save(c, dir + "93_record_home.ppm");
+  }
+  {  // v3.62 the warm-up test: idle, armed, running
+    ui.openTool(Ui::Tool::Warmup);
+    ui.draw(c, l);
+    save(c, dir + "94_warmup.ppm");
+    host.wl.armed = true;
+    ui.draw(c, l);
+    save(c, dir + "95_warmup_armed.ppm");
+    warmup::Live &w = host.wl;
+    w.running = w.have = true, w.elapsedS = 1260, w.step = 3, w.key = 48;
+    w.first[0] = 38.2f, w.first[1] = -47.6f, w.c4[0] = 3.1f, w.c4[1] = -4.2f, w.scale[0] = 0.7f, w.scale[1] = -0.3f, w.rms[0] = 0.8f, w.rms[1] = 0.94f;
+    ui.draw(c, l);
+    save(c, dir + "96_warmup_run.ppm");
   }
 }

@@ -19,6 +19,7 @@
 #include "keydrift.h"
 #include "octdrift.h"
 #include "quickcal.h"
+#include "warmup.h"
 
 namespace octdrift {
 
@@ -36,6 +37,17 @@ Status status();
 const char *quickStart();  // measure. Again = measure once more
 const char *quickApply();  // the suggested trims, and then it measures by itself what that did
 quickcal::Live quickLive();
+// v3.62 the warm-up test (warmup.h). stop() = stop it. Files: /multi/<start>.wrm, on the SD card or the flash.
+// Armed: it begins by itself at the next power on. A restart of the firmware is no power on: then it stays armed.
+const char *warmStart(const warmup::Config &c);
+const char *warmArm(bool on, const warmup::Config &c);
+warmup::Live warmLive();
+std::vector<uint32_t> warmSessions();  // oldest first
+struct WarmReader {
+  std::function<void(const warmup::Sweep &)> sweep;
+  std::function<void(const warmup::Mark &)> mark;
+};
+bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to);
 bool active();  // tuning or running: the jacks are not free
 
 struct Session {

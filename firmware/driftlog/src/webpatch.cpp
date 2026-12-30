@@ -36,7 +36,9 @@
 #include <cmath>
 
 #include "modengine.h"
+#include "datalog.h"
 #include "octdrift_task.h"
+#include "thermstate.h"
 #include <LittleFS.h>
 
 #include "thermalcal.h"
@@ -355,6 +357,130 @@ static String thermalJson() {
   }
   return j + "}}";
 }
+// v3.62 the warm-up test (warmup.h) and how warm the module thinks it is
+static String warmJson() {
+  const warmup::Live l = octdrift::warmLive();
+  const startup::Info i = thermstate::info();
+  const abtest::Climate c = thermalcal::climate(NAN);
+  auto two = [](const char *name, const float *v, int digits) { return ",\"" + String(name) + "\":[" + jnum(v[0], digits) + "," + jnum(v[1], digits) + "]"; };
+  String j;
+  j.reserve(900);
+  j = "{\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"duration\":" + String(l.cfg.durationS) + ",\"interval\":" +
+      String(l.cfg.intervalS) + ",\"session\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"sweeps\":" + String(l.sweeps) +
+      ",\"took\":" + String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(warmup::PLACES) + ",\"key\":" + String(l.key) +
+      ",\"note\":\"" + l.note + "\"";
+  if (l.have) j += two("first", l.first, 2) + two("c4", l.c4, 2) + two("scale", l.scale, 2) + two("rms", l.rms, 2);
+  j += ",\"state\":\"" + String(startup::name(thermstate::now(c.rate))) + "\",\"start\":\"" + startup::name(startup::kind(i)) + "\",\"on\":" +
+       String(thermstate::sinceOnMs() / 1000) + ",\"off\":" + (i.offS() == startup::UNKNOWN_S ? String("null") : String(i.offS())) +
+       ",\"temp\":" + jnum(c.filteredC, 2) + ",\"temp0\":" + jnum(i.tempC, 2) + ",\"sd\":" + String((int)datalog::sdPresent()) + ",\"sessions\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  return j + "]}";
+}
+static void sendWarm() { srv->send(200, "application/json", warmJson()); }
+static void setWarm() {  // do = arm | disarm | start (minutes, interval = s) | stop | delete (session)
+  const String what = srv->arg("do");
+  warmup::Config c = octdrift::warmLive().cfg;
+  if (srv->hasArg("minutes")) c.durationS = lroundf(srv->arg("minutes").toFloat() * 60);
+  if (srv->hasArg("interval")) c.intervalS = srv->arg("interval").toInt();
+  const char *err = "";
+  if (what == "arm" || what == "disarm") err = octdrift::warmArm(what == "arm", c);
+  else if (what == "start") err = octdrift::warmStart(c);
+  else if (what == "stop" && octdrift::warmLive().running) octdrift::stop();  // (never another test)
+  else if (what == "delete") err = octdrift::erase(strtoul(srv->arg("session").c_str(), nullptr, 10)) ? "" : "That test is running, or it is gone already";
+  if (*err) return srv->send(409, "text/plain", err);
+  delay(60);  // the control task does it: then the answer shows it
+  sendWarm();
+}
+// Text in pieces, so nothing big is kept in the memory. False = the download was cancelled
+struct Pieces {
+  String chunk;
+  Pieces(const char *name, const char *head) {
+    srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(name) + "\"");
+    srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    srv->send(200, "text/csv", "");
+    chunk.reserve(4096);
+    chunk = head;
+  }
+  bool put(const char *s, int n) {
+    if (chunk.length() + n > 3900) srv->sendContent(chunk), chunk = "";
+    chunk.concat(s, n);
+    return srv->client().connected();
+  }
+  ~Pieces() {
+    if (chunk.length()) srv->sendContent(chunk);
+    srv->sendContent("");
+  }
+};
+static String stamp(uint32_t t) {
+  char b[24];
+  const time_t tt = t;
+  struct tm g;
+  localtime_r(&tt, &g);
+  strftime(b, sizeof b, "%Y%m%d_%H%M", &g);
+  return b;
+}
+static void warmCsv() {
+  const auto all = octdrift::warmSessions();
+  const uint32_t id = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : all.empty() ? 0 : all.back();
+  static warmup::Head &h = inPsram<warmup::Head>();
+  struct Boots {  // per start of the firmware: when was the power switched on?
+    uint32_t onUnix = 0;
+    float first[2] = {NAN, NAN};
+  } b;
+  octdrift::WarmReader look;  // first the clock: it was only known after the first sweeps
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !b.onUnix) b.onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  look.sweep = [&](const warmup::Sweep &w) {
+    for (int o = 0; o < 2; o++)
+      if (std::isnan(b.first[o])) b.first[o] = warmup::errorOf(w, warmup::RAW, o, 0);
+  };
+  if (!octdrift::readWarm(id, h, look)) return srv->send(404, "text/plain", "no such warm-up test");
+  Pieces out(("warmup_" + stamp(id) + ".csv").c_str(), warmup::CSV_HEAD);
+  octdrift::WarmReader to;
+  bool here = true;
+  char line[warmup::CSV_LINE];
+  to.sweep = [&](const warmup::Sweep &w) {
+    for (int s = 0; s < warmup::PLACES && here; s++)
+      for (int o = 0; o < warmup::OSCS && here; o++)
+        if (abtest::done(w.place[s])) here = out.put(line, warmup::csvLine(line, sizeof line, id, h, w, b.onUnix, s, o, b.first[o]));
+  };
+  octdrift::readWarm(id, h, to);
+}
+// The temperature of every second. boot = one start of the module, or from and to = unix times, or session = a warm-up test.
+// step = only one in so many seconds
+static void temperatureCsv() {
+  uint32_t boot = srv->arg("boot").toInt(), from = 0, to = UINT32_MAX;
+  if (srv->hasArg("from")) from = strtoul(srv->arg("from").c_str(), nullptr, 10);
+  if (srv->hasArg("to")) to = strtoul(srv->arg("to").c_str(), nullptr, 10);
+  if (srv->hasArg("session")) {
+    static warmup::Head &h = inPsram<warmup::Head>();
+    if (!octdrift::readWarm(strtoul(srv->arg("session").c_str(), nullptr, 10), h, {})) return srv->send(404, "text/plain", "no such warm-up test");
+    boot = h.start.bootId;
+  }
+  if (!boot && !from) boot = thermstate::info().bootId;
+  const uint32_t step = std::max(1L, srv->arg("step").toInt());
+  Pieces out(boot ? ("temperature_boot" + String(boot) + ".csv").c_str() : ("temperature_" + stamp(from) + ".csv").c_str(),
+             "unix_time,utc,boot_id,uptime_s,temp_c,rh_pct\n");
+  thermstate::read(boot, from, to, [&](const thermstate::Block &b) {
+    char line[120];
+    for (int i = 0; i < b.n; i++) {
+      const uint32_t on = b.sinceOnMs / 1000 + i, t = b.unix ? b.unix + i : 0;
+      if (on % step || (from && t < from) || t > to) continue;
+      octdrift::Line l{line, line + sizeof line};
+      if (t) octdrift::timeCols(l, t);
+      else l.put("%s", ",");
+      l.put(",%lu,%lu", (unsigned long)b.bootId, (unsigned long)on);
+      l.num(b.tempC(i), 3);
+      l.num(b.rhC100 == 0xFFFF ? NAN : b.rhC100 / 100.0, 1);
+      l.put("%s", "\n");
+      if (!out.put(line, l.at - line)) return false;
+    }
+    return true;
+  });
+}
+
 static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
 // calc = 0 plain formula, 1 exact, 2 in turns; play, beyond, tau (s), limit (ct); do = restore | factory.
 // A table: the text of the CSV as the body, name = what to call it, keep = 1: the trims stay
@@ -432,7 +558,7 @@ static void thermalLog() {
 static void sendOct() {
   const octdrift::Status s = octdrift::status();
   String j;
-  j.reserve(4600);
+  j.reserve(5600);
   j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
       ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
       ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
@@ -454,7 +580,7 @@ static void sendOct() {
   first = true;
   for (const octdrift::Session &x : octdrift::sessions())
     if (x.ab) j += (first ? "" : ",") + String(x.id), first = false;
-  j += "],\"th\":" + thermalJson() + ",\"osc\":[";
+  j += "],\"th\":" + thermalJson() + ",\"warm\":" + warmJson() + ",\"osc\":[";
   for (int o = 0; s.have && o < octdrift::OSCS; o++) {
     j += o ? ",{\"notes\":[" : "{\"notes\":[";
     for (int i = 0; i < octdrift::STEPS; i++) {  // [Hz, error, drift, tracking drift, jitter, valid]
@@ -1176,6 +1302,10 @@ void begin(WebServer &server) {
   server.on("/multioctave.csv", octCsv);
   server.on("/api/thermal", HTTP_GET, sendThermal);
   server.on("/api/thermal", HTTP_POST, setThermal);
+  server.on("/api/warmup", HTTP_GET, sendWarm);
+  server.on("/api/warmup", HTTP_POST, setWarm);
+  server.on("/warmup.csv", warmCsv);
+  server.on("/temperature.csv", temperatureCsv);
   server.on("/thermal.csv", thermalCsv);
   server.on("/thermal_log.csv", thermalLog);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
@@ -1209,7 +1339,7 @@ void begin(WebServer &server) {
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
     if (octdrift::active() && srv->arg("monitor") != "1" && !srv->arg("octdrift").toInt())
       return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
-    ui_task::requestTool(srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    ui_task::requestTool(srv->arg("octdrift") == "5" ? 8 : srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

@@ -11,6 +11,7 @@
 #include "psram_alloc.h"
 #include "tftbus.h"
 #include "thermalcal.h"
+#include "thermstate.h"
 #include "tuner.h"
 #include "voct.h"
 
@@ -22,7 +23,7 @@ static constexpr const char *RUN_FILE = "/multi/run";
 static constexpr uint32_t TUNE_MAX_MS = 60 * 60000UL;  // forgotten: give the jacks back after an hour
 static constexpr uint32_t CLOCK_OK = 1700000000;
 
-enum class Ask : uint8_t { None, Start, Tune, Stop, Quick, Apply };
+enum class Ask : uint8_t { None, Start, Tune, Stop, Quick, Apply, Warm };
 
 // Everything the control task needs, in the PSRAM
 struct Test {
@@ -39,6 +40,12 @@ struct Test {
   quickcal::Runner quick;        // v3.61
   quickcal::Live ql;
   thermal::Adjust qAdj;          // what it was measured with
+  warmup::Runner warm;           // v3.62
+  warmup::Head warmHead;
+  warmup::Live wl;
+  uint32_t warmMs = 0, warmBeganOnMs = 0;  // when its last sweep began (millis), and the test (since power on)
+  int32_t warmId = -1;
+  bool warmHeadOk = false, warmClock = false, warmOnFlash = false, warmAgain = false;
   uint32_t checkMs = 0;          // when C4 was last checked
   bool checked = false;          // since the test (re)started
   bool nextDown = false, keyOnFlash = false;
@@ -59,6 +66,7 @@ struct Guard {
 };
 static Ask ask = Ask::None;
 static Plan askCfg;
+static warmup::Config askWarm;
 static volatile State state = State::Off;
 
 enum class Kind : uint8_t { Six, Keys, Ab };
@@ -67,6 +75,8 @@ static String pathOf(uint32_t session, Kind k = Kind::Six) {
   return "/multi/" + String(session) + (k == Kind::Ab ? ".abt" : k == Kind::Keys ? ".key" : ".oct");
 }
 static uint32_t now() { return (uint32_t)time(nullptr); }
+static String warmPath(uint32_t session) { return "/multi/" + String(session) + ".wrm"; }  // v3.62
+static volatile bool warmListOk = false;
 
 // ---------------------------------------------------------------- files
 // The SD card shares its wires with the screen: every use needs the lock. The flash doesn't.
@@ -219,8 +229,15 @@ bool read(uint32_t session, FileHead &head, const std::function<void(const Sweep
 
 bool erase(uint32_t session) {
   if (state == State::Running && session == t().session) return false;
-  listOk = false;
+  if (state == State::Warm && session == t().warmHead.session) return false;
+  listOk = warmListOk = false;
   bool ok = LittleFS.remove(pathOf(session));
+  for (bool sd : {false, true}) {
+    if (sd && !datalog::sdPresent()) continue;
+    CardLock lk(sd);
+    const String path = warmPath(session);
+    if (fsOf(sd).exists(path)) ok |= fsOf(sd).remove(path);
+  }
   for (Kind k : {Kind::Keys, Kind::Ab}) {
     const String path = pathOf(session, k);
     if (LittleFS.exists(path)) ok |= LittleFS.remove(path);
@@ -298,12 +315,16 @@ static bool markAb(uint32_t kind) {
   return appendKeys(&m, sizeof m);
 }
 
+static void warmLeave(const char *why);
+
 static void leave(const char *why) {
   t().run.stop();
   t().keyRun.stop();
   t().quick.stop();
   const bool part = t().ab.cut(millis());  // half a validation sweep is worth keeping, marked
   freq::toneStop();
+  const bool warm = state == State::Warm;
+  if (warm) warmLeave(why);
   if (state == State::Running) {
     LittleFS.remove(RUN_FILE);
     if (t().st.cfg.ab) {
@@ -323,6 +344,36 @@ static void leave(const char *why) {
   t().st.step = -1;
   t().st.note = why;
   if (t().ql.busy()) t().ql.phase = quickcal::Phase::Failed, t().ql.note = why;  // cancelled, or the switch was turned
+}
+
+// The jacks and the tone meter for a test that gives each jack its own voltage. prepare(hint, volts) says which
+template <typename R, typename P>
+static void play(R &q, const freq::Reading r[OSCS], uint32_t ms, P prepare) {
+  if (q.wantsNote()) {
+    float v[OSCS], hint[OSCS];
+    uint16_t dac[OSCS];
+    bool clip[OSCS];
+    uint32_t seq[OSCS];
+    for (int o = 0; o < OSCS; o++) hint[o] = r[o].valid ? r[o].hz : 0;
+    prepare(hint, v);
+    for (int o = 0; o < OSCS; o++) {
+      tuner::tuners[o].hold(v[o], false);
+      const voctcode::Code code = voct::codeFor(o, v[o]);
+      dac[o] = code.code();
+      clip[o] = code.clip() != 0;
+      seq[o] = freq::latestFast(o).seq;
+    }
+    q.began(seq, dac, clip, ms);
+  }
+  if (!q.running()) return;
+  for (int o = 0; o < OSCS; o++) {
+    tonemeter::Point p[8];
+    const int n = freq::tonePoints(o, p, 8);
+    for (int i = 0; i < n; i++) q.add(o, p[i], ms);
+    double hz;
+    if (q.wantsMeter(o, ms, hz)) freq::toneStart(o, hz);
+    q.rough(o, r[o].seq, r[o].valid, r[o].hz, r[o].vpp);
+  }
 }
 
 // The results of a sweep, for the screen and the web page
@@ -517,6 +568,288 @@ static bool recall(uint32_t session) {
   return true;
 }
 
+// A drift test that was cut off by a restart or a power cut
+static bool goOn() {
+  uint32_t session = 0;
+  if (File f = LittleFS.open(RUN_FILE, FILE_READ)) f.read((uint8_t *)&session, sizeof session);
+  if (session && recall(session) && voct::bipolar()) {
+    t().restarted = true;
+    if (t().st.cfg.ab) markAb(abtest::RESTARTED), thermalcal::smoothing(t().abHead.setup.tauS);
+    enter(State::Running);  // the jacks go to 0 V now, the sweeps wait for the clock
+    return true;
+  }
+  if (session) LittleFS.remove(RUN_FILE);
+  return false;
+}
+
+// ---------------------------------------------------------------- the warm-up test (v3.62, warmup.h)
+// What must survive without power: is it armed, and which test is running
+static constexpr const char *WARM_FILE = "/multi/warm";
+struct WarmPlan {
+  uint32_t magic;
+  warmup::Config cfg;
+  uint32_t armed, session;  // session 0 = none runs
+};
+static WarmPlan warmPlan{warmup::HEAD, {}, 0, 0};
+static bool saveWarmPlan() {
+  File f = LittleFS.open(WARM_FILE, FILE_WRITE);
+  const bool ok = f && f.write((const uint8_t *)&warmPlan, sizeof warmPlan) == sizeof warmPlan;
+  f.close();
+  Guard lk;
+  t().wl.armed = warmPlan.armed;
+  return ok;
+}
+static bool there(bool sd, const String &path) {
+  if (sd && !datalog::sdPresent()) return false;
+  CardLock lk(sd);
+  return fsOf(sd).exists(path);
+}
+static bool appendWarm(const void *data, size_t n) {
+  Test &x = t();
+  const String path = warmPath(x.warmHead.session);
+  if (!x.warmOnFlash) {
+    if (append(path, data, n, true)) return true;
+    x.warmOnFlash = true;
+  }
+  if (LittleFS.totalBytes() - LittleFS.usedBytes() < n + 100 * 1024) return false;
+  if (!LittleFS.exists(path) && data != &x.warmHead && !append(path, &x.warmHead, sizeof x.warmHead)) return false;
+  return append(path, data, n);
+}
+static bool markWarm(uint32_t kind) {
+  const uint32_t clock = now();
+  const warmup::Mark m = {warmup::MARK, kind, clock >= CLOCK_OK ? clock : 0, thermstate::info().bootId, thermstate::sinceOnMs()};
+  return appendWarm(&m, sizeof m);
+}
+std::vector<uint32_t> warmSessions() {
+  static std::vector<uint32_t> list;  // remembered until something changes, like sessions()
+  if (!warmListOk) {
+    std::vector<uint32_t> v;
+    warmListOk = true;
+    for (bool sd : {false, true}) {
+      if (sd && !datalog::sdPresent()) continue;
+      CardLock lk(sd);
+      File dir = fsOf(sd).open("/multi");
+      if (!dir || !dir.isDirectory()) continue;
+      for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+        String n = f.name();
+        n = n.substring(n.lastIndexOf('/') + 1);
+        if (n.endsWith(".wrm")) v.push_back(strtoul(n.c_str(), nullptr, 10));
+      }
+    }
+    std::sort(v.begin(), v.end());
+    v.erase(std::unique(v.begin(), v.end()), v.end());
+    Guard lk;
+    list.swap(v);
+  }
+  Guard lk;
+  return list;
+}
+bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to) {
+  PsramVector<warmup::Sweep> w(1);
+  uint8_t *buf = (uint8_t *)w.data();
+  auto size = [](uint32_t m) -> size_t { return m == warmup::SWEEP ? sizeof(warmup::Sweep) : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
+  auto take = [&] {
+    if (w[0].magic == warmup::SWEEP && to.sweep) to.sweep(w[0]);
+    if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
+  };
+  bool ok = datalog::sdPresent() && walk(true, warmPath(session), &head, sizeof head, warmup::HEAD, buf, size, take);
+  if (walk(false, warmPath(session), &head, sizeof head, warmup::HEAD, buf, size, take)) ok = true;
+  return ok;
+}
+static void showWarm(const warmup::Sweep &w) {
+  Test &x = t();
+  Guard lk;
+  for (int o = 0; o < OSCS; o++) {
+    const warmup::Result r = warmup::result(w, o, x.warmHead.setup.cal);
+    x.wl.c4[o] = r.c4[warmup::RAW], x.wl.scale[o] = r.scale, x.wl.rms[o] = r.rms;
+    if (std::isnan(x.wl.first[o])) x.wl.first[o] = warmup::errorOf(w, warmup::RAW, o, 0);
+  }
+  x.wl.sweeps++, x.wl.tookS = (w.tookMs + 500) / 1000, x.wl.have = true;
+}
+// From here on it has the jacks. The file begins at the first sweep, because then the temperature is known
+static void warmEnter(bool again) {
+  Test &x = t();
+  x.warmAgain = again, x.warmHeadOk = again;
+  if (!again) {
+    x.warmId = -1, x.warmBeganOnMs = thermstate::sinceOnMs();
+    x.warmClock = false, x.warmOnFlash = !datalog::sdPresent();
+    memset((void *)&x.warmHead, 0, sizeof x.warmHead);
+    x.warmHead.magic = warmup::HEAD, x.warmHead.cfg = warmPlan.cfg;
+    snprintf(x.warmHead.fw, sizeof x.warmHead.fw, "%s", FW_VERSION);
+    const thermalcal::Settings s = thermalcal::settings();
+    abtest::Setup &u = x.warmHead.setup;
+    thermalcal::frozen(u.cal, u.trim);
+    u.opt = s.opt, u.tauS = s.tauS;
+    Guard lk;
+    x.wl = warmup::Live();
+  }
+  x.warm.setup(x.warmHead.setup);
+  thermalcal::smoothing(x.warmHead.setup.tauS);
+  enter(State::Warm);
+  x.warmMs = millis();
+  Guard lk;
+  x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed, x.wl.running = true, x.wl.note = "";
+}
+// At the start of the firmware. True = the warm-up test has the jacks
+static bool warmBegin() {
+  Test &x = t();
+  if (File f = LittleFS.open(WARM_FILE, FILE_READ)) {
+    WarmPlan p;
+    if (f.read((uint8_t *)&p, sizeof p) == sizeof p && p.magic == warmup::HEAD) warmPlan = p, warmPlan.cfg = warmup::checked(p.cfg);
+  }
+  x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed;
+  const bool on = thermstate::info().powerOn;
+  if (!on && warmPlan.session && voct::bipolar()) {  // only the firmware restarted: it goes on
+    WarmReader to;
+    x.warmId = -1, x.warmClock = false;
+    uint32_t began = 0;
+    to.sweep = [&](const warmup::Sweep &w) {
+      if (x.warmId < 0) began = w.sinceOnMs;
+      x.warmId = w.id;
+      showWarm(w);
+    };
+    if (readWarm(warmPlan.session, x.warmHead, to)) {
+      x.warmHead.session = warmPlan.session;
+      x.warmOnFlash = !datalog::sdPresent();
+      x.warmBeganOnMs = x.warmId < 0 ? thermstate::sinceOnMs() : began;
+      x.wl.session = warmPlan.session;
+      markWarm(warmup::RESTARTED);
+      warmEnter(true);
+      return true;
+    }
+  }
+  if (warmPlan.session) warmPlan.session = 0, saveWarmPlan();  // cut off by the power: that one is over
+  if (!on || !warmPlan.armed) return false;
+  if (!voct::bipolar()) {
+    x.wl.note = "Not started: SW3 stands at 0..10 V";
+    return false;
+  }
+  warmEnter(false);
+  return true;
+}
+const char *warmArm(bool on, const warmup::Config &c) {
+  if (state == State::Warm) return "The warm-up test is running";
+  if (on && !voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
+  warmPlan.cfg = warmup::checked(c), warmPlan.armed = on;
+  if (!saveWarmPlan()) return "Could not save that on the flash";
+  Guard lk;
+  t().wl.cfg = warmPlan.cfg, t().wl.note = "";
+  return "";
+}
+const char *warmStart(const warmup::Config &c) {
+  if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
+  if (state == State::Running) return "A drift test is running";
+  if (state == State::Quick) return "Quick Cal is measuring";
+  if (state == State::Warm) return "The warm-up test is running already";
+  if (LittleFS.totalBytes() - LittleFS.usedBytes() < 300 * 1024 && !datalog::sdPresent()) return "The memory is full: delete an old test";
+  Guard lk;
+  askWarm = warmup::checked(c);
+  ask = Ask::Warm;
+  return "";
+}
+warmup::Live warmLive() {
+  Guard lk;
+  return t().wl;
+}
+// The clock is there: note it, and give the file its real time as a name
+static void warmClockNow() {
+  Test &x = t();
+  const uint32_t clock = now();
+  if (x.warmClock || !x.warmHeadOk || clock < CLOCK_OK) return;
+  x.warmClock = true;
+  markWarm(warmup::CLOCK);
+  const uint32_t began = clock - (thermstate::sinceOnMs() - x.warmBeganOnMs) / 1000, old = x.warmHead.session;
+  if (began == old || there(true, warmPath(began)) || there(false, warmPath(began))) return;
+  bool ok = false;
+  for (bool sd : {true, false})
+    if (there(sd, warmPath(old))) {
+      CardLock lk(sd);
+      ok |= fsOf(sd).rename(warmPath(old), warmPath(began));
+    }
+  if (!ok) return;
+  warmListOk = false;
+  x.warmHead.session = warmPlan.session = began;
+  saveWarmPlan();
+  Guard lk;
+  x.wl.session = began;
+}
+// Writes the head of a new test. A real unix time as its number when there is a clock, else the first free one after the last
+static bool warmHeadNow() {
+  Test &x = t();
+  x.warmHead.start = thermstate::info();
+  uint32_t id = now();
+  if (id < CLOCK_OK) {
+    id = std::max<uint32_t>(x.warmHead.start.prevUnix, 1) + 1;
+    const auto all = warmSessions();
+    if (!all.empty()) id = std::max(id, all.back() + 1);
+  }
+  x.warmHead.session = id;
+  if (!appendWarm(&x.warmHead, sizeof x.warmHead)) return false;
+  warmListOk = false;
+  warmPlan.session = id;
+  saveWarmPlan();
+  x.warmHeadOk = true;
+  Guard lk;
+  x.wl.session = id;
+  return true;
+}
+static void warmLeave(const char *why) {  // part of leave()
+  Test &x = t();
+  const bool done = !strcmp(why, "Finished");
+  if (x.warm.cut(millis())) appendWarm(&x.warm.sweep(), sizeof(warmup::Sweep));
+  if (x.warmHeadOk) markWarm(done ? warmup::FINISHED : warmup::STOPPED);
+  warmPlan.session = 0, warmPlan.armed = 0;  // it did what it was armed for (or somebody stopped it)
+  saveWarmPlan();
+  Guard lk;
+  x.wl.running = false, x.wl.step = -1, x.wl.note = why;
+}
+// True = it plays notes, or just did
+static bool warmPoll(uint32_t ms, float rh) {
+  Test &x = t();
+  warmup::Runner &w = x.warm;
+  const uint32_t on = thermstate::sinceOnMs(), since = on - x.warmBeganOnMs;
+  if (!w.running()) {
+    if (since >= x.warmHead.cfg.durationS * 1000) {
+      warmClockNow();
+      leave("Finished");
+      return true;
+    }
+    const abtest::Climate c = thermalcal::climate(rh);
+    if (std::isnan(c.filteredC) && ms - x.warmMs < 3000 && x.warmId < 0) return true;  // the first temperature takes a moment
+    if (!x.warmHeadOk && !warmHeadNow()) {
+      leave("Could not write the file");
+      return true;
+    }
+    warmClockNow();
+    // The schedule: every interval, or at once when the sweep before took longer. Never two at the same time
+    const uint32_t every = x.warmHead.cfg.intervalS * 1000;
+    if (x.warmId < 0 || x.warmAgain || ms - x.warmMs >= every) {
+      const uint32_t late = x.warmId < 0 || x.warmAgain ? 0 : ms - x.warmMs - every;
+      w.start(++x.warmId, thermstate::info().bootId, on, ms, x.warmAgain ? keydrift::flag::RESTART : 0, late);
+      x.warmMs = ms, x.warmAgain = false;
+    }
+  }
+  if (w.tick(ms)) {
+    freq::toneStop();
+    holdBoth(0, false);
+    x.sweepEndMs = ms, x.sweptBefore = true;
+    if (!appendWarm(&w.sweep(), sizeof(warmup::Sweep))) {
+      Guard lk;
+      x.wl.note = "Could not save the last sweep";
+    }
+    showWarm(w.sweep());
+  }
+  if (ms - x.reassertMs >= 250) {
+    x.reassertMs = ms;
+    if (!w.running()) holdBoth(0, false);
+    Guard lk;
+    x.wl.elapsedS = since / 1000;
+    x.wl.step = w.running() ? w.step() : -1;
+    if (w.running()) x.wl.key = w.key();
+  }
+  return true;
+}
+
 void begin() {
   mtx = xSemaphoreCreateMutex();
   LittleFS.mkdir("/multi");
@@ -524,15 +857,8 @@ void begin() {
     CardLock lk(true);
     SD.mkdir("/multi");
   }
-  uint32_t session = 0;
-  if (File f = LittleFS.open(RUN_FILE, FILE_READ)) f.read((uint8_t *)&session, sizeof session);
-  if (session && recall(session) && voct::bipolar()) {
-    t().restarted = true;
-    if (t().st.cfg.ab) markAb(abtest::RESTARTED), thermalcal::smoothing(t().abHead.setup.tauS);
-    enter(State::Running);  // the jacks go to 0 V now, the sweeps wait for the clock
-    return;
-  }
-  if (session) LittleFS.remove(RUN_FILE);
+  if (warmBegin()) return;  // (a drift test that was running goes on after it)
+  if (goOn()) return;
   const auto all = sessions();
   // (a long 88-note test would keep the module from starting for seconds: that one only when asked for)
   if (!all.empty() && !all.back().keys) recall(all.back().id);
@@ -543,6 +869,7 @@ const char *tune() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running";
   if (state == State::Quick) return "Quick Cal is measuring";
+  if (state == State::Warm) return "The warm-up test is running";
   Guard lk;
   ask = Ask::Tune;
   return "";
@@ -551,6 +878,7 @@ const char *start(const Plan &c) {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running already";
   if (state == State::Quick) return "Quick Cal is measuring";
+  if (state == State::Warm) return "The warm-up test is running";
   if (now() < CLOCK_OK) return "No clock yet: it needs WiFi once";
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < 100 * 1024) return "The memory is full: delete an old test";
   if (c.keys && roomFor(datalog::sdPresent()) < needs(checked(c)))
@@ -563,6 +891,7 @@ const char *start(const Plan &c) {
 const char *quickStart() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "A drift test is running";
+  if (state == State::Warm) return "The warm-up test is running";
   if (std::isnan(thermalcal::climate(NAN).filteredC)) return "No temperature: the sensor does not answer";
   Guard lk;
   if (t().ql.busy()) return "It is measuring already";
@@ -572,6 +901,7 @@ const char *quickStart() {
 const char *quickApply() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "A drift test is running";
+  if (state == State::Warm) return "The warm-up test is running";
   const thermal::Adjust a = thermalcal::adjust();
   static thermal::Cal &now = inPsram<thermal::Cal>();
   Guard lk;
@@ -682,10 +1012,18 @@ bool poll(bool climateOk, float tempC, float rh) {
     a = ask, c = askCfg;
     ask = Ask::None;
   }
-  if (a == Ask::Stop && state != State::Off) leave("Stopped");
-  if (a == Ask::Tune && state != State::Running) enter(State::Tuning), x.tuneMs = millis();
-  if (a == Ask::Start && state != State::Running) startNow(c);
-  if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick) quickNow(a == Ask::Apply);
+  if (a == Ask::Stop && state != State::Off) {
+    const bool warm = state == State::Warm;
+    leave("Stopped");
+    if (warm) goOn();
+  }
+  if (a == Ask::Tune && state != State::Running && state != State::Warm) enter(State::Tuning), x.tuneMs = millis();
+  if (a == Ask::Start && state != State::Running && state != State::Warm) startNow(c);
+  if (a == Ask::Warm && state != State::Running && state != State::Quick && state != State::Warm) {
+    warmPlan.cfg = askWarm;
+    warmEnter(false);
+  }
+  if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick && state != State::Warm) quickNow(a == Ask::Apply);
   const uint32_t ms = millis();
   if (state == State::Off) return false;
 
@@ -697,6 +1035,12 @@ bool poll(bool climateOk, float tempC, float rh) {
   // --- the sweep that runs
   freq::Reading r[OSCS];
   for (int o = 0; o < OSCS; o++) r[o] = freq::latestFast(o);
+  if (state == State::Warm) {
+    play(x.warm, r, ms, [&](const float *hint, float *v) { x.warm.prepare(thermalcal::climate(rh), ms, hint, v); });
+    warmPoll(ms, rh);
+    if (state == State::Off) goOn();  // finished: a drift test that was cut off gets its turn
+    return true;
+  }
   if (x.run.wantsNote()) {
     const float v = voltsOf(x.run.step());
     uint16_t dac[OSCS];
@@ -771,31 +1115,8 @@ bool poll(bool climateOk, float tempC, float rh) {
   }
   // --- or the thermal validation: each note raw and compensated, so each jack gets its own voltage
   abtest::Runner &ab = x.ab;
-  if (ab.wantsNote()) {
-    float v[OSCS], hint[OSCS];
-    uint16_t dac[OSCS];
-    bool clip[OSCS];
-    uint32_t seq[OSCS];
-    for (int o = 0; o < OSCS; o++) hint[o] = r[o].valid ? r[o].hz : 0;
-    ab.prepare(thermalcal::climate(rh), ms, hint, v);
-    for (int o = 0; o < OSCS; o++) {
-      tuner::tuners[o].hold(v[o], false);
-      const voctcode::Code code = voct::codeFor(o, v[o]);
-      dac[o] = code.code();
-      clip[o] = code.clip() != 0;
-      seq[o] = freq::latestFast(o).seq;
-    }
-    ab.began(seq, dac, clip, ms);
-  }
+  play(ab, r, ms, [&](const float *hint, float *v) { ab.prepare(thermalcal::climate(rh), ms, hint, v); });
   if (ab.running()) {
-    for (int o = 0; o < OSCS; o++) {
-      tonemeter::Point p[8];
-      const int n = freq::tonePoints(o, p, 8);
-      for (int i = 0; i < n; i++) ab.add(o, p[i], ms);
-      double hz;
-      if (ab.wantsMeter(o, ms, hz)) freq::toneStart(o, hz);
-      ab.rough(o, r[o].seq, r[o].valid, r[o].hz, r[o].vpp);
-    }
     const abtest::Runner::Ready ready = ab.tick(ms);
     if (ready != abtest::Runner::Ready::No) {
       freq::toneStop();
@@ -826,31 +1147,8 @@ bool poll(bool climateOk, float tempC, float rh) {
   }
   // --- or Quick Cal
   quickcal::Runner &q = x.quick;
-  if (q.wantsNote()) {
-    float v[OSCS], hint[OSCS];
-    uint16_t dac[OSCS];
-    bool clip[OSCS];
-    uint32_t seq[OSCS];
-    for (int o = 0; o < OSCS; o++) hint[o] = r[o].valid ? r[o].hz : 0;
-    q.prepare(thermalcal::climate(rh).filteredC, hint, v);
-    for (int o = 0; o < OSCS; o++) {
-      tuner::tuners[o].hold(v[o], false);
-      const voctcode::Code code = voct::codeFor(o, v[o]);
-      dac[o] = code.code();
-      clip[o] = code.clip() != 0;
-      seq[o] = freq::latestFast(o).seq;
-    }
-    q.began(seq, dac, clip, ms);
-  }
+  play(q, r, ms, [&](const float *hint, float *v) { q.prepare(thermalcal::climate(rh).filteredC, hint, v); });
   if (q.running()) {
-    for (int o = 0; o < OSCS; o++) {
-      tonemeter::Point p[8];
-      const int n = freq::tonePoints(o, p, 8);
-      for (int i = 0; i < n; i++) q.add(o, p[i], ms);
-      double hz;
-      if (q.wantsMeter(o, ms, hz)) freq::toneStart(o, hz);
-      q.rough(o, r[o].seq, r[o].valid, r[o].hz, r[o].vpp);
-    }
     if (q.tick(ms)) {
       quickReady();
       return true;

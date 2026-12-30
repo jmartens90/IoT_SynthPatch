@@ -209,6 +209,9 @@ class FirmwareHost : public UiHost {
   bool canUndoAdjust() override { return thermalcal::canUndo(); }
   void undoAdjust() override { thermalcal::undoAdjust(); }
   void voctSetOffset(int ch, float cents) override { tuner::tuners[ch].setOffset(cents); }
+  warmup::Live warmLive() override { return octdrift::warmLive(); }
+  std::string warmStart(const warmup::Config &c) override { return octdrift::warmStart(c); }
+  std::string warmArm(bool on, const warmup::Config &c) override { return octdrift::warmArm(on, c); }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }

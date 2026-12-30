@@ -38,6 +38,7 @@
 #include "secrets.h"
 #include "sht45.h"
 #include "thermalcal.h"
+#include "thermstate.h"
 #include "tuner.h"
 #include "sampler.h"
 #include "ui_task.h"
@@ -46,7 +47,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.61";
+const char *FW_VERSION = "driftlog-3.62";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -145,11 +146,17 @@ static void controlTask(void *) {
     }
 
     thermalcal::poll();
+    {
+      const float c = thermalcal::climate(NAN).filteredC, eff[2] = {c, c};
+      thermstate::poll(eff);
+    }
     if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
 
-    if (millis() - lastShtMs >= 2000) {
-      lastShtMs = millis();
+    if (millis() - lastShtMs >= 1000 || !lastShtMs) {  // (v3.62: every second, and at once after the start)
+      // Exactly one per second: the temperature log counts on it. After something slow it starts counting again
+      lastShtMs = lastShtMs && millis() - lastShtMs < 1500 ? lastShtMs + 1000 : millis();
       auto t = sht45::read();
+      thermstate::add(t.ok, t.tempC, t.rh);
       env.shtOk = t.ok;
       thermalcal::addTemp(t.ok, t.tempC);
       if (t.ok) {
@@ -319,7 +326,12 @@ static void heapMark(const char *what) {
   bootHeap += b;
 }
 
+static void startControl() {
+  if (!controlHandle) xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+}
+
 void setup() {
+  thermstate::early();
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
   delay(300);
@@ -349,6 +361,7 @@ void setup() {
   heapMark("storage");
   tuner::begin();
   thermalcal::begin();  // before the test: that one uses the table
+  thermstate::begin();
   octdrift::begin();  // goes on with a test that was running
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");
@@ -360,6 +373,9 @@ void setup() {
   ui_task::start();
   delay(300);  // let the screen task allocate its buffers
   heapMark("screen");
+
+  // v3.62: an armed warm-up test doesn't wait for the WiFi, because the first minute is the interesting one
+  if (octdrift::warmLive().running) startControl();
 
   ui_task::booting(0.4f, "Looking for the WiFi");
   // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
@@ -392,7 +408,7 @@ void setup() {
   heapMark("web");
   blelink::begin();  // the phone app, when switched on
   heapMark("ble");
-  xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+  startControl();
   delay(200);
   heapMark("control");
   ui_task::booting(1, "Ready");

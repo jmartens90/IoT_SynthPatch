@@ -606,3 +606,14 @@ oscillator was turned after the 88-key table was made.
   - Built-in table: Scale_AB_20261229.csv, after the screws were turned.
   - Code: include/quickcal.h (tools/test_quickcal.cpp), thermal::Adjust in include/thermal.h, src/thermalcal.cpp, src/octdrift.cpp.
   - Fixed: a V/oct page on the module that shows one of the modules 9 to 16 read outside its list (since 3.60).
+
+**v3.62:** the first step towards a correction that also knows how an oscillator warms up. Nothing changes in what you play.
+  - Warm-up test (Menu > Tuning > Warm-up test, or web page Tools). Arm it, switch the power off, and at the next power on it begins by
+    itself, before the WiFi and the clock are there. Rounds of C4, C1 .. C8, C4 on both oscillators, every note raw and compensated, for an hour.
+    A round takes about 40 seconds, and two rounds never overlap. `/warmup.csv?session=<number>`: with the time since power on of every note.
+  - A restart of the firmware is no power on: an armed test stays armed, and one that runs goes on. A drift test that was running when the power
+    went off waits until the warm-up test is finished.
+  - How it started: power on or only a restart, how long without power, the temperature then and before. States: UNKNOWN, COLD_START,
+    WARM_RESTART, WARMING_UP, STABLE, HEATING, COOLING. Not known stays UNKNOWN. The last temperature is saved every 5 minutes.
+  - The temperature of every second goes to the SD card, 0.2 MB per day: `/temperature.csv?session=`, `?boot=` or `?from=&to=` (unix time), `&step=10`.
+  - Code: include/warmup.h and include/startup.h (tools/test_warmup.cpp), src/thermstate.cpp, src/octdrift.cpp.

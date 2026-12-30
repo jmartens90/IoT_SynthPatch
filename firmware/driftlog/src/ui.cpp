@@ -2391,6 +2391,75 @@ class QuickPage : public MenuPage {
   std::string msg_;
 };
 
+// ---------------------------------------------------------------- the warm-up test (v3.62, warmup.h)
+class WarmupPage : public MenuPage {
+ public:
+  explicit WarmupPage(Ui &ui) : MenuPage("Warm-up test"), ui_(ui) {
+    auto idle = [this] { return !l_.running; };
+    add(std::make_unique<Action>("Arm for next power on", [this](Ui &u) { msg_ = u.host().warmArm(true, cfg_); }))->showIf([this] { return !l_.running && !l_.armed; });
+    add(std::make_unique<Action>("Disarm", [this](Ui &u) { msg_ = u.host().warmArm(false, cfg_); }))->showIf([this] { return !l_.running && l_.armed; });
+    add(std::make_unique<Action>("Start now", [this](Ui &u) { msg_ = u.host().warmStart(cfg_); }))->showIf(idle);
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.running; });
+    add(std::make_unique<Number>("Duration", [this] { return cfg_.durationS / 60.0f; }, [this](float v) { cfg_.durationS = (uint32_t)(v * 60), keep(); }, 5, 1440, 5,
+                                 Number::Scale::Linear, "min", 0))->showIf(idle);
+    add(std::make_unique<Number>("One round every", [this] { return (float)cfg_.intervalS; }, [this](float v) { cfg_.intervalS = (uint32_t)v, keep(); }, 10, 3600, 10,
+                                 Number::Scale::Linear, "s", 0))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().warmLive();
+    cfg_ = l_.cfg;
+    msg_.clear();
+  }
+  bool keepAwake() const override { return false; }  // it takes an hour
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    l_ = ui_.host().warmLive();
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](double v, const char *f = "%+.2f") { return std::isnan(v) ? std::string("--") : fmt(f, (float)v); };
+    if (l_.running) {
+      msg_.clear();
+      const int all = std::max<int>(1, l_.cfg.durationS), at = std::min<int>(all, l_.elapsedS);
+      c.text(8, ry, std::to_string(at / 60) + " of " + std::to_string(all / 60) + " min", col::TEXT);
+      c.text(312, ry, l_.step < 0 ? std::string("waits") : noteName(l_.key), col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, (int)(304LL * at / all), 6, col::ACCENT);
+      ry += 12;
+    } else {
+      c.text(8, ry, l_.armed ? "Armed: switch the power off now" : "The first hour after power on", l_.armed ? col::ACCENT : col::TEXT);
+      ry += 17;
+    }
+    if (l_.have) {
+      line("cents", "VCO1", "VCO2", col::DIM);
+      line("C4, start", num(l_.first[0]), num(l_.first[1]), col::TEXT);
+      line(l_.running ? "C4, now" : "C4, end", num(l_.c4[0]), num(l_.c4[1]), col::TEXT);
+      line("Per octave", num(l_.scale[0]), num(l_.scale[1]), col::TEXT);
+      line("Corrected, RMS", num(l_.rms[0], "%.2f"), num(l_.rms[1], "%.2f"), col::ACCENT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), note == "Finished" ? col::TEXT : col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  void keep() {  // armed already? Then the new numbers count too
+    if (l_.armed) msg_ = ui_.host().warmArm(true, cfg_);
+  }
+  Ui &ui_;
+  warmup::Live l_;
+  warmup::Config cfg_;
+  std::string msg_;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
@@ -3449,6 +3518,7 @@ void Ui::build() {
   keyDrift_ = make(std::make_unique<OctDriftPage>(*this, true));
   thermal_ = make(std::make_unique<OctDriftPage>(*this, true, true));
   quick_ = make(std::make_unique<QuickPage>(*this));
+  warm_ = make(std::make_unique<WarmupPage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3463,6 +3533,7 @@ void Ui::build() {
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
   tuning.add(std::make_unique<Link>("Thermal A/B test", thermal_));
+  tuning.add(std::make_unique<Link>("Warm-up test", warm_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3542,14 +3613,14 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::Warmup ? warm_ : t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
 }
 Ui::Tool Ui::tool() const {
   const Page *p = current();
-  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : Tool::None;
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : p == warm_ ? Tool::Warmup : Tool::None;
 }
 void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
   if (tool() == Tool::None) return draw(c, l);

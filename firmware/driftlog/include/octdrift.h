@@ -336,7 +336,7 @@ class Runner {
 };
 
 // ---- for the screen and the web page
-enum class State : uint8_t { Off, Tuning, Running, Quick };  // Quick = Quick Cal, quickcal.h
+enum class State : uint8_t { Off, Tuning, Running, Quick, Warm };  // Quick = Quick Cal (quickcal.h), Warm = warmup.h
 struct Status {
   State state = State::Off;
   Plan cfg;
