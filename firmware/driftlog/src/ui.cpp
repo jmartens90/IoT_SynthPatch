@@ -2460,6 +2460,76 @@ class WarmupPage : public MenuPage {
   std::string msg_;
 };
 
+// v3.64 the three-point test (adaptive.h)
+class AdaptivePage : public MenuPage {
+ public:
+  explicit AdaptivePage(Ui &ui) : MenuPage("Adaptive VCO test"), ui_(ui) {
+    auto idle = [this] { return !l_.running; };
+    add(std::make_unique<Action>("Arm for next power on", [this](Ui &u) { msg_ = u.host().adaptArm(true, cfg_); }))->showIf([this] { return !l_.running && !l_.armed; });
+    add(std::make_unique<Action>("Disarm", [this](Ui &u) { msg_ = u.host().adaptArm(false, cfg_); }))->showIf([this] { return !l_.running && l_.armed; });
+    add(std::make_unique<Action>("Start now", [this](Ui &u) { msg_ = u.host().adaptStart(cfg_); }))->showIf(idle);
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.running; });
+    add(std::make_unique<Number>("Duration", [this] { return cfg_.durationS / 60.0f; }, [this](float v) { cfg_.durationS = (uint32_t)(v * 60), keep(); }, 5, 1440, 5,
+                                 Number::Scale::Linear, "min", 0))->showIf(idle);
+    add(std::make_unique<Choice>("88 keys at the end", std::vector<std::string>{"No", "Yes"}, [this] { return (int)cfg_.last88; },
+                                 [this](int v) { cfg_.last88 = v, keep(); }))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().adaptLive();
+    cfg_ = l_.cfg;
+    msg_.clear();
+  }
+  bool keepAwake() const override { return false; }  // it takes more than an hour
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    l_ = ui_.host().adaptLive();
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](float v, const char *f = "%.2f") { return std::isnan(v) ? std::string("--") : fmt(f, v); };
+    if (l_.running) {
+      msg_.clear();
+      const int at = l_.elapsedS, all = std::max<int>(1, at + l_.leftS);
+      c.text(8, ry, l_.last ? "All keys, " + std::to_string(l_.step + 1) + " of " + std::to_string(l_.steps) : std::to_string(at / 60) + " of " + std::to_string(all / 60) + " min", col::TEXT);
+      static const char *WAY[] = {" raw", " current", " adaptive"};
+      c.text(312, ry, l_.step < 0 ? std::string("waits") : noteName(l_.key) + WAY[l_.way], col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, (int)(304LL * at / all), 6, col::ACCENT);
+      ry += 12;
+    } else {
+      c.text(8, ry, l_.armed ? "Armed: switch the power off now" : "Corrects with C2, C4 and C6", l_.armed ? col::ACCENT : col::TEXT);
+      ry += 17;
+    }
+    if (l_.have) {
+      line("Error, RMS ct", "VCO1", "VCO2", col::DIM);
+      if (!l_.last) line("Raw", num(l_.rms[0][0]), num(l_.rms[1][0]), col::TEXT);
+      line("Current", num(l_.rms[0][1]), num(l_.rms[1][1]), col::TEXT);
+      line("Adaptive", num(l_.rms[0][2]), num(l_.rms[1][2]), col::ACCENT);
+      line("Per octave", num(l_.scale[0], "%+.2f"), num(l_.scale[1], "%+.2f"), col::TEXT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), note == "Finished" ? col::TEXT : col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  void keep() {  // armed already? Then the new numbers count too
+    if (l_.armed) msg_ = ui_.host().adaptArm(true, cfg_);
+  }
+  Ui &ui_;
+  adaptive::Live l_;
+  adaptive::Config cfg_;
+  std::string msg_;
+};
+
 // ---------------------------------------------------------------- drift hold
 class DriftPage : public MenuPage {
  public:
@@ -3519,6 +3589,7 @@ void Ui::build() {
   thermal_ = make(std::make_unique<OctDriftPage>(*this, true, true));
   quick_ = make(std::make_unique<QuickPage>(*this));
   warm_ = make(std::make_unique<WarmupPage>(*this));
+  adapt_ = make(std::make_unique<AdaptivePage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3534,6 +3605,7 @@ void Ui::build() {
   tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
   tuning.add(std::make_unique<Link>("Thermal A/B test", thermal_));
   tuning.add(std::make_unique<Link>("Warm-up test", warm_));
+  tuning.add(std::make_unique<Link>("Adaptive VCO test", adapt_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3613,14 +3685,14 @@ void Ui::showOutput(int cv, const std::string &note) {
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::Warmup ? warm_ : t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::Adaptive ? adapt_ : t == Tool::Warmup ? warm_ : t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
 }
 Ui::Tool Ui::tool() const {
   const Page *p = current();
-  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : p == warm_ ? Tool::Warmup : Tool::None;
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : p == warm_ ? Tool::Warmup : p == adapt_ ? Tool::Adaptive : Tool::None;
 }
 void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
   if (tool() == Tool::None) return draw(c, l);

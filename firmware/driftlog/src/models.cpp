@@ -21,6 +21,7 @@ struct Shared {
   Job job;
   Table table;
   Stored stored[OSCS];
+  Plans plans;
 };
 static Shared &sh() {
   static Shared &s = inPsram<Shared>();
@@ -46,7 +47,9 @@ static bool load(int o, int slot, Profile &p) {
   Place at;
   if (!at.fs().exists(pathOf(o, slot))) return false;
   File f = at.fs().open(pathOf(o, slot), FILE_READ);
-  return f && f.read((uint8_t *)&p, sizeof p) == sizeof p && !*check(p) && p.output == o;
+  const size_t got = f ? f.read((uint8_t *)&p, sizeof p) : 0;
+  if (got == OLD_SIZE && !upgrade(p)) return false;  // (saved by 3.63)
+  return (got == sizeof p || got == OLD_SIZE) && !*check(p) && p.output == o;
 }
 static bool save(int o, int slot, const Profile &p) {  // first a whole new file, then the old one goes
   Place at;
@@ -90,7 +93,7 @@ static const abtest::Setup &setupNow() {  // of the web task only
 const char *fitsNow(const Profile &p, int o) { return fits(p, setupNow(), o, voct::swapped()); }
 bool use(int o) {
   const Stored s = stored(o);
-  if (!s.have[FRESH] || (s.have[USED] && !put(o, BEFORE, s.p[USED])) || !put(o, USED, s.p[FRESH])) return false;
+  if (!s.have[FRESH] || !enoughColdStarts(s.p[FRESH]) || (s.have[USED] && !put(o, BEFORE, s.p[USED])) || !put(o, USED, s.p[FRESH])) return false;
   forget(o);
   return true;
 }
@@ -166,6 +169,45 @@ static bool readWarm(uint32_t id, Test &t, const Feed &to) {
   };
   return octdrift::readWarm(id, h, r);
 }
+static uint32_t onUnixOf(uint32_t id, adaptive::Head &h) {  // when the power was switched on. 0 = never known
+  uint32_t onUnix = 0;
+  octdrift::AdaptReader look;
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  h.base.magic = 0;
+  octdrift::readAdapt(id, h, look);
+  return onUnix;
+}
+static bool readAdp(uint32_t id, Test &t, const Feed &to) {  // v3.64 (without the 88 keys: those have no raw notes)
+  static auto &h = inPsram<adaptive::Head>();
+  const uint32_t onUnix = onUnixOf(id, h);
+  if (h.base.magic != adaptive::HEAD) return false;
+  t.session = id, t.setup = h.base.setup, t.boot = h.base.start, t.boot.onUnix = onUnix;
+  to.begin();
+  int n = 0;
+  octdrift::AdaptReader r;
+  r.sweep = [&](const adaptive::Sweep &w) {
+    if (stopIt || w.last) return;
+    Where at;
+    at.session = id, at.sweep = w.id;
+    for (int i = 0; i < w.n; i++) {
+      const adaptive::Place &p = w.place[i];
+      if (!adaptive::done(p)) continue;
+      const bool known = p.rawC100 != INT16_MIN;
+      if (known) to.temp((w.sinceOnMs + p.p[adaptive::RAW][0].atMs) / 1000.0, p.rawC100 / 100.0f);
+      for (int o = 0; o < OSCS; o++) {
+        const Row q = adaptsim::rowOf(w, i, o);
+        at.unix = onUnix ? onUnix + (uint32_t)q.onS : 0;
+        at.rawC = known ? p.rawC100 / 100.0f : NAN;
+        at.saturated = (p.p[adaptive::RAW][o].flags | p.p[adaptive::CURRENT][o].flags) & keydrift::flag::CLIPPED;
+        to.row(q, at);
+      }
+    }
+    to.sweep(++n);
+  };
+  return octdrift::readAdapt(id, h, r);
+}
 static bool readAb(uint32_t id, Test &t, const Feed &to) {
   static auto &h = inPsram<abtest::Head>();
   if (!octdrift::readAb(id, h, {})) return false;
@@ -205,6 +247,8 @@ static bool readAb(uint32_t id, Test &t, const Feed &to) {
 static bool readTest(uint32_t id, Test &t, const Feed &to) {
   for (uint32_t s : octdrift::warmSessions())
     if (s == id) return readWarm(id, t, to);
+  for (uint32_t s : octdrift::adaptSessions())
+    if (s == id) return readAdp(id, t, to);
   for (const auto &s : octdrift::sessions())
     if (s.id == id && s.ab) return readAb(id, t, to);
   return false;
@@ -231,7 +275,7 @@ struct Work {
   Table table;
   uint32_t check = 0, train[8] = {};
   int trains = 0;
-  bool fresh = false, learn = false;
+  bool fresh = false, learn = false, plans = false;
 };
 static Work *work = nullptr;
 
@@ -312,6 +356,7 @@ static bool doLearn(Work &w) {
     if (stopIt) return false;
     w.learner.endTest();
   }
+  bool coldCheck = false;
   // Checking: how well would playing without any measurement go, in a test that it has never seen?
   const int kinds = w.learner.cold() ? KINDS : LAG_WARM;
   to.begin = [&] {
@@ -333,6 +378,7 @@ static bool doLearn(Work &w) {
       for (int k = 0; k < kinds; k++) e[k].temp(at, c);
   };
   to.row = [&](const Row &r, const Where &) {
+    coldCheck |= r.onS < 900 && startup::kind(w.test.boot) != startup::State::WarmRestart;
     for (int k = 0; k < kinds; k++) {
       const Out x = w.eval[r.o][k].row(r);
       if (r.counts && r.pair()) w.score[r.o][0][k].add(x.err[PLAYBACK]);
@@ -349,6 +395,8 @@ static bool doLearn(Work &w) {
     Profile &p = w.got[o] = w.prof[o][k];
     p.rms = s[k].rms(), p.p95 = s[k].p95(), p.max = s[k].max, p.within5 = s[k].within5();
     p.learnedAt = time(nullptr), p.checkedOn = w.check, p.valid = 1;
+    p.coldCheck = coldCheck;
+    for (int i = 0; i < 8; i++) p.train[i] = i < w.trains ? w.train[i] : 0;
     seal(p);
     if (*check(p)) return say("VCO %d: %s", o + 1, check(p)), false;
     Guard lk;
@@ -362,9 +410,66 @@ static bool doLearn(Work &w) {
   return doCompare(w);
 }
 
+// v3.64 the plans of adaptsim.h, for one three-point test
+struct Planner {
+  adaptive::Head h;
+  adaptsim::Simulator sim[OSCS];
+  Profile prof[OSCS];
+  bool own[OSCS], warm[OSCS];
+  bool begin(uint32_t id) {
+    onUnixOf(id, h);
+    if (h.base.magic != adaptive::HEAD) return false;
+    for (int o = 0; o < OSCS; o++) {
+      own[o] = profileFor(h.base.setup, o, false, prof[o]);
+      warm[o] = own[o] && enoughColdStarts(prof[o]) && !sawTest(prof[o], id);
+      sim[o].begin(&h, o, prof[o], own[o], warm[o]);
+      warm[o] = sim[o].warm();
+    }
+    return true;
+  }
+};
+static Planner &planner() {
+  static Planner &p = inPsram<Planner>();
+  return p;
+}
+static bool doPlans(Work &w) {
+  Planner &p = planner();
+  static adaptive::Table &seen = inPsram<adaptive::Table>();
+  seen.clear();
+  auto *all = (adaptsim::Results *)heap_caps_malloc(sizeof(adaptsim::Results), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // 135 KB
+  if (!all) return say("Not enough memory now: samples take it"), false;
+  all->clear();
+  int n = 0;
+  octdrift::AdaptReader r;
+  r.sweep = [&](const adaptive::Sweep &x) {
+    if (stopIt) return;
+    seen.add(x, adaptive::originS(p.h));
+    for (auto &s : p.sim) s.sweep(x, all, [](const adaptive::Place &, const adaptsim::Errors &) {});
+    pause("Calculating", ++n);
+  };
+  const bool ok = p.begin(w.check) && octdrift::readAdapt(w.check, p.h, r);
+  if (ok && !stopIt) {
+    Guard lk;
+    Plans &t = sh().plans;
+    t.session = w.check, t.measured = seen;
+    for (int o = 0; o < OSCS; o++) {
+      t.own[o] = p.own[o], t.warm[o] = p.warm[o];
+      for (int k = 0; k < 2; k++) t.check[o][k] = all->diffs[o] ? std::sqrt(all->diff[o][k] / all->diffs[o]) : NAN;
+      for (int a = 0; a < adaptive::PERIODS; a++)
+        for (int k = 0; k < adaptsim::PLANS; k++) {
+          const adaptive::Tally &c = all->cell[o][a][k];
+          t.cell[o][a][k] = {c.n, c.rms(), c.p95(), c.n ? c.max : NAN, c.within(2)};
+        }
+    }
+  }
+  free(all);
+  if (!ok) say("That test can't be read");
+  return ok && !stopIt;
+}
+
 static void task(void *) {
   Work &w = *work;
-  const bool ok = w.learn ? doLearn(w) : doCompare(w);
+  const bool ok = w.plans ? doPlans(w) : w.learn ? doLearn(w) : doCompare(w);
   if (stopIt) say("Stopped");
   else if (ok) say("%s", w.learn ? "Learned. Look at the table before you use it" : "Ready");
   w.~Work();
@@ -410,6 +515,32 @@ const char *learn(const std::vector<uint32_t> &train, uint32_t check) {
     w.check = check, w.learn = true;
     for (uint32_t s : train) w.train[w.trains++] = s;
   });
+}
+const char *plan(uint32_t session) {
+  return go([&](Work &w) { w.check = session, w.plans = true; });
+}
+void plans(const std::function<void(const Plans &)> &fn) {
+  Guard lk;
+  fn(sh().plans);
+}
+bool planCsv(uint32_t session, const std::function<bool(const char *, int)> &fn) {
+  if (reading) return false;
+  reading = true, stopIt = false;
+  Planner &p = planner();
+  char line[adaptsim::CSV_LINE];
+  octdrift::AdaptReader r;
+  r.sweep = [&](const adaptive::Sweep &w) {
+    for (int o = 0; o < OSCS && !stopIt; o++) {
+      const std::string id = p.own[o] ? idOf(p.prof[o]) : "none";
+      p.sim[o].sweep(w, nullptr, [&](const adaptive::Place &q, const adaptsim::Errors &x) {
+        if (!stopIt && !fn(line, adaptsim::csvLine(line, sizeof line, session, w, (int)(&q - w.place), o, x, id, p.warm[o]))) stopIt = true;
+      });
+    }
+    delay(1);
+  };
+  const bool ok = p.begin(session) && octdrift::readAdapt(session, p.h, r);
+  reading = false;
+  return ok;
 }
 void cancel() { stopIt = true; }
 Job job() {

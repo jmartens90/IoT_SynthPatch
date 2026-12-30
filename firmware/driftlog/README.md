@@ -636,3 +636,26 @@ oscillator was turned after the 88-key table was made.
     the warm-up are not filled in.
   - Not yet: Relative tuning (keep the tuning you chose yourself), and real delays instead of a slow response (the maths is there, not on the page).
   - Code: include/thermalmodels.h (tools/test_thermalmodels.cpp), src/models.cpp.
+
+**v3.64:** three-point compensation, really measured. Menu > Tuning > Adaptive VCO test, or web page Tools > Adaptive VCO. Playing itself does not change.
+  - C4 says how far the oscillator is off. C2 and C6 say what is still wrong with the octaves: scale = (error of C6 - error of C2) / 4, and every
+    note gets -scale x octaves from C4 on top of the current correction. The errors are those of the current correction, never of the adaptive
+    one, so a new scale takes the place of the old one and nothing adds up. A bad C2 or C6: the last good scale stays, marked `stale_scale`.
+    No scale yet: the current correction.
+  - One round: C4 C2 C6 C4 C1 C3 C5 C7 C8 C4, about 50 s, one after the other. Every note raw, current and adaptive (the last two in turns
+    first). At C4 current and adaptive are the same voltage, so that is measured once. A round uses the scale of the round before it.
+    Only C1, C3, C5, C7 and C8 count for the score.
+  - More settings: a new scale only every so many minutes, and "bracketed": C4 moves between C2 and C6, that is then taken off. Both scales are
+    always in the file (`residual_scale_ct_oct`, `residual_scale_bracketed_ct_oct`), `scale_method` says which one was played.
+  - Arm it, switch the power off for a few hours, and it begins by itself at power on. 90 minutes, and then all 88 keys with a scale that stands
+    still (6 min). Only one test can be armed: this one or the warm-up test. A restart of the firmware: it goes on.
+  - Calculated from the same notes (Tools > Adaptive VCO > Calculate): what if the measuring stops after 0, 5, 10, 15, 30, 45 or 60 minutes, what
+    if the scale or C4 is measured only every 2 to 30 minutes. A plan never sees a measurement that came later. After its last measurement it
+    adds what changed since: the temperature (with a thermal profile), and for "+ warm-up" what that profile learned about warming up.
+    The current and the adaptive correction are calculated too: the difference with the measured ones shows how far to trust the rest.
+  - Learning: Model comparison and thermal profiles takes these tests too. A profile now remembers which tests it learned from. It isn't used for
+    "+ warm-up" on one of those, and a warm-up learned from a single cold start can't be taken in use: two at least, the check counts.
+    Profiles of 3.63 still work.
+  - Files: `/multi/<start>.adp`, 2 KB per round. `/adaptive.csv?session=` = `adaptive_warmup_<date>.csv`, `/adaptive_models.csv?session=` =
+    `adaptive_models_<date>.csv` (everything that ends in `_sim_ct` is calculated), `/temperature.csv?session=`.
+  - Code: include/adaptive.h (tools/test_adaptive.cpp), include/adaptsim.h (tools/test_adaptsim.cpp), src/octdrift.cpp, src/models.cpp.

@@ -212,6 +212,9 @@ class FirmwareHost : public UiHost {
   warmup::Live warmLive() override { return octdrift::warmLive(); }
   std::string warmStart(const warmup::Config &c) override { return octdrift::warmStart(c); }
   std::string warmArm(bool on, const warmup::Config &c) override { return octdrift::warmArm(on, c); }
+  adaptive::Live adaptLive() override { return octdrift::adaptLive(); }
+  std::string adaptStart(const adaptive::Config &c) override { return octdrift::adaptStart(c); }
+  std::string adaptArm(bool on, const adaptive::Config &c) override { return octdrift::adaptArm(on, c); }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }

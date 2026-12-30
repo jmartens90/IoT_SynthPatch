@@ -50,6 +50,10 @@ class FakeHost : public UiHost {
   warmup::Live warmLive() override { return wl; }
   std::string warmStart(const warmup::Config &c) override { return wl.cfg = c, wl.running = true, ""; }
   std::string warmArm(bool on, const warmup::Config &c) override { return wl.cfg = c, wl.armed = on, ""; }
+  adaptive::Live al;
+  adaptive::Live adaptLive() override { return al; }
+  std::string adaptStart(const adaptive::Config &c) override { return al.cfg = c, al.running = true, ""; }
+  std::string adaptArm(bool on, const adaptive::Config &c) override { return al.cfg = c, al.armed = on, ""; }
   std::string quickApply() override { return ql.phase = quickcal::Phase::Verifying, ""; }
   thermal::Adjust thermalAdjust() override { return adj; }
   void setThermalAdjust(const thermal::Adjust &a, const char *) override { adj = a; }
@@ -689,6 +693,23 @@ int main(int argc, char **argv) {
     ui.back();
     ui.draw(c, l);
     save(c, dir + "93_record_home.ppm");
+  }
+  {  // v3.64 the three-point test: idle, running, all keys at the end
+    ui.openTool(Ui::Tool::Adaptive);
+    ui.draw(c, l);
+    save(c, dir + "97_adaptive.ppm");
+    adaptive::Live &a = host.al;
+    a.running = a.have = true;
+    a.elapsedS = 754, a.leftS = 4986, a.sweeps = 14, a.step = 6, a.key = 72, a.way = adaptive::ADAPTIVE;
+    a.scale[0] = 2.41f, a.scale[1] = -3.12f;
+    const float r[2][3] = {{32.4f, 7.8f, 0.84f}, {41.2f, 9.2f, 1.13f}};
+    memcpy(a.rms, r, sizeof r);
+    ui.draw(c, l);
+    save(c, dir + "98_adaptive_run.ppm");
+    a.last = true, a.steps = 97, a.step = 40, a.leftS = 199;
+    ui.draw(c, l);
+    save(c, dir + "99_adaptive_88.ppm");
+    a = adaptive::Live();
   }
   {  // v3.62 the warm-up test: idle, armed, running
     ui.openTool(Ui::Tool::Warmup);

@@ -458,7 +458,10 @@ static void temperatureCsv() {
   if (srv->hasArg("to")) to = strtoul(srv->arg("to").c_str(), nullptr, 10);
   if (srv->hasArg("session")) {
     static warmup::Head &h = inPsram<warmup::Head>();
-    if (!octdrift::readWarm(strtoul(srv->arg("session").c_str(), nullptr, 10), h, {})) return srv->send(404, "text/plain", "no such warm-up test");
+    static adaptive::Head &a = inPsram<adaptive::Head>();
+    const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+    if (octdrift::readAdapt(id, a, {})) h.start = a.base.start;
+    else if (!octdrift::readWarm(id, h, {})) return srv->send(404, "text/plain", "no such warm-up test");
     boot = h.start.bootId;
   }
   if (!boot && !from) boot = thermstate::info().bootId;
@@ -495,6 +498,8 @@ static void sendModels() {
   j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"warm\":[";
   bool first = true;
   for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"adp\":[", first = true;
+  for (uint32_t s : octdrift::adaptSessions()) j += (first ? "" : ",") + String(s), first = false;
   j += "],\"ab\":[", first = true;
   for (const auto &s : octdrift::sessions())
     if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
@@ -570,7 +575,10 @@ static void setModels() {
   } else if (what == "stop") {
     models::cancel();
   } else if (o == 0 || o == 1) {
-    if (what == "use" && !models::use(o)) err = "There is no new profile, or it can't be saved";
+    const models::Stored st = models::stored(o);
+    if (what == "use" && st.have[models::FRESH] && !models::enoughColdStarts(st.p[models::FRESH]))
+      err = "Its warm-up comes from one cold start only: learn from two of them at least (the check counts too)";
+    else if (what == "use" && !models::use(o)) err = "There is no new profile, or it can't be saved";
     if (what == "back" && !models::back(o)) err = "There is no profile from before";
     if (what == "forget") models::forget(o);
   }
@@ -593,6 +601,141 @@ static void profileFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 ne
   if (!s.have[i]) return srv->send(404, "text/plain", "no such profile");
   srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(models::idOf(s.p[i]).c_str()) + ".txt\"");
   srv->send(200, "text/plain", models::toText(s.p[i]).c_str());
+}
+
+// v3.64 the three-point test (adaptive.h) and what other plans would have done (adaptsim.h). One part of the test per
+// answer, so it stays small: part = 0 the whole test .. 7 the 88 keys, session = which one
+static void sendAdaptive() {
+  const adaptive::Live l = octdrift::adaptLive();
+  const startup::Info i = thermstate::info();
+  const abtest::Climate c = thermalcal::climate(NAN);
+  const models::Job k = models::job();
+  const int part = constrain(srv->arg("part").toInt(), 0L, (long)adaptive::PERIODS - 1);
+  uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  const auto all = octdrift::adaptSessions();
+  if (!id) id = l.session ? l.session : all.empty() ? 0 : all.back();
+  const uint32_t on = thermstate::sinceOnMs();
+  String j;
+  j.reserve(6000);
+  j = "{\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"last\":" + String((int)l.last) + ",\"duration\":" + String(l.cfg.durationS) +
+      ",\"every\":" + String(l.cfg.everyS) + ",\"bracket\":" + String(l.cfg.bracket) + ",\"newest\":" + String(l.cfg.newest) + ",\"last88\":" + String(l.cfg.last88) +
+      ",\"now\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"left\":" + String(l.leftS) + ",\"sweeps\":" + String(l.sweeps) + ",\"took\":" +
+      String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(l.steps) + ",\"key\":" + String(l.key) + ",\"way\":" + String(l.way) + ",\"note\":\"" +
+      l.note + "\",\"scale\":[" + jnum(l.scale[0], 2) + "," + jnum(l.scale[1], 2) + "],\"age\":[";
+  for (int o = 0; o < 2; o++) j += String(o ? "," : "") + (std::isfinite(l.scale[o]) && l.running ? String((on - l.scaleOnMs[o]) / 1000) : String("null"));
+  j += "],\"ok\":[" + String((int)l.valid[0]) + "," + String((int)l.valid[1]) + "],\"rms\":[";
+  for (int o = 0; o < 2; o++)
+    for (int w = 0; w < adaptive::WAYS; w++) j += (w ? "," : o ? "],[" : "[") + jnum(l.rms[o][w], 2);
+  j += "]],\"state\":\"" + String(startup::name(thermstate::now(c.rate))) + "\",\"temp\":" + jnum(c.filteredC, 2) + ",\"temp0\":" + jnum(i.tempC, 2) + ",\"sd\":" +
+       String((int)datalog::sdPresent()) + ",\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"part\":" + String(part) +
+       ",\"session\":" + String(id) + ",\"sessions\":[";
+  bool first = true;
+  for (uint32_t s : all) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"parts\":[";
+  for (int p = 0; p < adaptive::PERIODS; p++) j += String(p ? ",\"" : "\"") + adaptive::PERIOD_NAME[p] + "\"";
+  j += "]";
+  auto measured = [&](const adaptive::Table &t) {
+    j += ",\"meas\":[";
+    for (int o = 0; o < 2; o++) {
+      j += o ? ",[" : "[";
+      for (int w = 0; w < adaptive::WAYS; w++) {
+        const adaptive::Tally &a = t.cell[o][part][w];
+        const adaptive::Stable &s = t.stable[o][w];
+        j += String(w ? ",[" : "[") + jnum(a.rms(), 2) + "," + jnum(a.mean(), 2) + "," + jnum(a.n ? a.max : NAN, 2) + "," + jnum(a.p95(), 1);
+        for (int n = 0; n < 4; n++) j += "," + jnum(a.within(n), 1);
+        j += "," + String(a.n) + "," + String(a.bad) + "," + jnum(s.firstS, 0) + "," + jnum(s.fromS, 0) + "]";
+      }
+      j += "]";
+    }
+    j += "]";
+  };
+  bool have = l.session == id && (l.running || l.have);  // (the one of just now is in the memory)
+  if (have) octdrift::adaptTable(measured);
+  models::plans([&](const models::Plans &t) {
+    if (!id || t.session != id) return;
+    if (!have) measured(t.measured);
+    j += ",\"own\":[" + String((int)t.own[0]) + "," + String((int)t.own[1]) + "],\"warm\":[" + String((int)t.warm[0]) + "," + String((int)t.warm[1]) + "],\"check\":[" +
+         jnum(t.check[0][0], 2) + "," + jnum(t.check[0][1], 2) + "," + jnum(t.check[1][0], 2) + "," + jnum(t.check[1][1], 2) + "],\"plans\":[";
+    for (int n = 0; n < adaptsim::PLANS; n++)
+      j += String(n ? ",[\"" : "[\"") + adaptsim::PLAN[n].name + "\"," + cellJson(t.cell[0][part][n]) + "," + cellJson(t.cell[1][part][n]) + "]";
+    j += "]";
+  });
+  srv->send(200, "application/json", j + "}");
+}
+// do = arm | disarm | start (minutes, every = s, bracket, newest, last88) | stop | delete (session) | plans (session) | cancel
+static void setAdaptive() {
+  const String what = srv->arg("do");
+  adaptive::Config c = octdrift::adaptLive().cfg;
+  if (srv->hasArg("minutes")) c.durationS = lroundf(constrain(srv->arg("minutes").toFloat(), 5.0f, 1440.0f) * 60);
+  if (srv->hasArg("every")) c.everyS = std::max(0L, srv->arg("every").toInt());
+  if (srv->hasArg("bracket")) c.bracket = srv->arg("bracket") == "1";
+  if (srv->hasArg("newest")) c.newest = srv->arg("newest") == "1";
+  if (srv->hasArg("last88")) c.last88 = srv->arg("last88") == "1";
+  const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  const char *err = "";
+  if (what == "arm" || what == "disarm") err = octdrift::adaptArm(what == "arm", c);
+  else if (what == "start") err = octdrift::adaptStart(c);
+  else if (what == "stop" && octdrift::adaptLive().running) octdrift::stop();  // (never another test)
+  else if (what == "delete") err = octdrift::erase(id) ? "" : "That test is running, or it is gone already";
+  else if (what == "plans") err = models::plan(id);
+  else if (what == "cancel") models::cancel();
+  if (*err) return srv->send(409, "text/plain", err);
+  delay(60);  // the control task does it: then the answer shows it
+  sendAdaptive();
+}
+static uint32_t adaptArg() {
+  const auto all = octdrift::adaptSessions();
+  return srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : all.empty() ? 0 : all.back();
+}
+static void adaptiveCsv() {
+  const uint32_t id = adaptArg();
+  static adaptive::Head &h = inPsram<adaptive::Head>();
+  uint32_t onUnix = 0;
+  float first[2] = {NAN, NAN};
+  octdrift::AdaptReader look;  // first the clock: it was only known after the first sweeps
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  look.sweep = [&](const adaptive::Sweep &w) {
+    for (int o = 0; o < 2; o++)
+      if (std::isnan(first[o])) first[o] = adaptive::errorOf(w.place[0], adaptive::RAW, o);
+  };
+  if (!octdrift::readAdapt(id, h, look)) return srv->send(404, "text/plain", "no such three-point test");
+  Pieces out(("adaptive_warmup_" + stamp(id) + ".csv").c_str(), adaptive::CSV_HEAD);
+  struct Refs {  // the errors of C2 and C6, of the last sweeps: a scale can be a few sweeps old
+    int32_t sweep;
+    float ct[2][2];
+  };
+  std::vector<Refs> refs(64, Refs{-1, {{NAN, NAN}, {NAN, NAN}}});
+  char line[adaptive::CSV_LINE];
+  bool here = true;
+  octdrift::AdaptReader to;
+  to.sweep = [&](const adaptive::Sweep &w) {
+    if (!w.last && w.n > 2) {
+      Refs &r = refs[w.id % refs.size()];
+      r.sweep = w.id;
+      for (int o = 0; o < 2; o++) r.ct[o][0] = adaptive::errorOf(w.place[1], adaptive::CURRENT, o), r.ct[o][1] = adaptive::errorOf(w.place[2], adaptive::CURRENT, o);
+    }
+    for (int s = 0; s < w.n && here; s++)
+      for (int o = 0; o < 2 && here; o++) {
+        if (!adaptive::done(w.place[s])) continue;
+        const adaptive::Estimate &e = w.place[s].scale[o];
+        const Refs &r = refs[(e.sweep < 0 ? 0 : e.sweep) % refs.size()];
+        const float none[2] = {NAN, NAN};
+        here = out.put(line, adaptive::csvLine(line, sizeof line, id, h, w, onUnix, s, o, std::isfinite(e.ct) && r.sweep == e.sweep ? r.ct[o] : none, first[o]));
+      }
+  };
+  octdrift::readAdapt(id, h, to);
+}
+static void plansCsv() {
+  const uint32_t id = adaptArg();
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;
+  const bool ok = models::planCsv(id, [&](const char *s, int n) {
+    if (!out) out.reset(new Pieces(("adaptive_models_" + stamp(id) + ".csv").c_str(), adaptsim::csvHead().c_str()));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
 }
 
 static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
@@ -1423,6 +1566,10 @@ void begin(WebServer &server) {
   server.on("/api/models", HTTP_GET, sendModels);
   server.on("/api/models", HTTP_POST, setModels);
   server.on("/models.csv", modelsCsv);
+  server.on("/api/adaptive", HTTP_GET, sendAdaptive);
+  server.on("/api/adaptive", HTTP_POST, setAdaptive);
+  server.on("/adaptive.csv", adaptiveCsv);
+  server.on("/adaptive_models.csv", plansCsv);
   server.on("/profile.txt", profileFile);
   server.on("/thermal.csv", thermalCsv);
   server.on("/thermal_log.csv", thermalLog);
@@ -1457,7 +1604,7 @@ void begin(WebServer &server) {
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
     if (octdrift::active() && srv->arg("monitor") != "1" && !srv->arg("octdrift").toInt())
       return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
-    ui_task::requestTool(srv->arg("octdrift") == "5" ? 8 : srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    ui_task::requestTool(srv->arg("octdrift") == "6" ? 9 : srv->arg("octdrift") == "5" ? 8 : srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

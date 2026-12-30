@@ -48,7 +48,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.63";
+const char *FW_VERSION = "driftlog-3.64";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -377,7 +377,7 @@ void setup() {
   heapMark("screen");
 
   // v3.62: an armed warm-up test doesn't wait for the WiFi, because the first minute is the interesting one
-  if (octdrift::warmLive().running) startControl();
+  if (octdrift::warmLive().running || octdrift::adaptLive().running) startControl();
 
   ui_task::booting(0.4f, "Looking for the WiFi");
   // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)

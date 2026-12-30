@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "abtest.h"
+#include "adaptive.h"
 #include "keydrift.h"
 #include "octdrift.h"
 #include "quickcal.h"
@@ -48,6 +49,17 @@ struct WarmReader {
   std::function<void(const warmup::Mark &)> mark;
 };
 bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to);
+// v3.64 the three-point test (adaptive.h), in the same way. Files: /multi/<start>.adp. One of the two can be armed
+const char *adaptStart(const adaptive::Config &c);
+const char *adaptArm(bool on, const adaptive::Config &c);
+adaptive::Live adaptLive();
+void adaptTable(const std::function<void(const adaptive::Table &)> &fn);  // the measured statistics, while nobody changes them
+std::vector<uint32_t> adaptSessions();
+struct AdaptReader {
+  std::function<void(const adaptive::Sweep &)> sweep;
+  std::function<void(const warmup::Mark &)> mark;
+};
+bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to);
 bool active();  // tuning or running: the jacks are not free
 
 struct Session {

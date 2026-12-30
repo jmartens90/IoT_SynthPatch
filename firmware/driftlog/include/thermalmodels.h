@@ -46,17 +46,29 @@ struct Profile {  // written to a file like this
   float trim = 0;
   uint8_t output = 0, swapped = 0;     // which jack
   uint8_t valid = 0;                   // checked with another test, and it was no worse there than the simplest one
-  uint8_t spare = 0;
+  uint8_t coldCheck = 0;               // v3.64 the test for the check began cold too
+  uint32_t train[8] = {};              // v3.64 the tests it learned from. 0 = not known (made with 3.63)
   uint32_t sum = 0;
 };
-constexpr uint32_t MAGIC = 0x31465250, VERSION = 1;  // "PRF1"
-static_assert(sizeof(Profile) == 100, "file layout");
+constexpr uint32_t MAGIC = 0x31465250, VERSION = 2;  // "PRF1"
+static_assert(sizeof(Profile) == 132, "file layout");
 inline uint32_t sumOf(const Profile &p) {
   uint32_t h = 2166136261u;
   for (size_t i = 0; i < offsetof(Profile, sum); i++) h = (h ^ ((const uint8_t *)&p)[i]) * 16777619u;
   return h;
 }
 inline void seal(Profile &p) { p.magic = MAGIC, p.version = VERSION, p.sum = sumOf(p); }
+// A file of 3.63 has no `train` yet: 100 bytes, with the checksum right after `coldCheck`
+constexpr size_t OLD_SIZE = 100;
+inline bool upgrade(Profile &p) {  // p = those 100 bytes. False = it is no such file
+  uint32_t sum, h = 2166136261u;
+  memcpy(&sum, (const uint8_t *)&p + OLD_SIZE - 4, 4);
+  for (size_t i = 0; i < OLD_SIZE - 4; i++) h = (h ^ ((const uint8_t *)&p)[i]) * 16777619u;
+  if (p.magic != MAGIC || p.version != 1 || h != sum) return false;
+  memset(p.train, 0, sizeof p.train), p.coldCheck = 0;
+  seal(p);
+  return true;
+}
 inline const char *check(const Profile &p) {  // "" = fine
   if (p.magic != MAGIC || p.sum != sumOf(p)) return "the profile is damaged";
   if (p.version != VERSION) return "the profile is of another version";
@@ -65,6 +77,18 @@ inline const char *check(const Profile &p) {  // "" = fine
   if (!in(p.heatS, 0, 7200) || !in(p.coolS, 0, 7200) || !in(p.warmPitchS, 1, 14400) || !in(p.warmScaleS, 1, 14400)) return "a time is not possible";
   if (!in(p.warmPitchCt, -600, 600) || !in(p.warmScaleCt, -100, 100)) return "a warm-up number is not possible";
   return "";
+}
+inline bool knowsWarmUp(const Profile &p) { return p.warmPitchCt != 0 || p.warmScaleCt != 0; }
+// One cold start says too little about the next one: the warm-up must come from two of them at least
+inline bool enoughColdStarts(const Profile &p) { return !knowsWarmUp(p) || p.coldStarts + p.coldCheck >= 2; }
+// Did it learn from this test, or after it? Then a good score on that test says nothing
+inline bool sawTest(const Profile &p, uint32_t session) {
+  bool known = false;
+  for (uint32_t t : p.train) {
+    if (t && t == session) return true;
+    known |= t != 0;
+  }
+  return !known && p.learnedAt >= session;
 }
 // The table, the trim, the coefficient or the jack changed: "" = it still fits
 inline const char *fits(const Profile &p, const abtest::Setup &s, int o, bool swapped) {
@@ -107,6 +131,9 @@ inline std::string toText(const Profile &p) {
   num("version", p.version), num("oscillator", p.output + 1), num("swapped", p.swapped);
   num("table", p.calSum), num("learning_sessions", p.sessions), num("cold_starts", p.coldStarts);
   num("learned_at", p.learnedAt), num("checked_on", p.checkedOn), num("valid", p.valid);
+  num("cold_check", p.coldCheck);
+  for (uint32_t t : p.train)
+    if (t) num("learned_from", t);
   int n;
   const Field *f = fields(n);
   for (int i = 0; i < n; i++) snprintf(b, sizeof b, "%s=%.9g\n", f[i].name, p.*f[i].f), s += b;
@@ -114,7 +141,7 @@ inline std::string toText(const Profile &p) {
 }
 inline std::string fromText(const char *text, Profile &out) {  // "" = out is filled in
   Profile p{};
-  int n, known = 0;
+  int n, known = 0, trains = 0;
   const Field *f = fields(n);
   while (*text) {
     const char *end = text + strcspn(text, "\r\n");
@@ -124,7 +151,7 @@ inline std::string fromText(const char *text, Profile &out) {  // "" = out is fi
     if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
     const std::string name = line.substr(0, eq), value = line.substr(eq + 1);
     const unsigned long u = strtoul(value.c_str(), nullptr, 10);
-    if (name == "version" && u != VERSION) return "The profile is of another version";
+    if (name == "version" && u != VERSION && u != 1) return "The profile is of another version";
     if (name == "oscillator") p.output = u == 2;
     if (name == "swapped") p.swapped = u != 0;
     if (name == "table") p.calSum = u, known++;
@@ -132,6 +159,8 @@ inline std::string fromText(const char *text, Profile &out) {  // "" = out is fi
     if (name == "cold_starts") p.coldStarts = u;
     if (name == "learned_at") p.learnedAt = u;
     if (name == "checked_on") p.checkedOn = u;
+    if (name == "cold_check") p.coldCheck = u == 1;
+    if (name == "learned_from" && trains < 8) p.train[trains++] = u;
     if (name == "valid") p.valid = u == 1;
     for (int i = 0; i < n; i++)
       if (name == f[i].name) p.*f[i].f = strtof(value.c_str(), nullptr), known++;
@@ -206,13 +235,25 @@ enum Model { RAW, STATIC, CURRENT, SIMULATED, ADAPTIVE, WARM, PLAYBACK, EVERY5, 
 constexpr const char *MODEL_NAME[MODELS] = {"Raw", "Static", "Current, measured", "Current, calculated", "Adaptive", "Adaptive + warm-up", "Playback",
                                             "C4 every 5 min", "C4 every 15 min", "C4 every 30 min", "C4 every 60 min"};
 constexpr int EVERY_MIN[5] = {0, 5, 15, 30, 60};  // PLAYBACK, EVERY5 ..
-constexpr double DAC_STEP = 10.0 / 65536;         // volts
 
 // How wrong the oscillator is at a key (also between two keys, and just past the last one), without its shift
 inline double shape(const thermal::Table &t, float key, float c, float trim) {
   const float at = std::min(thermal::KEYS - 1.0f, std::max(0.0f, key - thermal::FIRST)), oct = (key - REF) / 12;
   const int i = std::min((int)at, thermal::KEYS - 2);
   return t.error[i] + (t.error[i + 1] - t.error[i]) * (at - i) + ((std::isfinite(c) ? t.scale * (c - t.refTemp) : 0) - trim) * oct;
+}
+
+constexpr double DAC_STEP = 10.0 / 65536;  // volts
+// A note was measured with a correction of `was` volts, and was wrong by `ct`. How wrong would it be with `volts`? The
+// new voltage is a bit further on, and there the oscillator is a bit more or less wrong: that is its real sensitivity,
+// near but not exactly 1200 ct per volt. With the steps and the limits of the DAC.
+inline double leftWith(const abtest::Setup &s, int o, int key, float c, double ct, double was, double volts, bool &clipped) {
+  const double v = keydrift::voltsOf(key);
+  auto real = [](double x) { return std::min(5.0, std::max(-5.0, std::round(x / DAC_STEP) * DAC_STEP)); };
+  if (std::fabs(v + volts) > 5) clipped = true;
+  const double a = real(v + was) - v, b = real(v + volts) - v;
+  const thermal::Table &t = s.cal.osc[o];
+  return ct + (b - a) * 1200 + shape(t, key + (float)b * 12, c, s.trim[o]) - shape(t, key + (float)a * 12, c, s.trim[o]);
 }
 
 struct Out {
@@ -276,18 +317,12 @@ class Evaluator {  // one oscillator, one test, from the first note to the last
     double t = 0;
     float ct = NAN, effC = NAN, warm = 0;
   };
-  // The error that is left when the jack gets this correction. The new voltage is a bit further on, and there the
-  // oscillator is a bit more or less wrong: that is its real sensitivity, near but not exactly 1200 ct per volt.
   double left(const Row &r, float c, float refCt, const thermal::Slope &slope, Out &x) const {
     thermal::Options opt = s_->opt;
     opt.exact = r.exact;
     const thermal::Correction k = thermal::correct(s_->cal, opt, o_, r.key, c, refCt, slope);
     x.clipped |= k.clipped;
-    const double v = keydrift::voltsOf(r.key);
-    const double got = std::min(5.0, std::max(-5.0, std::round((v + k.volts()) / DAC_STEP) * DAC_STEP)) - std::round(v / DAC_STEP) * DAC_STEP;
-    if (std::fabs(v + k.volts()) > 5) x.clipped = true;
-    const thermal::Table &t = s_->cal.osc[o_];
-    return r.raw + got * 1200 + shape(t, r.key + (float)got * 12, r.usedC, s_->trim[o_]) - shape(t, r.key, r.usedC, s_->trim[o_]);
+    return leftWith(*s_, o_, r.key, r.usedC, r.raw, 0, k.volts(), x.clipped);
   }
   const abtest::Setup *s_ = nullptr;
   Profile p_{};

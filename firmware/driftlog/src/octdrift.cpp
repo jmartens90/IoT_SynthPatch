@@ -46,6 +46,13 @@ struct Test {
   uint32_t warmMs = 0, warmBeganOnMs = 0;  // when its last sweep began (millis), and the test (since power on)
   int32_t warmId = -1;
   bool warmHeadOk = false, warmClock = false, warmOnFlash = false, warmAgain = false;
+  bool ada = false;              // v3.64 State::Warm is the three-point test. It shares warmHead (= its base) and warmMs ..
+  bool adaDone = false;          // all keys at the end are measured
+  adaptive::Runner adapt;
+  adaptive::Head adHead;
+  adaptive::Sweep adLast;        // after a restart: the last one with a good scale
+  adaptive::Table adTable;       // its statistics, for as long as the module is on
+  adaptive::Live al;
   uint32_t checkMs = 0;          // when C4 was last checked
   bool checked = false;          // since the test (re)started
   bool nextDown = false, keyOnFlash = false;
@@ -67,6 +74,8 @@ struct Guard {
 static Ask ask = Ask::None;
 static Plan askCfg;
 static warmup::Config askWarm;
+static adaptive::Config askAdapt;
+static bool askAda = false;
 static volatile State state = State::Off;
 
 enum class Kind : uint8_t { Six, Keys, Ab };
@@ -75,7 +84,7 @@ static String pathOf(uint32_t session, Kind k = Kind::Six) {
   return "/multi/" + String(session) + (k == Kind::Ab ? ".abt" : k == Kind::Keys ? ".key" : ".oct");
 }
 static uint32_t now() { return (uint32_t)time(nullptr); }
-static String warmPath(uint32_t session) { return "/multi/" + String(session) + ".wrm"; }  // v3.62
+static String warmPath(uint32_t session, bool ada) { return "/multi/" + String(session) + (ada ? ".adp" : ".wrm"); }
 static volatile bool warmListOk = false;
 
 // ---------------------------------------------------------------- files
@@ -232,10 +241,11 @@ bool erase(uint32_t session) {
   if (state == State::Warm && session == t().warmHead.session) return false;
   listOk = warmListOk = false;
   bool ok = LittleFS.remove(pathOf(session));
-  for (bool sd : {false, true}) {
+  for (int i = 0; i < 4; i++) {
+    const bool sd = i & 1;
     if (sd && !datalog::sdPresent()) continue;
     CardLock lk(sd);
-    const String path = warmPath(session);
+    const String path = warmPath(session, i & 2);
     if (fsOf(sd).exists(path)) ok |= fsOf(sd).remove(path);
   }
   for (Kind k : {Kind::Keys, Kind::Ab}) {
@@ -589,14 +599,18 @@ struct WarmPlan {
   uint32_t magic;
   warmup::Config cfg;
   uint32_t armed, session;  // session 0 = none runs
+  uint32_t ada;             // v3.64 it is the three-point test
+  adaptive::Config adapt;
 };
-static WarmPlan warmPlan{warmup::HEAD, {}, 0, 0};
+constexpr size_t OLD_PLAN = offsetof(WarmPlan, ada);  // the file of 3.62 ends here
+static WarmPlan warmPlan{warmup::HEAD, {}, 0, 0, 0, {}};
 static bool saveWarmPlan() {
   File f = LittleFS.open(WARM_FILE, FILE_WRITE);
   const bool ok = f && f.write((const uint8_t *)&warmPlan, sizeof warmPlan) == sizeof warmPlan;
   f.close();
   Guard lk;
-  t().wl.armed = warmPlan.armed;
+  t().wl.armed = warmPlan.armed && !warmPlan.ada;
+  t().al.armed = warmPlan.armed && warmPlan.ada;
   return ok;
 }
 static bool there(bool sd, const String &path) {
@@ -604,15 +618,23 @@ static bool there(bool sd, const String &path) {
   CardLock lk(sd);
   return fsOf(sd).exists(path);
 }
+static bool appendWarm(const void *data, size_t n);
+static bool appendWarmHead(bool flash) {
+  Test &x = t();
+  if (x.ada) x.adHead.base = x.warmHead;
+  const void *h = x.ada ? (const void *)&x.adHead : &x.warmHead;
+  const size_t n = x.ada ? sizeof x.adHead : sizeof x.warmHead;
+  return flash ? append(warmPath(x.warmHead.session, x.ada), h, n) : appendWarm(h, n);
+}
 static bool appendWarm(const void *data, size_t n) {
   Test &x = t();
-  const String path = warmPath(x.warmHead.session);
+  const String path = warmPath(x.warmHead.session, x.ada);
   if (!x.warmOnFlash) {
     if (append(path, data, n, true)) return true;
     x.warmOnFlash = true;
   }
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < n + 100 * 1024) return false;
-  if (!LittleFS.exists(path) && data != &x.warmHead && !append(path, &x.warmHead, sizeof x.warmHead)) return false;
+  if (!LittleFS.exists(path) && data != &x.warmHead && data != &x.adHead && !appendWarmHead(true)) return false;
   return append(path, data, n);
 }
 static bool markWarm(uint32_t kind) {
@@ -620,10 +642,10 @@ static bool markWarm(uint32_t kind) {
   const warmup::Mark m = {warmup::MARK, kind, clock >= CLOCK_OK ? clock : 0, thermstate::info().bootId, thermstate::sinceOnMs()};
   return appendWarm(&m, sizeof m);
 }
-std::vector<uint32_t> warmSessions() {
-  static std::vector<uint32_t> list;  // remembered until something changes, like sessions()
+static std::vector<uint32_t> warmFiles(bool ada) {
+  static std::vector<uint32_t> list[2];  // remembered until something changes, like sessions()
   if (!warmListOk) {
-    std::vector<uint32_t> v;
+    std::vector<uint32_t> v[2];
     warmListOk = true;
     for (bool sd : {false, true}) {
       if (sd && !datalog::sdPresent()) continue;
@@ -633,16 +655,30 @@ std::vector<uint32_t> warmSessions() {
       for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
         String n = f.name();
         n = n.substring(n.lastIndexOf('/') + 1);
-        if (n.endsWith(".wrm")) v.push_back(strtoul(n.c_str(), nullptr, 10));
+        if (n.endsWith(".wrm") || n.endsWith(".adp")) v[n.endsWith(".adp")].push_back(strtoul(n.c_str(), nullptr, 10));
       }
     }
-    std::sort(v.begin(), v.end());
-    v.erase(std::unique(v.begin(), v.end()), v.end());
+    for (auto &a : v) std::sort(a.begin(), a.end()), a.erase(std::unique(a.begin(), a.end()), a.end());
     Guard lk;
-    list.swap(v);
+    list[0].swap(v[0]), list[1].swap(v[1]);
   }
   Guard lk;
-  return list;
+  return list[ada];
+}
+std::vector<uint32_t> warmSessions() { return warmFiles(false); }
+std::vector<uint32_t> adaptSessions() { return warmFiles(true); }
+bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to) {
+  PsramVector<adaptive::Sweep> w(1);
+  uint8_t *buf = (uint8_t *)w.data();
+  auto size = [](uint32_t m) -> size_t { return m == adaptive::SWEEP ? sizeof(adaptive::Sweep) : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
+  auto take = [&] {
+    if (w[0].magic == adaptive::SWEEP && w[0].n <= adaptive::PLACES && to.sweep) to.sweep(w[0]);
+    if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
+  };
+  const String path = warmPath(session, true);
+  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, adaptive::HEAD, buf, size, take);
+  if (walk(false, path, &head, sizeof head, adaptive::HEAD, buf, size, take)) ok = true;
+  return ok;
 }
 bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to) {
   PsramVector<warmup::Sweep> w(1);
@@ -652,8 +688,8 @@ bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to) {
     if (w[0].magic == warmup::SWEEP && to.sweep) to.sweep(w[0]);
     if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
   };
-  bool ok = datalog::sdPresent() && walk(true, warmPath(session), &head, sizeof head, warmup::HEAD, buf, size, take);
-  if (walk(false, warmPath(session), &head, sizeof head, warmup::HEAD, buf, size, take)) ok = true;
+  bool ok = datalog::sdPresent() && walk(true, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take);
+  if (walk(false, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take)) ok = true;
   return ok;
 }
 static void showWarm(const warmup::Sweep &w) {
@@ -666,6 +702,25 @@ static void showWarm(const warmup::Sweep &w) {
   }
   x.wl.sweeps++, x.wl.tookS = (w.tookMs + 500) / 1000, x.wl.have = true;
 }
+static void showAdapt(const adaptive::Sweep &w) {
+  Test &x = t();
+  Guard lk;
+  x.adTable.add(w, adaptive::originS(x.adHead));
+  adaptive::Live &l = x.al;
+  if (!w.last) l.sweeps++, l.tookS = (w.tookMs + 500) / 1000, l.have = true;
+  for (int o = 0; o < OSCS; o++) {
+    if (!w.last && w.n > 3) l.valid[o] = std::isfinite(w.plain[o].ct);
+    for (int k = 0; k < adaptive::WAYS; k++) {
+      double sq = 0;
+      int n = 0;
+      for (int i = 0; i < w.n; i++) {
+        const double e = adaptive::Table::counts(w.place[i]) ? adaptive::errorOf(w.place[i], k, o) : NAN;
+        if (std::isfinite(e)) sq += e * e, n++;
+      }
+      l.rms[o][k] = n ? std::sqrt(sq / n) : NAN;
+    }
+  }
+}
 // From here on it has the jacks. The file begins at the first sweep, because then the temperature is known
 static void warmEnter(bool again) {
   Test &x = t();
@@ -674,32 +729,73 @@ static void warmEnter(bool again) {
     x.warmId = -1, x.warmBeganOnMs = thermstate::sinceOnMs();
     x.warmClock = false, x.warmOnFlash = !datalog::sdPresent();
     memset((void *)&x.warmHead, 0, sizeof x.warmHead);
-    x.warmHead.magic = warmup::HEAD, x.warmHead.cfg = warmPlan.cfg;
+    x.warmHead.magic = x.ada ? adaptive::HEAD : warmup::HEAD, x.warmHead.cfg = warmPlan.cfg;
     snprintf(x.warmHead.fw, sizeof x.warmHead.fw, "%s", FW_VERSION);
     const thermalcal::Settings s = thermalcal::settings();
     abtest::Setup &u = x.warmHead.setup;
     thermalcal::frozen(u.cal, u.trim);
     u.opt = s.opt, u.tauS = s.tauS;
     Guard lk;
-    x.wl = warmup::Live();
+    if (x.ada) {
+      x.adHead.cfg = warmPlan.adapt, x.adHead.beganOnMs = x.warmBeganOnMs;
+      x.warmHead.cfg = {warmPlan.adapt.durationS, warmPlan.adapt.everyS};
+      x.al = adaptive::Live(), x.adTable.clear();
+    } else {
+      x.wl = warmup::Live();
+    }
   }
-  x.warm.setup(x.warmHead.setup);
+  x.adaDone = false;
+  if (x.ada) {
+    x.adapt.setup(x.warmHead.setup, x.adHead.cfg);
+    if (again) x.adapt.restore(x.adLast);
+  } else {
+    x.warm.setup(x.warmHead.setup);
+  }
   thermalcal::smoothing(x.warmHead.setup.tauS);
   enter(State::Warm);
   x.warmMs = millis();
   Guard lk;
-  x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed, x.wl.running = true, x.wl.note = "";
+  if (x.ada) x.al.cfg = x.adHead.cfg, x.al.armed = warmPlan.armed, x.al.running = true, x.al.note = "";
+  else x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed, x.wl.running = true, x.wl.note = "";
 }
 // At the start of the firmware. True = the warm-up test has the jacks
 static bool warmBegin() {
   Test &x = t();
   if (File f = LittleFS.open(WARM_FILE, FILE_READ)) {
-    WarmPlan p;
-    if (f.read((uint8_t *)&p, sizeof p) == sizeof p && p.magic == warmup::HEAD) warmPlan = p, warmPlan.cfg = warmup::checked(p.cfg);
+    WarmPlan p{};
+    const size_t got = f.read((uint8_t *)&p, sizeof p);
+    if ((got == sizeof p || got == OLD_PLAN) && p.magic == warmup::HEAD) {
+      warmPlan = p, warmPlan.cfg = warmup::checked(p.cfg);
+      warmPlan.adapt = adaptive::checked(got == sizeof p ? p.adapt : adaptive::Config());
+    }
   }
-  x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed;
+  x.wl.cfg = warmPlan.cfg, x.wl.armed = warmPlan.armed && !warmPlan.ada;
+  x.al.cfg = warmPlan.adapt, x.al.armed = warmPlan.armed && warmPlan.ada;
+  x.ada = warmPlan.ada;
   const bool on = thermstate::info().powerOn;
   if (!on && warmPlan.session && voct::bipolar()) {  // only the firmware restarted: it goes on
+    if (x.ada) {
+      x.warmId = -1, x.warmClock = false, x.adTable.clear();
+      memset((void *)&x.adLast, 0, sizeof x.adLast);
+      for (int o = 0; o < OSCS; o++) x.adLast.plain[o] = x.adLast.bracket[o] = adaptive::Estimate();
+      AdaptReader to;
+      to.sweep = [&](const adaptive::Sweep &w) {
+        x.warmId = w.id;
+        for (int o = 0; o < OSCS; o++) {
+          if (std::isfinite(w.plain[o].ct)) x.adLast.plain[o] = w.plain[o];
+          if (std::isfinite(w.bracket[o].ct)) x.adLast.bracket[o] = w.bracket[o];
+        }
+        showAdapt(w);
+      };
+      if (readAdapt(warmPlan.session, x.adHead, to)) {
+        x.warmHead = x.adHead.base, x.warmHead.session = warmPlan.session;
+        x.warmOnFlash = !datalog::sdPresent(), x.warmBeganOnMs = x.adHead.beganOnMs;
+        x.al.session = warmPlan.session;
+        markWarm(warmup::RESTARTED);
+        warmEnter(true);
+        return true;
+      }
+    }
     WarmReader to;
     x.warmId = -1, x.warmClock = false;
     uint32_t began = 0;
@@ -708,7 +804,7 @@ static bool warmBegin() {
       x.warmId = w.id;
       showWarm(w);
     };
-    if (readWarm(warmPlan.session, x.warmHead, to)) {
+    if (!x.ada && readWarm(warmPlan.session, x.warmHead, to)) {
       x.warmHead.session = warmPlan.session;
       x.warmOnFlash = !datalog::sdPresent();
       x.warmBeganOnMs = x.warmId < 0 ? thermstate::sinceOnMs() : began;
@@ -721,31 +817,61 @@ static bool warmBegin() {
   if (warmPlan.session) warmPlan.session = 0, saveWarmPlan();  // cut off by the power: that one is over
   if (!on || !warmPlan.armed) return false;
   if (!voct::bipolar()) {
-    x.wl.note = "Not started: SW3 stands at 0..10 V";
+    (x.ada ? x.al.note : x.wl.note) = "Not started: SW3 stands at 0..10 V";
     return false;
   }
   warmEnter(false);
   return true;
 }
-const char *warmArm(bool on, const warmup::Config &c) {
-  if (state == State::Warm) return "The warm-up test is running";
+static const char *arm(bool on, bool ada) {  // (one can be armed: the last one)
   if (on && !voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
-  warmPlan.cfg = warmup::checked(c), warmPlan.armed = on;
+  if (!on && warmPlan.armed && !!warmPlan.ada != ada) return "";  // the other one is armed: leave that
+  warmPlan.armed = on, warmPlan.ada = ada;
   if (!saveWarmPlan()) return "Could not save that on the flash";
   Guard lk;
-  t().wl.cfg = warmPlan.cfg, t().wl.note = "";
+  t().wl.cfg = warmPlan.cfg, t().al.cfg = warmPlan.adapt;
+  (ada ? t().al.note : t().wl.note) = "";
   return "";
 }
-const char *warmStart(const warmup::Config &c) {
+const char *warmArm(bool on, const warmup::Config &c) {
+  if (state == State::Warm) return "A warm-up test is running";
+  warmPlan.cfg = warmup::checked(c);
+  return arm(on, false);
+}
+const char *adaptArm(bool on, const adaptive::Config &c) {
+  if (state == State::Warm) return "A warm-up test is running";
+  warmPlan.adapt = adaptive::checked(c);
+  return arm(on, true);
+}
+static const char *mayWarm() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "A drift test is running";
   if (state == State::Quick) return "Quick Cal is measuring";
-  if (state == State::Warm) return "The warm-up test is running already";
-  if (LittleFS.totalBytes() - LittleFS.usedBytes() < 300 * 1024 && !datalog::sdPresent()) return "The memory is full: delete an old test";
+  if (state == State::Warm) return "A warm-up test is running already";
+  if (!datalog::sdPresent() && LittleFS.totalBytes() - LittleFS.usedBytes() < 400 * 1024) return "The memory is full: delete an old test";
+  return "";
+}
+const char *warmStart(const warmup::Config &c) {
+  if (const char *no = mayWarm(); *no) return no;
   Guard lk;
-  askWarm = warmup::checked(c);
+  askWarm = warmup::checked(c), askAda = false;
   ask = Ask::Warm;
   return "";
+}
+const char *adaptStart(const adaptive::Config &c) {
+  if (const char *no = mayWarm(); *no) return no;
+  Guard lk;
+  askAdapt = adaptive::checked(c), askAda = true;
+  ask = Ask::Warm;
+  return "";
+}
+adaptive::Live adaptLive() {
+  Guard lk;
+  return t().al;
+}
+void adaptTable(const std::function<void(const adaptive::Table &)> &fn) {
+  Guard lk;
+  fn(t().adTable);
 }
 warmup::Live warmLive() {
   Guard lk;
@@ -759,19 +885,19 @@ static void warmClockNow() {
   x.warmClock = true;
   markWarm(warmup::CLOCK);
   const uint32_t began = clock - (thermstate::sinceOnMs() - x.warmBeganOnMs) / 1000, old = x.warmHead.session;
-  if (began == old || there(true, warmPath(began)) || there(false, warmPath(began))) return;
+  if (began == old || there(true, warmPath(began, x.ada)) || there(false, warmPath(began, x.ada))) return;
   bool ok = false;
   for (bool sd : {true, false})
-    if (there(sd, warmPath(old))) {
+    if (there(sd, warmPath(old, x.ada))) {
       CardLock lk(sd);
-      ok |= fsOf(sd).rename(warmPath(old), warmPath(began));
+      ok |= fsOf(sd).rename(warmPath(old, x.ada), warmPath(began, x.ada));
     }
   if (!ok) return;
   warmListOk = false;
   x.warmHead.session = warmPlan.session = began;
   saveWarmPlan();
   Guard lk;
-  x.wl.session = began;
+  (x.ada ? x.al.session : x.wl.session) = began;
 }
 // Writes the head of a new test. A real unix time as its number when there is a clock, else the first free one after the last
 static bool warmHeadNow() {
@@ -780,28 +906,81 @@ static bool warmHeadNow() {
   uint32_t id = now();
   if (id < CLOCK_OK) {
     id = std::max<uint32_t>(x.warmHead.start.prevUnix, 1) + 1;
-    const auto all = warmSessions();
-    if (!all.empty()) id = std::max(id, all.back() + 1);
+    for (bool ada : {false, true}) {
+      const auto all = warmFiles(ada);
+      if (!all.empty()) id = std::max(id, all.back() + 1);
+    }
   }
   x.warmHead.session = id;
-  if (!appendWarm(&x.warmHead, sizeof x.warmHead)) return false;
+  if (!appendWarmHead(false)) return false;
   warmListOk = false;
   warmPlan.session = id;
   saveWarmPlan();
   x.warmHeadOk = true;
   Guard lk;
-  x.wl.session = id;
+  (x.ada ? x.al.session : x.wl.session) = id;
   return true;
 }
 static void warmLeave(const char *why) {  // part of leave()
   Test &x = t();
   const bool done = !strcmp(why, "Finished");
-  if (x.warm.cut(millis())) appendWarm(&x.warm.sweep(), sizeof(warmup::Sweep));
+  if (x.ada && x.adapt.cut(millis())) appendWarm(&x.adapt.sweep(), sizeof(adaptive::Sweep));
+  if (!x.ada && x.warm.cut(millis())) appendWarm(&x.warm.sweep(), sizeof(warmup::Sweep));
   if (x.warmHeadOk) markWarm(done ? warmup::FINISHED : warmup::STOPPED);
   warmPlan.session = 0, warmPlan.armed = 0;  // it did what it was armed for (or somebody stopped it)
   saveWarmPlan();
   Guard lk;
-  x.wl.running = false, x.wl.step = -1, x.wl.note = why;
+  if (x.ada) x.al.running = x.al.last = false, x.al.step = -1, x.al.leftS = 0, x.al.note = why;
+  else x.wl.running = false, x.wl.step = -1, x.wl.note = why;
+}
+// v3.64 the three-point test: one sweep after the other, and all the keys at the end
+static bool adaptPoll(uint32_t ms, float rh) {
+  Test &x = t();
+  adaptive::Runner &w = x.adapt;
+  const uint32_t on = thermstate::sinceOnMs(), since = on - x.warmBeganOnMs, whole = x.adHead.cfg.durationS * 1000;
+  const bool last = since >= whole;
+  if (!w.running()) {
+    if (last && (x.adaDone || !x.adHead.cfg.last88)) {
+      warmClockNow();
+      leave("Finished");
+      return true;
+    }
+    const abtest::Climate c = thermalcal::climate(rh);
+    if (std::isnan(c.filteredC) && ms - x.warmMs < 3000 && x.warmId < 0) return true;  // the first temperature takes a moment
+    if (!x.warmHeadOk && !warmHeadNow()) {
+      leave("Could not write the file");
+      return true;
+    }
+    warmClockNow();
+    w.start(++x.warmId, thermstate::info().bootId, on, ms, x.warmAgain ? keydrift::flag::RESTART : 0, last);
+    x.warmAgain = false;
+  }
+  if (w.tick(ms)) {  // (of all the keys: after every ten, and then it goes on)
+    if (!w.running()) {
+      freq::toneStop();
+      holdBoth(0, false);
+      x.sweepEndMs = ms, x.sweptBefore = true;
+      x.adaDone = w.sweep().last;
+    }
+    if (!appendWarm(&w.sweep(), sizeof(adaptive::Sweep))) {
+      Guard lk;
+      x.al.note = "Could not save the last sweep";
+    }
+    showAdapt(w.sweep());
+  }
+  if (ms - x.reassertMs >= 250) {
+    x.reassertMs = ms;
+    if (!w.running()) holdBoth(0, false);
+    Guard lk;
+    adaptive::Live &l = x.al;
+    l.elapsedS = since / 1000, l.last = w.running() && w.last();
+    l.step = w.running() ? w.step() : -1;
+    if (w.running()) l.key = w.key(), l.way = w.way(), l.steps = w.steps();
+    // About 3.5 s per key at the end
+    l.leftS = l.last ? (l.steps - l.step) * 7 / 2 : (last ? 0 : (whole - since) / 1000) + (x.adHead.cfg.last88 && !x.adaDone ? 340 : 0);
+    for (int o = 0; o < OSCS; o++) l.scale[o] = w.scale(o), l.scaleOnMs[o] = w.scaleOnMs(o);
+  }
+  return true;
 }
 // True = it plays notes, or just did
 static bool warmPoll(uint32_t ms, float rh) {
@@ -869,7 +1048,7 @@ const char *tune() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running";
   if (state == State::Quick) return "Quick Cal is measuring";
-  if (state == State::Warm) return "The warm-up test is running";
+  if (state == State::Warm) return "A warm-up test is running";
   Guard lk;
   ask = Ask::Tune;
   return "";
@@ -878,7 +1057,7 @@ const char *start(const Plan &c) {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "The test is running already";
   if (state == State::Quick) return "Quick Cal is measuring";
-  if (state == State::Warm) return "The warm-up test is running";
+  if (state == State::Warm) return "A warm-up test is running";
   if (now() < CLOCK_OK) return "No clock yet: it needs WiFi once";
   if (LittleFS.totalBytes() - LittleFS.usedBytes() < 100 * 1024) return "The memory is full: delete an old test";
   if (c.keys && roomFor(datalog::sdPresent()) < needs(checked(c)))
@@ -891,7 +1070,7 @@ const char *start(const Plan &c) {
 const char *quickStart() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "A drift test is running";
-  if (state == State::Warm) return "The warm-up test is running";
+  if (state == State::Warm) return "A warm-up test is running";
   if (std::isnan(thermalcal::climate(NAN).filteredC)) return "No temperature: the sensor does not answer";
   Guard lk;
   if (t().ql.busy()) return "It is measuring already";
@@ -901,7 +1080,7 @@ const char *quickStart() {
 const char *quickApply() {
   if (!voct::bipolar()) return "Set SW3 to -5..+5 V first (switch and setting)";
   if (state == State::Running) return "A drift test is running";
-  if (state == State::Warm) return "The warm-up test is running";
+  if (state == State::Warm) return "A warm-up test is running";
   const thermal::Adjust a = thermalcal::adjust();
   static thermal::Cal &now = inPsram<thermal::Cal>();
   Guard lk;
@@ -1020,7 +1199,9 @@ bool poll(bool climateOk, float tempC, float rh) {
   if (a == Ask::Tune && state != State::Running && state != State::Warm) enter(State::Tuning), x.tuneMs = millis();
   if (a == Ask::Start && state != State::Running && state != State::Warm) startNow(c);
   if (a == Ask::Warm && state != State::Running && state != State::Quick && state != State::Warm) {
-    warmPlan.cfg = askWarm;
+    if (askAda) warmPlan.adapt = askAdapt;
+    else warmPlan.cfg = askWarm;
+    x.ada = askAda, warmPlan.ada = askAda;
     warmEnter(false);
   }
   if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick && state != State::Warm) quickNow(a == Ask::Apply);
@@ -1036,8 +1217,13 @@ bool poll(bool climateOk, float tempC, float rh) {
   freq::Reading r[OSCS];
   for (int o = 0; o < OSCS; o++) r[o] = freq::latestFast(o);
   if (state == State::Warm) {
-    play(x.warm, r, ms, [&](const float *hint, float *v) { x.warm.prepare(thermalcal::climate(rh), ms, hint, v); });
-    warmPoll(ms, rh);
+    if (x.ada) {
+      play(x.adapt, r, ms, [&](const float *hint, float *v) { x.adapt.prepare(thermalcal::climate(rh), ms, hint, v); });
+      adaptPoll(ms, rh);
+    } else {
+      play(x.warm, r, ms, [&](const float *hint, float *v) { x.warm.prepare(thermalcal::climate(rh), ms, hint, v); });
+      warmPoll(ms, rh);
+    }
     if (state == State::Off) goOn();  // finished: a drift test that was cut off gets its turn
     return true;
   }
