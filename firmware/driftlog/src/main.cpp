@@ -32,6 +32,7 @@
 #include "storage.h"
 #include "freq.h"
 #include "modengine.h"
+#include "models.h"
 #include "octdrift_task.h"
 #include "pins.h"
 #include "webupdate.h"
@@ -47,7 +48,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.62";
+const char *FW_VERSION = "driftlog-3.63";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -362,6 +363,7 @@ void setup() {
   tuner::begin();
   thermalcal::begin();  // before the test: that one uses the table
   thermstate::begin();
+  models::begin();
   octdrift::begin();  // goes on with a test that was running
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");

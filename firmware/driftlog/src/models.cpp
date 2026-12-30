@@ -1,0 +1,448 @@
+#include "models.h"
+
+#include <LittleFS.h>
+#include <SD.h>
+
+#include "datalog.h"
+#include "octdrift_task.h"
+#include "psram_alloc.h"
+#include "tftbus.h"
+#include "thermalcal.h"
+#include "thermstate.h"
+#include "voct.h"
+
+namespace models {
+static SemaphoreHandle_t mtx;  // guards everything in Shared
+struct Guard {
+  Guard() { xSemaphoreTake(mtx, portMAX_DELAY); }
+  ~Guard() { xSemaphoreGive(mtx); }
+};
+struct Shared {
+  Job job;
+  Table table;
+  Stored stored[OSCS];
+};
+static Shared &sh() {
+  static Shared &s = inPsram<Shared>();
+  return s;
+}
+static volatile bool stopIt = false;
+
+// ---------------------------------------------------------------- the profiles
+static const char *EXT[3] = {".prf", ".bak", ".new"};
+static String pathOf(int o, int slot) { return "/profile/vco" + String(o + 1) + EXT[slot]; }
+struct Place {  // the card (it shares its wires with the screen) or the flash
+  const bool sd = datalog::sdPresent();
+  voct::Busy busy{"thermal profile"};
+  Place() {
+    if (sd) tftbus::lock();
+  }
+  ~Place() {
+    if (sd) tftbus::unlock();
+  }
+  fs::FS &fs() { return sd ? (fs::FS &)SD : (fs::FS &)LittleFS; }
+};
+static bool load(int o, int slot, Profile &p) {
+  Place at;
+  if (!at.fs().exists(pathOf(o, slot))) return false;
+  File f = at.fs().open(pathOf(o, slot), FILE_READ);
+  return f && f.read((uint8_t *)&p, sizeof p) == sizeof p && !*check(p) && p.output == o;
+}
+static bool save(int o, int slot, const Profile &p) {  // first a whole new file, then the old one goes
+  Place at;
+  const String tmp = pathOf(o, slot) + "~";
+  at.fs().mkdir("/profile");
+  File f = at.fs().open(tmp, FILE_WRITE);
+  const bool ok = f && f.write((const uint8_t *)&p, sizeof p) == sizeof p;
+  f.close();
+  if (!ok) return false;
+  if (at.fs().exists(pathOf(o, slot))) at.fs().remove(pathOf(o, slot));
+  return at.fs().rename(tmp, pathOf(o, slot));
+}
+static void drop(int o, int slot) {
+  Place at;
+  if (at.fs().exists(pathOf(o, slot))) at.fs().remove(pathOf(o, slot));
+}
+static bool put(int o, int slot, const Profile &p) {
+  if (!save(o, slot, p)) return false;
+  Guard lk;
+  sh().stored[o].p[slot] = p, sh().stored[o].have[slot] = true;
+  return true;
+}
+void begin() {
+  mtx = xSemaphoreCreateMutex();
+  for (int o = 0; o < OSCS; o++) {
+    Stored &s = sh().stored[o];
+    for (int i = 0; i < 3; i++) s.have[i] = load(o, i, s.p[i]);
+    // Damaged or half written? Then the one before that is used again
+    if (!s.have[USED] && s.have[BEFORE]) s.p[USED] = s.p[BEFORE], s.have[USED] = true;
+  }
+}
+Stored stored(int o) {
+  Guard lk;
+  return sh().stored[o];
+}
+static const abtest::Setup &setupNow() {  // of the web task only
+  static abtest::Setup &s = inPsram<abtest::Setup>();
+  thermalcal::frozen(s.cal, s.trim);
+  return s;
+}
+const char *fitsNow(const Profile &p, int o) { return fits(p, setupNow(), o, voct::swapped()); }
+bool use(int o) {
+  const Stored s = stored(o);
+  if (!s.have[FRESH] || (s.have[USED] && !put(o, BEFORE, s.p[USED])) || !put(o, USED, s.p[FRESH])) return false;
+  forget(o);
+  return true;
+}
+bool back(int o) {
+  const Stored s = stored(o);
+  return s.have[BEFORE] && s.have[USED] && put(o, USED, s.p[BEFORE]) && put(o, BEFORE, s.p[USED]);
+}
+void forget(int o) {
+  drop(o, FRESH);
+  Guard lk;
+  sh().stored[o].have[FRESH] = false;
+}
+std::string import(const char *text) {
+  Profile p;
+  const std::string err = fromText(text, p);
+  if (!err.empty()) return err;
+  return put(p.output, FRESH, p) ? "" : "Could not save it";
+}
+
+// ---------------------------------------------------------------- reading a test, from the first note to the last
+struct Test {
+  uint32_t session = 0;
+  abtest::Setup setup;
+  startup::Info boot;  // of the note that comes now
+};
+struct Feed {
+  std::function<void()> begin;                 // the setup is known
+  std::function<void()> power;                 // the power was off in the middle of the test
+  std::function<void(double t, float c)> temp;
+  std::function<void(const Row &, const Where &)> row;
+  std::function<void(int n)> sweep;            // one is ready
+};
+static void places(const abtest::Place *p, int n, const std::function<int(int)> &keyOf, const std::function<bool(int)> &counts, double base, double on,
+                   Where w, const Feed &to) {
+  for (int s = 0; s < n && !stopIt; s++) {
+    if (!abtest::done(p[s])) continue;
+    const bool compFirst = p[s].flags & abtest::flag::COMP_FIRST;
+    auto temp = [&](int way) {
+      if (p[s].rawC100[way] != INT16_MIN) to.temp(base + p[s].p[way][0].atMs / 1000.0, p[s].rawC100[way] / 100.0f);
+    };
+    if (compFirst) temp(abtest::COMP);
+    temp(abtest::RAW);
+    for (int o = 0; o < OSCS; o++) {
+      const Row r = rowOf(p[s], keyOf(s), o, base, on, counts(s));
+      Where q = w;
+      if (w.unix) q.unix = w.unix + p[s].p[abtest::RAW][o].atMs / 1000;
+      q.rawC = p[s].rawC100[abtest::RAW] == INT16_MIN ? NAN : p[s].rawC100[abtest::RAW] / 100.0f;
+      q.saturated = (p[s].p[0][o].flags | p[s].p[1][o].flags) & keydrift::flag::CLIPPED;
+      to.row(r, q);
+    }
+    if (!compFirst) temp(abtest::COMP);
+  }
+}
+static bool readWarm(uint32_t id, Test &t, const Feed &to) {
+  static auto &h = inPsram<warmup::Head>();  // (one reader at a time, see `reading`)
+  uint32_t onUnix = 0;
+  octdrift::WarmReader look;
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  if (!octdrift::readWarm(id, h, look)) return false;
+  t.session = id, t.setup = h.setup, t.boot = h.start, t.boot.onUnix = onUnix;
+  to.begin();
+  int n = 0;
+  octdrift::WarmReader r;
+  r.sweep = [&](const warmup::Sweep &w) {
+    if (stopIt) return;
+    Where at;
+    const double on = w.sinceOnMs / 1000.0;
+    at.session = id, at.sweep = w.id, at.unix = onUnix ? onUnix + (uint32_t)on : 0;
+    places(w.place, warmup::PLACES, [](int s) { return warmup::KEY[s]; }, [](int s) { return warmup::KEY[s] != REF; }, on, on, at, to);
+    to.sweep(++n);
+  };
+  return octdrift::readWarm(id, h, r);
+}
+static bool readAb(uint32_t id, Test &t, const Feed &to) {
+  static auto &h = inPsram<abtest::Head>();
+  if (!octdrift::readAb(id, h, {})) return false;
+  t.session = id, t.setup = h.setup, t.boot = startup::Info();
+  to.begin();
+  // When was the power switched on? Only known for tests since 3.62, with an SD card
+  const uint32_t lasts = h.base.cfg.durationS ? h.base.cfg.durationS + 86400 : 40 * 86400;
+  const auto boots = thermstate::boots(id > 86400 ? id - 3600 : 0, id + lasts);
+  uint32_t on = 0;
+  auto onAt = [&](uint32_t unix) {
+    const thermstate::Boot *b = nullptr;
+    for (const auto &x : boots)
+      if (x.onUnix <= unix) b = &x;
+    if (!b) return (double)NAN;
+    if (on && b->onUnix > on + 60) to.power();
+    if (!on || b->onUnix > on + 60) on = b->onUnix;  // (a restart of the firmware: a second more or less)
+    t.boot.bootId = b->id, t.boot.powerOn = 1, t.boot.onUnix = on, t.boot.tempC = b->tempC;
+    return (double)unix - on;
+  };
+  int n = 0;
+  octdrift::AbReader r;
+  r.sweep = [&](const abtest::Sweep &w) {
+    if (stopIt) return;
+    Where at;
+    at.session = id, at.sweep = w.id, at.unix = w.t;
+    places(w.place, abtest::PLACES, [&](int s) { return abtest::keyOf(w.down(), s); }, [](int s) { return !abtest::isRef(s); }, w.t, onAt(w.t), at, to);
+    to.sweep(++n);
+  };
+  r.check = [&](const abtest::Check &c) {
+    if (stopIt) return;
+    Where at;
+    at.session = id, at.unix = c.t;
+    places(&c.place, 1, [](int) { return REF; }, [](int) { return false; }, c.t, onAt(c.t), at, to);
+  };
+  return octdrift::readAb(id, h, r);
+}
+static bool readTest(uint32_t id, Test &t, const Feed &to) {
+  for (uint32_t s : octdrift::warmSessions())
+    if (s == id) return readWarm(id, t, to);
+  for (const auto &s : octdrift::sessions())
+    if (s.id == id && s.ab) return readAb(id, t, to);
+  return false;
+}
+// One reader at a time: the task, or a download
+static volatile bool reading = false;
+
+// The profile to use for a test: false = none fits, then p is that of the table
+static bool profileFor(const abtest::Setup &s, int o, bool fresh, Profile &p) {
+  const Stored st = stored(o);
+  const int slot = fresh && st.have[FRESH] ? FRESH : USED;
+  if (st.have[slot] && !*fits(st.p[slot], s, o, voct::swapped())) return p = st.p[slot], true;
+  p = blank(s, o, voct::swapped());
+  return false;
+}
+
+// ---------------------------------------------------------------- the work
+struct Work {
+  Test test;
+  Learner learner;
+  Evaluator eval[OSCS][KINDS];
+  Profile prof[OSCS][KINDS], got[OSCS];
+  Score score[OSCS][PARTS][MODELS];
+  Table table;
+  uint32_t check = 0, train[8] = {};
+  int trains = 0;
+  bool fresh = false, learn = false;
+};
+static Work *work = nullptr;
+
+static void say(const char *fmt, ...) {
+  char b[sizeof Job::text];
+  va_list a;
+  va_start(a, fmt);
+  vsnprintf(b, sizeof b, fmt, a);
+  va_end(a);
+  Guard lk;
+  strcpy(sh().job.text, b);
+}
+static Cell cellOf(const Score &s) { return {s.n, s.rms(), s.p95(), s.max, s.within5()}; }
+static void pause(const char *what, int n) {  // the idle task must run now and then, or the watchdog restarts the module
+  if (n % 5 == 0) say("%s, round %d", what, n);
+  vTaskDelay(1);
+}
+
+static bool doCompare(Work &w) {
+  for (auto &a : w.score)
+    for (auto &b : a)
+      for (Score &s : b) s.clear();
+  Table &t = w.table;
+  t.session = 0;
+  double sq[OSCS] = {};
+  uint32_t n[OSCS] = {};
+  auto begin = [&] {
+    for (int o = 0; o < OSCS; o++) t.own[o] = profileFor(w.test.setup, o, w.fresh, w.prof[o][0]), w.eval[o][0].begin(&w.test.setup, o, w.prof[o][0]);
+  };
+  Feed to;
+  to.begin = to.power = begin;
+  to.temp = [&](double at, float c) { w.eval[0][0].temp(at, c), w.eval[1][0].temp(at, c); };
+  to.row = [&](const Row &r, const Where &) {
+    const Out x = w.eval[r.o][0].row(r);
+    if (!r.counts || !r.pair()) return;  // every model gets the same notes, or the numbers can't be compared
+    const uint8_t parts = partsOf(r);
+    for (int p = 0; p < PARTS; p++)
+      if (parts >> p & 1)
+        for (int m = 0; m < MODELS; m++) w.score[r.o][p][m].add(x.err[m]);
+    const double d = x.err[SIMULATED] - x.err[CURRENT];
+    if (std::isfinite(d)) sq[r.o] += d * d, n[r.o]++;
+  };
+  to.sweep = [](int k) { pause("Comparing", k); };
+  if (!readTest(w.check, w.test, to)) return say("That test can't be read"), false;
+  if (stopIt) return false;
+  t.session = w.check, t.fresh = w.fresh;
+  for (int o = 0; o < OSCS; o++) {
+    t.check[o] = n[o] ? std::sqrt(sq[o] / n[o]) : NAN;
+    for (int p = 0; p < PARTS; p++)
+      for (int m = 0; m < MODELS; m++) t.cell[o][p][m] = cellOf(w.score[o][p][m]);
+  }
+  Guard lk;
+  sh().table = t;
+  return true;
+}
+
+static bool doLearn(Work &w) {
+  Feed to;
+  int nth = 0;
+  float trim[OSCS] = {};
+  uint32_t sum = 0;
+  bool mixed = false;
+  w.learner.begin();
+  to.begin = [&] {
+    const abtest::Setup &s = w.test.setup;
+    if (nth && (s.cal.sum != sum || std::fabs(s.trim[0] - trim[0]) > 0.005f || std::fabs(s.trim[1] - trim[1]) > 0.005f)) mixed = true;
+    sum = s.cal.sum, trim[0] = s.trim[0], trim[1] = s.trim[1];
+    w.learner.beginTest(&s);
+  };
+  to.power = [] {};
+  to.temp = [&](double at, float c) { w.learner.temp(at, c); };
+  to.row = [&](const Row &r, const Where &) { w.learner.row(r); };
+  char what[24];
+  to.sweep = [&](int k) { pause(what, k); };
+  for (nth = 0; nth < w.trains; nth++) {
+    snprintf(what, sizeof what, "Learning, test %d of %d", nth + 1, w.trains);
+    if (!readTest(w.train[nth], w.test, to)) return say("A test can't be read"), false;
+    if (stopIt) return false;
+    w.learner.endTest();
+  }
+  // Checking: how well would playing without any measurement go, in a test that it has never seen?
+  const int kinds = w.learner.cold() ? KINDS : LAG_WARM;
+  to.begin = [&] {
+    const abtest::Setup &s = w.test.setup;
+    mixed |= s.cal.sum != sum || std::fabs(s.trim[0] - trim[0]) > 0.005f || std::fabs(s.trim[1] - trim[1]) > 0.005f;
+    for (int o = 0; o < OSCS; o++) {
+      Profile old;
+      profileFor(s, o, false, old);
+      for (int k = 0; k < kinds; k++) w.prof[o][k] = w.learner.result(old, o, (Kind)k), w.score[o][0][k].clear();
+    }
+    to.power();
+  };
+  to.power = [&] {
+    for (int o = 0; o < OSCS; o++)
+      for (int k = 0; k < kinds; k++) w.eval[o][k].begin(&w.test.setup, o, w.prof[o][k], 0, true);
+  };
+  to.temp = [&](double at, float c) {
+    for (auto &e : w.eval)
+      for (int k = 0; k < kinds; k++) e[k].temp(at, c);
+  };
+  to.row = [&](const Row &r, const Where &) {
+    for (int k = 0; k < kinds; k++) {
+      const Out x = w.eval[r.o][k].row(r);
+      if (r.counts && r.pair()) w.score[r.o][0][k].add(x.err[PLAYBACK]);
+    }
+  };
+  to.sweep = [](int k) { pause("Checking", k); };
+  if (!readTest(w.check, w.test, to)) return say("The test for the check can't be read"), false;
+  if (stopIt) return false;
+  if (mixed) return say("These tests used other tables or trims: choose equal ones"), false;
+  for (int o = 0; o < OSCS; o++) {
+    const Score *s = w.score[o][0];
+    if (s[0].n < 50) return say("VCO %d has too few good notes in the check", o + 1), false;
+    const int k = choose(s, kinds);
+    Profile &p = w.got[o] = w.prof[o][k];
+    p.rms = s[k].rms(), p.p95 = s[k].p95(), p.max = s[k].max, p.within5 = s[k].within5();
+    p.learnedAt = time(nullptr), p.checkedOn = w.check, p.valid = 1;
+    seal(p);
+    if (*check(p)) return say("VCO %d: %s", o + 1, check(p)), false;
+    Guard lk;
+    Job &j = sh().job;
+    j.kinds = kinds, j.chosen[o] = k, j.haveKinds = o == OSCS - 1;
+    for (int i = 0; i < kinds; i++) j.kind[o][i] = cellOf(s[i]);
+  }
+  for (int o = 0; o < OSCS; o++)
+    if (!put(o, FRESH, w.got[o])) return say("The profile can't be saved"), false;
+  w.fresh = true;
+  return doCompare(w);
+}
+
+static void task(void *) {
+  Work &w = *work;
+  const bool ok = w.learn ? doLearn(w) : doCompare(w);
+  if (stopIt) say("Stopped");
+  else if (ok) say("%s", w.learn ? "Learned. Look at the table before you use it" : "Ready");
+  w.~Work();
+  free(work);
+  work = nullptr;
+  {
+    Guard lk;
+    sh().job.busy = false, sh().job.failed = !ok;
+  }
+  reading = false;
+  vTaskDelete(nullptr);
+}
+static const char *go(const std::function<void(Work &)> &fill) {
+  if (reading) return "It is still calculating";
+  void *mem = heap_caps_malloc(sizeof(Work), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // about 270 KB, only while it works
+  if (!mem) return "Not enough memory now: samples take it. Load a patch without samples first";
+  work = new (mem) Work();
+  fill(*work);
+  reading = true, stopIt = false;
+  {
+    Guard lk;
+    Job &j = sh().job;
+    j.busy = true, j.failed = false;
+    if (work->learn) j.haveKinds = false;
+    strcpy(j.text, "Starting");
+  }
+  if (xTaskCreatePinnedToCore(task, "models", 7168, nullptr, 1, nullptr, 0) == pdPASS) return "";
+  work->~Work();
+  free(work), work = nullptr, reading = false;
+  Guard lk;
+  sh().job.busy = false;
+  return "Not enough memory now: try it without the app connected";
+}
+const char *compare(uint32_t session, bool fresh) {
+  return go([&](Work &w) { w.check = session, w.fresh = fresh; });
+}
+const char *learn(const std::vector<uint32_t> &train, uint32_t check) {
+  if (train.empty() || !check) return "Choose at least one test to learn from, and another one for the check";
+  if (train.size() > 8) return "At most 8 tests to learn from";
+  for (uint32_t s : train)
+    if (s == check) return "The check must be a test that it did not learn from";
+  return go([&](Work &w) {
+    w.check = check, w.learn = true;
+    for (uint32_t s : train) w.train[w.trains++] = s;
+  });
+}
+void cancel() { stopIt = true; }
+Job job() {
+  Guard lk;
+  return sh().job;
+}
+void table(const std::function<void(const Table &)> &fn) {
+  Guard lk;
+  fn(sh().table);
+}
+
+bool csv(uint32_t session, bool fresh, const std::function<bool(const char *, int)> &fn) {
+  if (reading) return false;
+  reading = true, stopIt = false;
+  struct Csv {
+    Test test;
+    Evaluator eval[OSCS];
+    Profile prof[OSCS];
+  };
+  static Csv &c = inPsram<Csv>();
+  Feed to;
+  to.begin = to.power = [&] {
+    for (int o = 0; o < OSCS; o++) profileFor(c.test.setup, o, fresh, c.prof[o]), c.eval[o].begin(&c.test.setup, o, c.prof[o]);
+  };
+  to.temp = [&](double at, float t) { c.eval[0].temp(at, t), c.eval[1].temp(at, t); };
+  char line[CSV_LINE];
+  to.row = [&](const Row &r, const Where &w) {
+    const Out x = c.eval[r.o].row(r);
+    if (!stopIt && !fn(line, csvLine(line, sizeof line, w, c.test.boot, r, x, c.prof[r.o]))) stopIt = true;
+  };
+  to.sweep = [](int) { delay(1); };
+  const bool ok = readTest(session, c.test, to);
+  reading = false;
+  return ok;
+}
+}  // namespace models

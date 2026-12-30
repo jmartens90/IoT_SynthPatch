@@ -617,3 +617,22 @@ oscillator was turned after the 88-key table was made.
     WARM_RESTART, WARMING_UP, STABLE, HEATING, COOLING. Not known stays UNKNOWN. The last temperature is saved every 5 minutes.
   - The temperature of every second goes to the SD card, 0.2 MB per day: `/temperature.csv?session=`, `?boot=` or `?from=&to=` (unix time), `&step=10`.
   - Code: include/warmup.h and include/startup.h (tools/test_warmup.cpp), src/thermstate.cpp, src/octdrift.cpp.
+
+**v3.63:** would it stay in tune when nobody measures while you play? Tools > Model comparison and thermal profiles. Playing itself does not change.
+  - It takes the notes of an A/B test or a warm-up test, and calculates what other corrections would have done with them: raw, only the table, the
+    current one, one that follows the temperature slowly, the same with the warm-up, **playback** (one C4 at the start, then never a measurement
+    again), and playback with a new C4 every 5, 15, 30 or 60 minutes. A model never sees a measurement that came later.
+  - Raw and "Current, measured" are real measurements. The current one is also calculated: the difference shows how far the others can be trusted.
+  - Per oscillator: RMS, 95 % of the notes, the largest error, and how many notes are within 5 cents. For the whole test, the first 20 minutes,
+    after the warm-up, getting warmer, getting colder, and a stable temperature.
+  - Thermal profile per oscillator: cents per degree, cents per octave per degree, how slowly it follows the sensor (warmer and colder apart), and
+    the warm-up. It learns from up to 8 tests and is checked on another one. Three kinds, from simple to complicated: the simplest one that is
+    good enough wins, and one that makes the outliers larger never does. A new profile waits until you choose "Use the new one".
+  - Files: `/profile/vco1.prf` (in use), `.bak` (before that), `.new`, on the SD card, with a checksum. A profile belongs to one calibration table,
+    scale trim and jack: change one of those and it no longer counts. Turned the SCALE screw without a new table or trim? The module can't
+    see that, so learn again. Download and import as text.
+  - `/models.csv?session=<number>` (&fresh=1 = with the new profiles) = `thermal_models_<date>.csv`, one line per note per oscillator.
+  - When the power came on is known for the warm-up test, and for A/B tests since 3.62 with an SD card. For older ones the first 20 minutes and
+    the warm-up are not filled in.
+  - Not yet: Relative tuning (keep the tuning you chose yourself), and real delays instead of a slow response (the maths is there, not on the page).
+  - Code: include/thermalmodels.h (tools/test_thermalmodels.cpp), src/models.cpp.

@@ -30,6 +30,7 @@
 
 #include "bach.h"
 
+#include <memory>
 #include <Preferences.h>
 
 #include <algorithm>
@@ -37,6 +38,7 @@
 
 #include "modengine.h"
 #include "datalog.h"
+#include "models.h"
 #include "octdrift_task.h"
 #include "thermstate.h"
 #include <LittleFS.h>
@@ -479,6 +481,118 @@ static void temperatureCsv() {
     }
     return true;
   });
+}
+
+// v3.63 the models and the profiles (models.h)
+static String cellJson(const models::Cell &c) {
+  if (!c.n) return "null";
+  return "[" + jnum(c.rms, 2) + "," + jnum(c.p95, 1) + "," + jnum(c.max, 1) + "," + jnum(c.within5, 1) + "," + String(c.n) + "]";
+}
+static void sendModels() {
+  const models::Job k = models::job();
+  String j;
+  j.reserve(9000);
+  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"warm\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"ab\":[", first = true;
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  auto names = [&](const char *key, const char *const *n, int count) {
+    j += String("],\"") + key + "\":[";
+    for (int i = 0; i < count; i++) j += String(i ? ",\"" : "\"") + n[i] + "\"";
+  };
+  names("models", models::MODEL_NAME, models::MODELS), names("parts", models::PART_NAME, models::PARTS), names("kindnames", models::KIND_NAME, models::KINDS);
+  j += "]";
+  if (k.haveKinds) {
+    j += ",\"kinds\":[";
+    for (int o = 0; o < models::OSCS; o++) {
+      j += String(o ? "," : "") + "{\"best\":" + String(k.chosen[o]) + ",\"cells\":[";
+      for (int i = 0; i < k.kinds; i++) j += (i ? "," : "") + cellJson(k.kind[o][i]);
+      j += "]}";
+    }
+    j += "]";
+  }
+  models::table([&](const models::Table &t) {
+    if (!t.session) return;
+    j += ",\"table\":{\"session\":" + String(t.session) + ",\"fresh\":" + String((int)t.fresh) + ",\"own\":[" + String((int)t.own[0]) + "," +
+         String((int)t.own[1]) + "],\"check\":[" + jnum(t.check[0], 2) + "," + jnum(t.check[1], 2) + "],\"cells\":[";
+    for (int o = 0; o < models::OSCS; o++)
+      for (int p = 0; p < models::PARTS; p++)
+        for (int m = 0; m < models::MODELS; m++) j += (m ? "," : p ? "],[" : o ? "]],[[" : "[[") + cellJson(t.cell[o][p][m]);
+    j += "]]]}";
+  });
+  j += ",\"prof\":[";
+  for (int o = 0; o < models::OSCS; o++) {
+    const models::Stored s = models::stored(o);
+    j += o ? ",[" : "[";
+    for (int i = 0; i < 3; i++) {
+      const models::Profile &p = s.p[i];
+      if (i) j += ",";
+      if (!s.have[i]) {
+        j += "null";
+        continue;
+      }
+      j += "{\"id\":\"" + String(models::idOf(p).c_str()) + "\",\"why\":\"" + models::fitsNow(p, o) + "\",\"valid\":" + String(p.valid) + ",\"tests\":" +
+           String(p.sessions) + ",\"cold\":" + String(p.coldStarts) + ",\"at\":" + String(p.learnedAt);
+      auto num = [&](const char *n, float v, int digits) { j += String(",\"") + n + "\":" + jnum(v, digits); };
+      num("pitch", p.pitchCt, 2), num("scale", p.scaleCt, 3), num("heat", p.heatS, 0), num("cool", p.coolS, 0), num("wp", p.warmPitchCt, 1);
+      num("wpt", p.warmPitchS, 0), num("ws", p.warmScaleCt, 2), num("wst", p.warmScaleS, 0), num("lo", p.minC, 1), num("hi", p.maxC, 1);
+      num("rms", p.rms, 2), num("p95", p.p95, 1), num("max", p.max, 1), num("in5", p.within5, 1);
+      j += "}";
+    }
+    j += "]";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+// do = compare (session, fresh=1: with the new profiles) | learn (train = numbers with a comma between, check) | stop
+//      use | back | forget (osc = 1, 2). Or name=.. and the text of a profile as the body
+static void setModels() {
+  const String what = srv->arg("do");
+  const int o = srv->arg("osc").toInt() - 1;
+  std::string err;
+  auto num = [](const String &s) { return (uint32_t)strtoul(s.c_str(), nullptr, 10); };
+  if (srv->hasArg("name")) {
+    const String body = srv->arg("plain");
+    err = body.length() > 4000 ? "That is no profile" : models::import(body.c_str());
+  } else if (what == "compare") {
+    err = models::compare(num(srv->arg("session")), srv->arg("fresh") == "1");
+  } else if (what == "learn") {
+    std::vector<uint32_t> train;
+    const String list = srv->arg("train");
+    for (int at = 0; at < (int)list.length();) {
+      int end = list.indexOf(',', at);
+      if (end < 0) end = list.length();
+      if (const uint32_t v = num(list.substring(at, end))) train.push_back(v);
+      at = end + 1;
+    }
+    err = models::learn(train, num(srv->arg("check")));
+  } else if (what == "stop") {
+    models::cancel();
+  } else if (o == 0 || o == 1) {
+    if (what == "use" && !models::use(o)) err = "There is no new profile, or it can't be saved";
+    if (what == "back" && !models::back(o)) err = "There is no profile from before";
+    if (what == "forget") models::forget(o);
+  }
+  if (!err.empty()) return srv->send(409, "text/plain", err.c_str());
+  sendModels();
+}
+static void modelsCsv() {
+  const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;  // made at the first line, so a wrong number still gives a 404
+  const bool ok = models::csv(id, srv->arg("fresh") == "1", [&](const char *s, int n) {
+    if (!out) out.reset(new Pieces(("thermal_models_" + stamp(id) + ".csv").c_str(), models::CSV_HEAD));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
+}
+static void profileFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
+  const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  const models::Stored s = models::stored(o);
+  if (!s.have[i]) return srv->send(404, "text/plain", "no such profile");
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(models::idOf(s.p[i]).c_str()) + ".txt\"");
+  srv->send(200, "text/plain", models::toText(s.p[i]).c_str());
 }
 
 static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
@@ -1306,6 +1420,10 @@ void begin(WebServer &server) {
   server.on("/api/warmup", HTTP_POST, setWarm);
   server.on("/warmup.csv", warmCsv);
   server.on("/temperature.csv", temperatureCsv);
+  server.on("/api/models", HTTP_GET, sendModels);
+  server.on("/api/models", HTTP_POST, setModels);
+  server.on("/models.csv", modelsCsv);
+  server.on("/profile.txt", profileFile);
   server.on("/thermal.csv", thermalCsv);
   server.on("/thermal_log.csv", thermalLog);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);

@@ -113,13 +113,13 @@ void poll(const float effC[2]) {
   p.end();
 }
 
-void read(uint32_t boot, uint32_t from, uint32_t to, const std::function<bool(const Block &)> &fn) {
-  if (!datalog::sdPresent()) return;
+static std::vector<String> filesOf(uint32_t boot) {  // 0 = of every boot
   std::vector<String> names;
+  if (!datalog::sdPresent()) return names;
   {
     tftbus::Lock lk;
     File dir = SD.open("/temp");
-    if (!dir) return;
+    if (!dir) return names;
     for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
       String n = f.name();
       n = n.substring(n.lastIndexOf('/') + 1);
@@ -127,6 +127,33 @@ void read(uint32_t boot, uint32_t from, uint32_t to, const std::function<bool(co
     }
   }
   std::sort(names.begin(), names.end());  // boot, then day
+  return names;
+}
+std::vector<Boot> boots(uint32_t from, uint32_t to) {
+  std::vector<Boot> v;
+  uint32_t lastId = 0;
+  float first = NAN;
+  for (const String &n : filesOf(0)) {
+    Block a, b;
+    {
+      tftbus::Lock lk;
+      File f = SD.open("/temp/" + n, FILE_READ);
+      const size_t blocks = f ? f.size() / sizeof a : 0;
+      if (!blocks || f.read((uint8_t *)&a, sizeof a) != sizeof a || !f.seek((blocks - 1) * sizeof b) || f.read((uint8_t *)&b, sizeof b) != sizeof b) continue;
+    }
+    if (a.magic != MAGIC || b.magic != MAGIC) continue;
+    // (a restart of the firmware is a new number, but the warmth goes on: it keeps the first temperature)
+    if (a.bootId != lastId && a.sinceOnMs < 60000) first = a.tempC(0);
+    else if (a.bootId != lastId && a.bootId != lastId + 1) first = NAN;
+    lastId = a.bootId;
+    if (!b.unix || b.unix + 60 < from || b.unix - (b.sinceOnMs - a.sinceOnMs) / 1000 > to) continue;
+    if (v.empty() || v.back().id != a.bootId) v.push_back({a.bootId, b.unix - b.sinceOnMs / 1000, first});
+    voct::breathe();
+  }
+  return v;
+}
+void read(uint32_t boot, uint32_t from, uint32_t to, const std::function<bool(const Block &)> &fn) {
+  const std::vector<String> names = filesOf(boot);
   for (const String &n : names) {
     File f;
     size_t blocks = 0;

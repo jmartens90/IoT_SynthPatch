@@ -7,6 +7,7 @@
 #include <Arduino.h>
 
 #include <functional>
+#include <vector>
 
 #include "startup.h"
 
@@ -31,5 +32,11 @@ struct Block {  // of the file: at most a minute
 static_assert(sizeof(Block) == 140, "file layout");
 // Every block of one boot (0 = all of them) between two unix times. `unix` is filled in also for the time before the
 // clock was there, when it can be calculated. fn = false: stop
+// Every start of the module that wrote something between two unix times, oldest first (looks at two blocks per file only)
+struct Boot {
+  uint32_t id, onUnix;  // onUnix = when the power came on. A restart of the firmware has the same as the one before
+  float tempC;          // the first one of that power on. NAN = not known
+};
+std::vector<Boot> boots(uint32_t from, uint32_t to);
 void read(uint32_t boot, uint32_t from, uint32_t to, const std::function<bool(const Block &)> &fn);
 }  // namespace thermstate
