@@ -21,7 +21,6 @@ int main() {
   CHECK(templates::start(a, "Empty"));
   for (int i = 0; i < NUM_OUT; i++) CHECK(a.out[i].mode == OutMode::Off && a.port[i].jackMod == JACK_NOTHING && !a.port[i].retrig);
   for (auto &m : a.mods) CHECK(m.src == ModSrc::Off);
-  for (auto &p : a.pads) CHECK(!p.file[0]);
   CHECK(a.voct[0] == VoctFunc::Drift && a.voct[1] == VoctFunc::Drift && a.seqPort[1].run == TRIG_NONE);
   CHECK(a.midi.channel == 7 && a.seq.steps == 41);  // these stay
 

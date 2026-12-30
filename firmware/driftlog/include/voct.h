@@ -31,19 +31,22 @@ constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, tr
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);
 float cvMax(int i);
-// Audio on a V/oct channel (and on one CV jack, v3.39), for the drum samples. v3.24: hardware (DMA) plays the whole DAC bus
+// Audio on a V/oct channel (and on one CV jack, v3.39), for a Noise module. v3.24: hardware (DMA) plays the whole DAC bus
 // while a channel is for audio; a task refills a ring of 8.8 ms with what the render function gives.
 constexpr uint32_t AUDIO_RATE = 20000;
 using AudioRender = bool (*)(float *a, float *b, float *cv, int n);  // fills n samples (-1..+1) per output; false = silence
 void audioBegin(AudioRender fn);   // once, at start-up
 void audioOn(int ch, bool on);     // true: the jack is for audio; false: back to setVolts()
 bool audioIsOn(int ch);
-void audioCv(int i);               // CV output i (0..7) plays samples too, -1 = none
-bool audioAny();                   // some jack plays samples
-uint32_t audioQuietMs();           // how long ago the last sound was (very large = no samples in use)
-// Writing the flash stops both processor cores for up to ~45 ms at a time, longer than the sound
-// that is ready in advance. So only do it when no drum has played for 2 s: then nobody is playing.
-inline bool flashQuiet() { return audioQuietMs() > 2000; }
+void audioCv(int i);               // CV output i (0..7) plays noise too, -1 = none
+bool audioAny();                   // some jack plays noise
+uint32_t audioQuietMs();           // how long ago the last sound was (very large = no sound in use)
+// Writing the flash stops both processor cores for up to ~45 ms at a time: the CVs stand still and you hear that.
+// So only do it when nothing has played for 2 s. v3.65: the engine calls music() while it plays something. Before,
+// only samples counted, and the log could interrupt any other patch, once a minute.
+void music();
+uint32_t musicQuietMs();           // how long ago that was (very large = not since the start)
+inline bool flashQuiet() { return audioQuietMs() > 2000 && musicQuietMs() > 2000; }
 // Reading the flash pauses the cores too, only shorter. A long read (a day of the log) calls this
 // after every KB, so that the sound can be refilled in between.
 inline void breathe() {

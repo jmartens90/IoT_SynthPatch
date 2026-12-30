@@ -9,7 +9,6 @@
 #include <QUrl>
 
 #include "mdns.h"
-#include "upload.h"
 
 static const char *const HOST = "synthpatch";
 
@@ -94,8 +93,4 @@ void WifiLink::lost(const QString &why) {
   if (was) emit closed();
   emit status(why);
   again_.start(3000);
-}
-
-void WifiLink::upload(const QString &, const QString &name, const QByteArray &wav, Uploaded done) {
-  uploadSound(this, here_, name, wav, std::move(done));
 }

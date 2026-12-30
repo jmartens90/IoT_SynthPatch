@@ -11,7 +11,6 @@
 #pragma once
 #include <stdint.h>
 
-#include "distort.h"
 #include "noise.h"
 #include "wobble.h"
 
@@ -165,15 +164,14 @@ struct OutCfg {
 
 // What a V/oct output does. A goes with IN L, B with IN R; which jack that is depends on the
 // pairing setting (default: A = J22, the left jack).
-// v3.23 "Samples": the jack plays drum samples from the SD card (see SampleCfg). It took the place
-// of the v3.17 oscillator, so a saved patch that used that one now gives a silent sample jack.
-enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Samples,
+// Number 4 was "Samples" until v3.65. The numbers are in saved patches, so it stays, as "Nothing": 0 V.
+enum class VoctFunc : uint8_t { Drift, Voice1, Voice2, Seq, Nothing,
                                 Seq1, Seq2,  // v3.26: that sequencer, on either jack ("Sequencer" = 1 on A, 2 on B)
                                 Voice3, Voice4,  // v3.35
                                 Mod1, Mod2, Mod3, Mod4, Mod5, Mod6, Mod7, Mod8,  // v3.38: a module, e.g. a quantizer
                                 Mod9, Mod10, Mod11, Mod12, Mod13, Mod14, Mod15, Mod16,  // v3.60
                                 COUNT };
-constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Samples",
+constexpr const char *VOCT_FUNC_NAMES[] = {"Drift hold", "MIDI voice 1", "MIDI voice 2", "Sequencer", "Nothing",
                                           "Sequencer 1", "Sequencer 2", "MIDI voice 3", "MIDI voice 4",
                                           "Module 1", "Module 2", "Module 3", "Module 4",
                                           "Module 5", "Module 6", "Module 7", "Module 8",
@@ -379,14 +377,14 @@ constexpr const char *AUTO_OFF_NAMES[] = {"Never", "1 min", "5 min", "15 min", "
 enum class BtnFunc : uint8_t { Mute, Gate, Latch, SeqReset, SeqRun, TapTempo, Transpose, NextPatch, PrevPatch,
                                TransposeLatch,  // v3.22
                                Select, None,    // v3.23
-                               DrumPad, Record, // v3.25: plays sample pad n / the drum record button
+                               DrumPad, Record, // v3.25: plays drum n / the drum record button
                                NextBank, PrevBank,  // v3.28: both sequencers and the drums together
                                COUNT };
 constexpr const char *BTN_FUNC_NAMES[] = {"Mute its CV",    "Gate (while held)", "Latch (on / off)",
                                           "Seq reset",      "Seq run / stop",    "Tap tempo",
                                           "Transpose (held)", "Next patch",      "Previous patch",
                                           "Transpose (on / off)", "Select its CV", "Trigger only",
-                                          "Drum pad", "Record drums", "Next bank", "Previous bank"};
+                                          "Play its drum", "Record drums", "Next bank", "Previous bank"};
 static_assert(sizeof(BTN_FUNC_NAMES) / sizeof(BTN_FUNC_NAMES[0]) == (int)BtnFunc::COUNT, "a name per function");
 struct ButtonCfg {
   BtnFunc func = BtnFunc::Select;
@@ -394,53 +392,14 @@ struct ButtonCfg {
   uint8_t pad[2] = {0, 0};
 };
 
-// v3.23: 8 sample pads. A pad plays one WAV file (/samples/<file>.wav on the SD card) when its
-// trigger goes high, on a V/oct jack that is set to "Samples". See sampler.h.
+// The 8 drums of the drum sequencer. While you record, drum n listens to `trigger`: GATE n to start with, or a
+// MIDI key. Until v3.65 these were sample pads. The settings are saved as one block, so their room stays.
 constexpr int NUM_PADS = 8;
-constexpr int SAMPLE_NAME_MAX = 24;  // with the closing 0
-constexpr const char *PAD_OUT_NAMES[] = {"V/oct A", "V/oct B", "Both", "None",  // the order of Mixer::outMask
-                                         "CV jack", "V/oct A + CV jack", "V/oct B + CV jack", "All"};
-constexpr int PAD_OUT_NONE = 3;
-// Which jacks a pad plays on: bit 0 V/oct A, bit 1 V/oct B, bit 2 the CV jack
-constexpr uint8_t padOutMask(int out) { return (const uint8_t[]){1, 2, 3, 0, 4, 5, 6, 7}[out & 7]; }
 struct SampleCfg {
-  char file[SAMPLE_NAME_MAX] = "";  // without ".wav", "" = empty pad
-  uint8_t trigger = 0;  // TRIG_... (the clock = every quarter note)
-  uint8_t out = 0;      // PAD_OUT_NAMES
-  int8_t semis = 0;     // tuning, -24..+24
-  uint8_t pad = 0;
-  float level = 0.8f;   // 0..1 (1 = 5 V peak)
-};
-
-// v3.27: a pad as a sample player of its own: length, envelope and distortion, and four inputs that
-// move them. Input value = source (ModSrc, 0..1 or -1..+1) x amount. See samplemix.h for the sound.
-enum PadIn : uint8_t { PAD_IN_PITCH, PAD_IN_STRETCH, PAD_IN_DECAY, PAD_IN_DRIVE, PAD_INS };
-constexpr const char *PAD_IN_KEYS[] = {"pitch", "stretch", "decay", "drive"};  // "pad1.pitch_in", "pad1.pitch_amt"
-constexpr float PAD_IN_MAX[] = {60, 2, 5, 1};  // semitones; doublings of the length; doublings of the decay; drive
-constexpr float PAD_DECAY_MAX = 4000;          // ms: the whole sample
-struct PadFxCfg {
-  float stretch = 1;                // length, 0.25..4
-  float attack = 0;                 // ms
-  float decay = PAD_DECAY_MAX;      // ms
-  float drive = 0;                  // 0..1
-  float amt[PAD_INS] = {12, 1, 2, 0.5f};
-  uint8_t src[PAD_INS] = {0, 0, 0, 0};  // ModSrc, 0 = nothing plugged in (MIDI CC is not for these)
-  uint8_t keep = 0;                 // 1 = the pitch leaves the length alone
-  uint8_t solo = 0;                 // 1 = shown as a block of its own on the web page
-  uint8_t unused[2] = {0, 0};
-};
-
-// v3.39: the distortion block (distort.h). The pads in `pads` go through it instead of to their own
-// `out`, and it has an out of its own.
-struct DistCfg {
-  uint8_t on = 0;
-  uint8_t type = 0;  // distort::Type
-  uint8_t out = PAD_OUT_NONE;
-  uint8_t pads = 0;  // bit n = pad n
-  float drive = 0.4f, mix = 1, level = 0.8f;
-  float amt = 0.5f;  // the input that moves the drive: source x amount
-  uint8_t src = 0;   // ModSrc
-  uint8_t unused[3] = {0, 0, 0};
+  char unused1[24] = "";
+  uint8_t trigger = 0;  // TRIG_...
+  uint8_t unused2[3] = {0, 0, 0};
+  float unused3 = 0;
 };
 
 // v3.42: glide between the notes of a MIDI voice on a V/oct jack (glide.h).
@@ -461,14 +420,15 @@ struct Seq2Cfg {
   SeqCfg s{16, DIV_DEFAULT, 50, 0, {48, 0, 0, 51, 0, 0, 55, 0, 48, 0, 0, 58, 0, 0, 55, 0}};
 };
 
-// v3.25: the drum sequencer (drumseq.h): 8 lanes, one per sample pad, of up to 64 steps.
+// v3.25: the drum sequencer (drumseq.h): 8 drums of up to 64 steps. A drum is a gate: it goes
+// to a CV jack (JackKind::Gate, TRIG_DSEQ1 + n) or triggers a module.
 constexpr int DRUM_STEPS = 64;
 constexpr const char *REC_MODE_NAMES[] = {"Add to the pattern", "Start a new pattern"};
 struct DrumSeqCfg {
   uint8_t on = 0;
   uint8_t steps = 16;    // 1..64
   uint8_t div = 14;      // step length (DIV_TICKS index), 14 = 1/16
-  uint8_t pads = 1;      // 1 = lane n plays sample pad n. 0 = the lanes are only trigger sources
+  uint8_t unused1 = 1;   // was: play the sample pads
   uint8_t recBeats = 8;  // how long Record records, in beats. 0 = until you press it again
   uint8_t recNew = 0;    // REC_MODE_NAMES
   uint8_t pad[2] = {0, 0};
@@ -544,8 +504,8 @@ struct BarCfg {
 // every cable from the module, to a jack or to another module, gets the same signal.
 // `jackKind`: what CV jack n plays when it is not a module: a source goes straight to the jack,
 // without using up a module. `jackSrc` = which one (a TRIG_... or a ModSrc).
-enum class JackKind : uint8_t { Module, Gate, Value, VoctCopy, Samples, COUNT };  // Samples: v3.39, one jack at a time
-constexpr const char *JACK_KIND_NAMES[] = {"Module", "Gate", "MIDI / value", "Copy of V/oct", "Samples"};
+enum class JackKind : uint8_t { Module, Gate, Value, VoctCopy, Unused, COUNT };  // Unused: played samples until v3.65
+constexpr const char *JACK_KIND_NAMES[] = {"Module", "Gate", "MIDI / value", "Copy of V/oct", "Nothing"};
 constexpr const char *QSCALE_FIRST = "Scale of the patch";  // quantizer scale 0, then scale::SCALE_NAMES
 struct ExtraCfg {
   uint8_t output = 0;    // JackOut
@@ -613,16 +573,16 @@ struct Settings {
   ButtonCfg button[NUM_OUT];  // v3.20, what the panel buttons do
   Seq2Cfg seq2;               // v3.22, second sequencer
   ButtonCfg gateFn[NUM_OUT];  // v3.23, what the gate inputs do besides triggering
-  SampleCfg pads[NUM_PADS];   // v3.23, drum samples
+  SampleCfg pads[NUM_PADS];   // v3.23, what records drum n (`trigger`). The rest was for samples, until v3.65
   DrumSeqCfg drum;            // v3.25, drum sequencer (pattern 1)
   SeqPortCfg seqPort[2];      // v3.26, inputs of sequencer 1 and 2
   DrumBankCfg bank;           // v3.26, inputs and patterns 2..8 of the drum sequencer
   BarCfg bar;                 // v3.26, the measure
-  PadFxCfg padFx[NUM_PADS];   // v3.27, what a pad does to its sample
+  uint8_t unused2[NUM_PADS][40] = {};  // was v3.27, the sample player
   SeqBankCfg seqBank[2];      // v3.28, inputs and banks 2..8 of sequencer 1 and 2
   ExtraCfg extra[NUM_OUT];    // v3.38, per module and jack
   IoCfg io;                   // v3.38, the menus on the MIDI and clock blocks
-  DistCfg dist;               // v3.39
+  uint8_t unused3[24] = {};   // was v3.39, the distortion of the samples
   GlideCfg glide;             // v3.42
   uint8_t envCurve[NUM_OUT] = {};  // v3.43 envelope: 0 = straight lines, 1 = natural
   SeqMoreCfg seqMore[2];      // v3.44
@@ -673,7 +633,6 @@ struct Settings {
     for (auto &r : rhythm) r = RhythmCfg{};
     for (auto &e : extra) e = ExtraCfg{};
     io = IoCfg{};
-    dist = DistCfg{};
     for (auto &j : join) j = JoinCfg{};
     glide = GlideCfg{};
     for (auto &b : button) b = ButtonCfg{};
@@ -691,7 +650,6 @@ struct Settings {
     for (int i = 0; i < NUM_PADS; i++) {   // pad n listens to GATE n
       pads[i] = SampleCfg{};
       pads[i].trigger = (uint8_t)i;
-      padFx[i] = PadFxCfg{};
     }
     for (int i = 0; i < NUM_OUT; i++) {    // jack n = module n, main output
       port[i] = PortCfg{};
@@ -728,11 +686,9 @@ inline void copyPatchPart(Settings &to, const Settings &from, bool buttons) {
   for (int i = 0; i < NUM_MODS; i++) to.route(i) = from.route(i);
   for (int i = 0; i < NUM_MODULES - FIRST_MODULES; i++) to.more[i] = from.more[i];
   for (int i = 0; i < NUM_PADS; i++) to.pads[i] = from.pads[i];
-  for (int i = 0; i < NUM_PADS; i++) to.padFx[i] = from.padFx[i];
   for (int o = 0; o < 2; o++) to.voct[o] = from.voct[o];
   to.midi = from.midi;
   to.io = from.io;
-  to.dist = from.dist;
   for (int i = 0; i < NUM_JOINS; i++) to.join[i] = from.join[i];
   to.glide = from.glide;
   to.clock = from.clock;
@@ -923,12 +879,6 @@ inline bool usesDiv(const OutCfg &o) {  // does the note length setting matter f
                                       o.mode == OutMode::SampleHold || o.mode == OutMode::Quantizer));
 }
 // Which signals a module's output can be (bit = JackOut): the choices of ExtraCfg::output
-// The CV jack (0..7) that plays samples, -1 = none. When two ask for it, the first one gets it.
-inline int audioJack(const Settings &s) {
-  for (int i = 0; i < NUM_OUT; i++)
-    if (s.extra[i].jackKind == (uint8_t)JackKind::Samples) return i;
-  return -1;
-}
 inline uint8_t outputChoices(OutMode m) {
   switch (m) {
     case OutMode::Lfo: case OutMode::LfoGated: case OutMode::Envelope: case OutMode::Drums: return 0b1111;
@@ -944,8 +894,21 @@ inline void mergeLfo(OutCfg &o) {
   o.mode = OutMode::LfoGated;
   o.trigger = TRIG_NONE;
 }
-inline void mergeLfo(Settings &s) {
+// Makes a patch of an older firmware fit
+inline void upgrade(Settings &s) {
   for (int m = 0; m < NUM_MODULES; m++) mergeLfo(s.module(m));
+  for (int j = 0; j < NUM_OUT; j++)  // v3.65: a jack that played samples plays nothing
+    if (s.extra[j].jackKind == (uint8_t)JackKind::Unused) s.extra[j].jackKind = 0, s.port[j].jackMod = JACK_NOTHING;
+}
+// v3.65 The CV jack (0..7) that plays drum n of the drum sequencer as a gate, -1 = none
+inline int drumJack(const Settings &s, int n) {
+  for (int j = 0; j < NUM_OUT; j++)
+    if (s.extra[j].jackKind == (uint8_t)JackKind::Gate && s.extra[j].jackSrc == TRIG_DSEQ1 + n) return j;
+  return -1;
+}
+inline void setDrumJack(Settings &s, int n, int jack) {  // jack -1 = none
+  if (const int was = drumJack(s, n); was >= 0) s.extra[was].jackKind = 0, s.port[was].jackMod = JACK_NOTHING;
+  if (jack >= 0) s.extra[jack].jackKind = (uint8_t)JackKind::Gate, s.extra[jack].jackSrc = (uint8_t)(TRIG_DSEQ1 + n);
 }
 // Another mode for a module. An LFO starts without a trigger; what comes after it gets its own gate jack back
 inline void changeMode(OutCfg &o, int i, OutMode m) {

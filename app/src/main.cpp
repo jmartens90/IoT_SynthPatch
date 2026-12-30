@@ -19,7 +19,6 @@
 #include "Module.h"
 #include "Phone.h"
 #include "WifiLink.h"
-#include "decode.h"
 #include "logo_svg.h"
 
 int main(int argc, char *argv[]) {
@@ -46,7 +45,6 @@ int main(int argc, char *argv[]) {
     return link;
   });
   Module module(&connection);
-  module.setDecoder(decodeSound);
   const QString folder = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
   QDir().mkpath(folder);
   History history(&module, folder + "/history.sqlite");

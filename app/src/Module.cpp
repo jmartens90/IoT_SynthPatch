@@ -618,6 +618,27 @@ void Module::pasteBank(int q, int bank) {
 void Module::clearBank(int q, int bank) { changed(rig_.clearBank(q, bank)); }
 void Module::playBank(int q, int bank) { act("POST /api/seqbank?s=" + QByteArray::number(q + 1) + "&b=" + QByteArray::number(bank + 1)); }
 
+// ---------------------------------------------------------------- the drums
+QVariantList Module::drumGrid(int pattern) {
+  QVariantList all;
+  for (int d = 0; d < patch::NUM_PADS; d++) {
+    QVariantList row;
+    for (int i = 0; i < rig_.drumSteps(pattern); i++) row.append(rig_.drumHit(pattern, d, i));
+    all.append(QVariant(row));
+  }
+  return all;
+}
+QVariantList Module::drumJacks() {
+  QVariantList r;
+  for (int d = 0; d < patch::NUM_PADS; d++) r.append(patch::drumJack(rig_.settings(), d) + 1);
+  return r;
+}
+bool Module::drumEmpty(int pattern) { return rig_.drumEmpty(pattern); }
+QString Module::drumStepsKey(int pattern) { return text(rig::Rig::drumStepsKey(pattern)); }
+void Module::flipHit(int pattern, int drum, int step) { changed(rig_.flipHit(pattern, drum, step)); }
+void Module::clearDrums(int pattern) { changed(rig_.clearDrums(pattern)); }
+void Module::drumsOut() { changed(rig_.drumsOut()); }
+
 // ---------------------------------------------------------------- the patch bay
 // The module sends one line per place: "S:My bass" is a saved patch, "P:Round Bass" a built-in one
 void Module::setBay(const QByteArray &lines) {
@@ -737,69 +758,6 @@ QString Module::noteName(double hz) {
 QString Module::midiName(int midi) {
   static const char *const N[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
   return QString::fromLatin1(N[midi % 12]) + QString::number(midi / 12 - 1);
-}
-
-// ---------------------------------------------------------------- the sounds of the SD card
-void Module::readSounds() {
-  ask("GET /api/samples", [this](int status, const QByteArray &body) {
-    if (status == 403) return emit message(tr("Sounds need firmware 3.56 or newer on the module"));
-    if (status != 200) return;
-    const QJsonObject o = QJsonDocument::fromJson(body).object();
-    if (!o["sd"].toBool()) emit message(tr("There is no SD card in the module"));
-    std::vector<std::string> files, states;
-    sounds_.clear();
-    for (const QJsonValue &f : o["files"].toArray()) sounds_ << f["name"].toString(), files.push_back(sounds_.last().toStdString());
-    for (const QJsonValue &p : o["pads"].toArray()) states.push_back(p.toString().toStdString());
-    rig_.setSounds(files, states);
-    rev_++;
-    emit rigChanged();
-  });
-}
-
-void Module::playSound(int pad) {
-  sendEdits(true);  // the sound you just chose
-  act("POST /api/samples/play?pad=" + QByteArray::number(pad + 1));
-}
-
-void Module::setSending(bool on) {
-  sending_ = on;
-  emit sendingChanged();
-}
-
-void Module::addSound(const QUrl &url, int pad) {
-  if (sending_) return;
-  if (pad < 0) pad = rig_.freePad();
-  if (pad < 0) return emit message(tr("All 8 places are in use. Empty one first"));
-  // On Android this is not a path but "content://...": Qt can open that too
-  const QString path = url.isLocalFile() ? url.toLocalFile() : url.toString();
-  QFile f(path);
-  if (!f.open(QIODevice::ReadOnly)) return emit message(tr("Could not open that file"));
-  const QByteArray all = f.read(40 * 1024 * 1024);
-  std::string name = patchio::cleanName(QFileInfo(path).completeBaseName().toStdString());
-  if (name.empty()) name = "sound";
-  // "kick" is on the card already? Then this one is "kick 2"
-  QString fit;
-  for (int n = 1; fit.isEmpty() || sounds_.contains(fit, Qt::CaseInsensitive); n++) {
-    const std::string tail = n > 1 ? " " + std::to_string(n) : "";
-    fit = text(patchio::cleanName(name.substr(0, patch::SAMPLE_NAME_MAX - 1 - tail.size()) + tail));
-  }
-  const Sound wav = readWav(reinterpret_cast<const uint8_t *>(all.constData()), size_t(all.size()));
-  setSending(true);
-  if (wav.rate || !decode_) return sendSound(fit, wav, pad);
-  decode_(all, [this, fit, pad](const Sound &s) { sendSound(fit, s, pad); });
-}
-
-void Module::sendSound(const QString &name, const Sound &sound, int pad) {
-  const std::string wav = toCard(sound);
-  if (wav.empty()) return setSending(false), emit message(sound.rate ? tr("There is no sound in that file") : tr("The phone can't read that file"));
-  link_->upload(wifi_["ip"].toString(), name, QByteArray::fromStdString(wav), [this, name, pad](int status, const QByteArray &body) {
-    setSending(false);
-    if (!status) return emit message(tr("Sounds go over WiFi. Put the phone and the module on the same network"));
-    if (status != 200) return emit message(body.isEmpty() ? tr("The module didn't take it") : QString::fromUtf8(body));
-    did(rig_.putSound(pad, name.toStdString()));
-    emit message(tr("%1 is on the card").arg(name));
-    readSounds();
-  });
 }
 
 void Module::readLog(qint64 from, std::function<void(int, const QByteArray &)> done) {

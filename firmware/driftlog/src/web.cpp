@@ -18,7 +18,6 @@
 #include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
-#include "sampler.h"
 #include "webpatch.h"
 #include <esp_heap_caps.h>
 #include <string>
@@ -371,10 +370,9 @@ static void handleStatus() {
   }
   j += "]";
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
-  j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
-       ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
-       ",\"smp_load\":" + String(voct::audioLoadPeak()) + ",\"smp_max\":" + String(sampler::limit()) +
-       ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
+  // The sound of a Noise module (noiseout.cpp). Until v3.65 the samples were here too
+  j += ",\"noise_rate\":" + String(voct::audioRate()) + ",\"noise_load\":" + String(voct::audioLoadPeak()) +
+       ",\"noise_fail\":" + String(voct::audioFailed() ? 1 : 0);
   j += ",\"rec\":" + String(modengine::live().rec) + ",\"drum_takes\":" + String(modengine::drumTakes()) +
        ",\"drum_pat\":" + String(modengine::live().drumPat + 1);  // v3.25, v3.26
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
@@ -434,7 +432,7 @@ static void handleStatus() {
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
     j += ",\"cv\":[";
     for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);
-    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes) + ",\"eor\":" + String(ml.eor) + ",\"eoc\":" + String(ml.eoc);
+    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes) + ",\"buttons\":" + String(ml.buttons) + ",\"eor\":" + String(ml.eor) + ",\"eoc\":" + String(ml.eoc);
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +
@@ -731,7 +729,6 @@ void begin() {
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
   webpatch::begin(server);
-  sampler::addRoutes(server);  // /api/samples: drum samples on the card
   wifinet::addRoutes(server);  // /wifi: saved networks, scan, add
   // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
   server.on("/api/screentest", [] {
@@ -756,7 +753,6 @@ static char maxUri[24] = "-", lastUri[24] = "-";
 void loop() {
   uint32_t t = millis();
   server.handleClient();
-  sampler::loop();   // v3.23 reads the samples a new patch needs
   webpatch::loop();  // v3.20 patch loads asked for from the panel
   uint32_t d = millis() - t;
   if (d >= 2) {  // a request was handled (an idle call takes ~0 ms)

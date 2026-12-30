@@ -18,7 +18,7 @@ An ESP32-S3 has two cores. FreeRTOS divides the work into tasks, and the one wit
 flowchart TB
   subgraph C0["Core 0"]
     F["freq, priority 5<br>takes in sound at 48 kHz, works out the pitch"]
-    S["synth, priority 19<br>sends samples to the DAC, only when there are any"]
+    S["synth, priority 19<br>sends sound to the DAC, only for a Noise module"]
     U["ui, priority 2<br>screen, encoder, buttons"]
   end
   subgraph C1["Core 1"]
@@ -50,7 +50,7 @@ This is the heart of the project. Read these in order.
 - **`modengine.cpp`** runs every millisecond. It reads the clock, the MIDI notes and the sequencers, works out the value of each output and sends it.
 - **`Lfo` and `Envelope`** come from `firmware/synthpatch/lib/engine`. Both inherit from `Modulator`, so what they share is written once.
 - **Small modules, one file each:** `sequencer.h`, `drumseq.h`, `voices.h` (MIDI notes to 1, 2 or 4 voices), `noterec.h` (recording what you play), `rhythm.h` (logic and Euclidean rhythms), `scale.h`, `noise.h`, `wobble.h`, `glide.h`, `tempoclock.h`.
-- **Samples:** `sampler.cpp` reads WAV files from the SD card, `samplemix.h` mixes them, `dacstream.h` builds the stream for the DAC.
+- **Sound:** `noiseout.cpp` makes the noise of a Noise module, `dacstream.h` builds the stream for the DAC.
 
 ## Settings and patches
 

@@ -8,6 +8,7 @@
 #include <memory>
 
 #include "Envelope.h"  // from firmware/synthpatch/lib/engine (Jokke's C++ lesson classes)
+#include "Hot.h"
 #include "Lfo.h"
 #include "noterec.h"
 #include "drumseq.h"
@@ -15,7 +16,7 @@
 #include "glide.h"
 #include "pins.h"
 #include "sequencer.h"
-#include "sampler.h"
+#include "noiseout.h"
 #include "scale.h"
 #include "song.h"
 #include "tempoclock.h"
@@ -272,8 +273,8 @@ class Output {
   }
   void setPitch(float v) { pitchV_ = v; }  // v3.35: volts for MIDI pitch
   void setLevel(float l) { level_ = l < 0 ? 0 : l > 1 ? 1 : l; }
-  // v3.46 a Noise module on a jack plays there at the speed of sound (sampler.cpp). 5 V = 1
-  void hiss(int out) const { sampler::hiss(out, (noise::Type)xcfg_.noise, mod_.depth / 5, cfg_.offset / 5); }
+  // v3.46 a Noise module on a jack plays there at the speed of sound (noiseout.cpp). 5 V = 1
+  void hiss(int out) const { noiseout::set(out, (noise::Type)xcfg_.noise, mod_.depth / 5, cfg_.offset / 5); }
   float inverted() const { return inv_; }
   bool eor() const { return eor_; }
   bool eoc() const { return eoc_; }
@@ -487,7 +488,7 @@ float lastBpmSetting = -1;
 uint32_t seenVersion = 0;
 uint32_t lastTrigCount[VoiceAllocator::MAX_VOICES + 1] = {};  // voice 1..4, any
 uint8_t prevMutesPressed = 0, ledsShown = 0xFF;
-bool padWas[patch::NUM_PADS] = {};  // v3.23: the sample pads' triggers at the last tick
+bool padWas[patch::NUM_PADS] = {};  // the triggers of the drums at the last tick
 uint8_t prevGates = 0;          // v3.16: for the edges of the gate inputs
 float audioLvl[2] = {0, 0};     // v3.16: audio in L / R level, 0..1 (10 Vpp = 1)
 bool audioGate[2] = {false, false};
@@ -509,7 +510,6 @@ float prevCv[patch::NUM_OUT] = {};
 float prevMod[patch::NUM_MODULES] = {};               // last tick's main output per module
 uint8_t prevDrums = 0;  // the parts of the first Drums module
 bool prevEor[patch::NUM_MODULES] = {}, prevEoc[patch::NUM_MODULES] = {};
-bool padsNew = false;
 int keyT = 0;  // last MIDI key - C4, transposes the sequencer when that is switched on
 
 // v3.60.2 What this patch uses. Worked out when the settings change, so that a round does nothing for the rest
@@ -517,7 +517,8 @@ uint8_t act[patch::NUM_MODULES], numAct = 0;   // the modules that are on
 uint8_t cable[patch::NUM_MODS], numCables = 0;  // the cables that go to one of those
 bool bankIns = false, rulesOn = false, joinsOn = false, scanOnce = true, noises = false, soundJack = false, soundWas = true;
 int drumsMod = -1;       // the first Drums module
-uint8_t padMask = 0;     // the pads that have a sample
+uint8_t padHeld = 0;     // the drums that a "Play its drum" button or gate holds down
+bool recLook = false;    // the triggers of the drums are being looked at
 uint16_t lastHeld = 0;   // the buttons and gates that were down when they were last looked at
 bool lastRun = false, look = true;  // look: look at them, also when nothing moved
 DrumSeq::Rec lastRec = DrumSeq::Rec::Idle;
@@ -525,7 +526,7 @@ uint8_t muteMask = 0;    // buttons that mute
 uint16_t on16 = 0;
 int btnTranspose = 0;    // semitones added by the Transpose controls that are on now
 uint8_t midiLate = 1;    // the MIDI keys and program changes: this many rounds more
-bool noteWas = false, driveWas = true, hissing[3] = {true, true, true};
+bool noteWas = false, hissing[3] = {true, true, true};
 float linAt[2] = {NAN, NAN}, linV[2] = {0, 0};
 uint32_t rounds = 0;
 patch::PlayCfg play2;
@@ -534,10 +535,7 @@ bool srcRetrig[patch::TRIG_COUNT] = {};  // fired again without going low
 float srcVel[patch::TRIG_COUNT];         // how hard, 0..1
 
 SELDOM void plan() {
-  // Pads were not looked at without samples: a trigger that is on already is not a hit
-  if (!padMask && rounds)
-    for (bool &w : padWas) w = true;
-  numAct = numCables = padMask = 0;
+  numAct = numCables = 0;
   drumsMod = -1;
   joinsOn = noises = false;
   for (int i = 0; i < patch::NUM_MODULES; i++) {
@@ -562,11 +560,8 @@ SELDOM void plan() {
   const uint8_t none = patch::TRIG_NONE;
   bankIns = joinsOn || cfg.bank.next != none || cfg.bank.prev != none;
   for (int q = 0; q < 2; q++) bankIns |= cfg.seqBank[q].next != none || cfg.seqBank[q].prev != none;
-  for (int p = 0; p < patch::NUM_PADS; p++) {
-    bankIns |= cfg.bank.mute[p] != none;
-    if (cfg.pads[p].file[0]) padMask |= 1 << p;
-  }
-  soundJack = noises || patch::audioJack(cfg) >= 0;
+  for (int p = 0; p < patch::NUM_PADS; p++) bankIns |= cfg.bank.mute[p] != none;
+  soundJack = noises;
   drums.setBar(cfg.bar.beats);
   play2 = patch::PlayCfg();
   play2.transpose = cfg.seq2.transpose;
@@ -631,7 +626,6 @@ static void HOT task(void *) {
       }
       // While it records (or the ui task has not fetched the result yet) the engine has the newest pattern
       if (drums.state() != DrumSeq::Rec::Recording && !recordedNew) dcfg = patch::drumWith(cfg, drumPat);
-      padsNew = true;
       seenVersion = pendingVersion;
       for (int i = 0; i < patch::NUM_MODULES; i++) {
         outputs[i]->configure(cfg.module(i));
@@ -649,11 +643,6 @@ static void HOT task(void *) {
       plan();
     }();
 
-    if (padsNew) {
-      sampler::configure(cfg.pads, cfg.padFx, cfg.dist);
-      padsNew = false;
-    }
-
     secMark(0);
     // 2. panel
     panel::State ps = panel::read();
@@ -669,7 +658,7 @@ static void HOT task(void *) {
                                      // the flash: a gate can switch many times a second
     const uint16_t held16 = ps.mutes | ps.gates << 8;
     const uint16_t down16 = pressed | (ps.gates & ~prevGates) << 8;
-    uint8_t padHits = 0;   // v3.25: sample pads played by a "Drum pad" button or gate
+    uint8_t padHits = 0;   // v3.25: drums played by a "Play its drum" button or gate
     bool recPress = false;
     int bankPress = 0;     // v3.28: Next / Previous bank
     // v3.60.2 only when one of them moved, or the clock or the recorder that some of them show did
@@ -678,7 +667,7 @@ static void HOT task(void *) {
     lastRun = clk.running();
     lastRec = drums.state();
     look = down16;  // after a press once more: another control may show what it changed
-    muteMask = 0;
+    muteMask = padHeld = 0;
     on16 = 0;
     btnTranspose = 0;
     for (int k = 0; k < 16; k++) {
@@ -739,6 +728,7 @@ static void HOT task(void *) {
           break;
         case F::DrumPad:
           if (down) padHits |= 1 << cv;
+          if (held) padHeld |= 1 << cv;
           break;
         case F::Record:
           if (down) recPress = true;
@@ -978,7 +968,7 @@ static void HOT task(void *) {
     }
     const DrumSeq::Rec recBefore = drums.state();
     const uint8_t drumMuted = cfg.bank.mutes ^ trigMutes;
-    const uint8_t drumOut = drums.tick(clk, dcfg) & ~drumMuted;
+    uint8_t drumOut = drums.tick(clk, dcfg) & ~drumMuted;
     if (recWas || recBefore != DrumSeq::Rec::Idle || drums.state() != DrumSeq::Rec::Idle) [&]() SELDOM {
     if (recBefore != DrumSeq::Rec::Idle) recWas = true;
     const bool recDone = drums.takeDone();
@@ -1181,6 +1171,29 @@ static void HOT task(void *) {
     // v3.24 the four parts of the first Drums module (also from the last tick)
     for (int p = 0; drumsMod >= 0 && p < rhythm::VOICES; p++) srcTrig[patch::TRIG_DRUM1 + p] = prevDrums >> p & 1;
 
+    // v3.65 What you play yourself: a held button plays its drum, and while you record so does the drum's own
+    // trigger (a gate jack, a MIDI key ...), so you hear what goes into the pattern
+    for (int p = 0; padHits >> p; p++)
+      if (padHits >> p & 1) drums.hit(p, clk, dcfg);
+    drumOut |= padHeld;
+    if (drums.state() != DrumSeq::Rec::Idle) [&]() SELDOM {
+      for (int p = 0; p < patch::NUM_PADS; p++) {
+        uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
+        const bool high = t != patch::TRIG_CLOCK && srcTrig[t];
+        bool own = recLook && ((high && !padWas[p]) || srcRetrig[t]);  // on already when it began: not a hit
+        padWas[p] = high;
+        if (!own && joined.fired(joins::IN_PAD + p)) own = true, t = joined.last(joins::IN_PAD + p);  // another cable
+        // What a person plays: gates, MIDI, buttons and audio, not other rhythm modules
+        const bool live = t <= patch::TRIG_MIDI_ANY || patch::voiceOfTrig(t) >= 0 || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1) ||
+                          (t >= patch::TRIG_NOTE1 && t < patch::TRIG_PC1);
+        if (!live) continue;
+        if (own) drums.hit(p, clk, dcfg);
+        if (own || high) drumOut |= 1 << p;
+      }
+      recLook = true;
+    }();
+    else recLook = false;
+
     if (drumOut != prevDrumOut || drumOut)  // v3.25 the drum sequencer's lanes
       for (int p = 0; p < patch::NUM_PADS; p++) srcTrig[patch::TRIG_DSEQ1 + p] = drumOut >> p & 1;
 
@@ -1341,23 +1354,23 @@ static void HOT task(void *) {
     secMark(6);
     // 5b. jacks: each CV jack plays one output of one module (normally jack n = module n, main)
     clickTick++;
+    bool moved = false;  // v3.65: a CV changed, so somebody may be listening
     const bool fresh = !(rounds++ & 63);  // now and then all jacks are written again, whatever they had
     const int clickCv = recNow && clk.running() && !cvQuiet() ? patch::clickJack(cfg) : -1;
     auto silent = [&](int o) {  // no noise on this output (any more)
-      if (hissing[o]) sampler::hiss(o, noise::Type::White, 0, 0);
+      if (hissing[o]) noiseout::set(o, noise::Type::White, 0, 0);
       hissing[o] = false;
     };
     if (soundJack || soundWas || fresh) [&]() SELDOM {
     soundWas = soundJack;
-    int audioCv = patch::audioJack(cfg);  // v3.39 this one gets sound from sampler.cpp, not a voltage
-    int hissCv = -1;  // v3.46 or noise at the speed of sound, when no jack plays samples
-    for (int n = 0; noises && audioCv < 0 && hissCv < 0 && n < patch::NUM_OUT; n++) {
+    int hissCv = -1;  // v3.46 the CV jack with noise at the speed of sound: from noiseout.cpp, not a voltage
+    for (int n = 0; noises && hissCv < 0 && n < patch::NUM_OUT; n++) {
       const int from = patch::jackModule(cfg.port[n].jackMod);
       if (cfg.extra[n].jackKind == (uint8_t)patch::JackKind::Module && from >= 0 &&
           cfg.module(from).mode == patch::OutMode::Noise && !(muted >> n & 1))
         hissCv = n;
     }
-    if (hissCv >= 0) audioCv = hissCv;
+    int audioCv = hissCv;
     if (audioCv >= 0 && ((muted >> audioCv & 1) || cvQuiet())) audioCv = -1;
     if (clickCv >= 0 && clickCv == audioCv) audioCv = -1;
     voct::audioCv(audioCv);
@@ -1405,6 +1418,7 @@ static void HOT task(void *) {
         const float size = beatMs > (one ? 40 : 25) ? 0 : one ? 4.0f : 2.0f;
         v = patch::outMin(n) < 0 ? (up ? size : -size) : (up ? 2 * size : 0);
       }();
+      if (v != prevCv[n]) moved = true;
       if (v != prevCv[n] || fresh) voct::setCv(n, v);
       prevCv[n] = v;
     }
@@ -1424,11 +1438,11 @@ static void HOT task(void *) {
       const bool hiss = hissMod >= 0 && cfg.module(hissMod).mode == patch::OutMode::Noise && !cvQuiet() && !voct::audioFailed();
       if (hiss) outputs[hissMod]->hiss(o), hissing[o] = true;
       else silent(o);
-      if ((f == patch::VoctFunc::Samples || hiss) && !testHold) {  // v3.23: sampler.cpp writes this jack
+      if (hiss && !testHold) {
         if (!voct::audioIsOn(o)) voct::audioOn(o, true);
         continue;
       }
-      if (voct::audioIsOn(o)) {  // it played samples: give the jack back
+      if (voct::audioIsOn(o)) {  // it played noise: give the jack back
         voct::audioOn(o, false);
         voct::setVolts(o, voct::volts(o));  // the last voltage the drift loop / MIDI asked for
         lastVoct[o] = NAN;
@@ -1441,7 +1455,9 @@ static void HOT task(void *) {
       // v3.33  jack = pitch + tuning corrections + correction table, each exactly once
       const int zero = tuner::tuners[o].zeroNote();
       float volts;
-      if (const int sq = patch::voctSeq(f, o)) {
+      if (f == patch::VoctFunc::Nothing) {
+        volts = 0;
+      } else if (const int sq = patch::voctSeq(f, o)) {
         volts = (seqIn(seqNote(sq - 1)) - zero) / 12.0f;  // voice 1 on A, voice 2 on B
       } else if (const int m = patch::voctModule(f); m >= 0) {
         volts = cfg.module(m).mode == patch::OutMode::Off ? 0 : modV[m];  // v3.38 the module's own volts
@@ -1475,39 +1491,16 @@ static void HOT task(void *) {
       volts += (cfg.midi.driftCorr ? voctCorr[o] : 0.0f) + tuner::tuners[o].quantCorr();
       volts += tuner::tuners[o].offsetVolts();  // the recenter offset (encoder push on its home page)
       if (volts != lastVoct[o]) {
+        moved |= fabsf(volts - lastVoct[o]) > 0.01f;  // a note, not a small correction of the pitch
         voct::setVolts(o, volts);
         lastVoct[o] = volts;
       }
     }
 
     secMark(8);
-    if (padMask || padHits || driveWas || (cfg.dist.on && cfg.dist.src)) [&]() SELDOM {
-    const bool drive = cfg.dist.on && cfg.dist.src;
-    if (drive || driveWas) sampler::modulateDrive(cfg.dist.on && cfg.dist.src ? cfg.dist.amt * srcVal((patch::ModSrc)cfg.dist.src, 0) : 0);  // v3.39
-    // 6b. v3.23 sample pads: a pad starts when its trigger goes up (or fires again while high)
-    driveWas = drive;
-    for (int p = 0; p < patch::NUM_PADS; p++) {
-      if (cfg.pads[p].file[0]) {  // v3.27 the inputs, before the trigger: a note comes with its pitch
-        const patch::PadFxCfg &x = cfg.padFx[p];
-        float in[patch::PAD_INS] = {};
-        for (int k = 0; k < patch::PAD_INS; k++)
-          if (x.src[k]) in[k] = x.amt[k] * srcVal((patch::ModSrc)x.src[k], 0);
-        sampler::modulate(p, in);
-      }
-      uint8_t t = cfg.pads[p].trigger < patch::TRIG_COUNT ? cfg.pads[p].trigger : p;
-      bool high = t == patch::TRIG_CLOCK ? clk.pulse(patch::DIV_TICKS[8]) : srcTrig[t];  // 8 = 1/4
-      bool own = (high && !padWas[p]) || srcRetrig[t];
-      padWas[p] = high;
-      if (!own && joined.fired(joins::IN_PAD + p)) own = true, t = joined.last(joins::IN_PAD + p);  // v3.58 another cable
-      const bool btn = padHits >> p & 1;                                              // a "Drum pad" button
-      const bool seqHit = cfg.drum.pads && ((drumOut & ~prevDrumOut) >> p & 1);  // v3.25, the pattern
-      if (cfg.pads[p].file[0] && (own || btn || seqHit)) sampler::trigger(p, own ? srcVel[t] : 1.0f);
-      // Record what a person plays: gates, MIDI, buttons and audio, not other rhythm modules
-      const bool live = t <= patch::TRIG_MIDI_ANY || patch::voiceOfTrig(t) >= 0 || (t >= patch::TRIG_AUDIO_L && t < patch::TRIG_HIGH1) ||
-                        (t >= patch::TRIG_NOTE1 && t < patch::TRIG_PC1);
-      if (btn || (own && live && cfg.pads[p].file[0])) drums.hit(p, clk, dcfg);
-    }
-    }();
+    // v3.65 Tells the rest of the firmware not to write the flash now (see voct.h). A test that measures doesn't
+    // count, that one has to be saved
+    if ((moved || voices.anyGate()) && !cvQuiet()) voct::music();
     prevDrumOut = drumOut;
 
     // 7. LEDs: mute state, or the tuner meter
@@ -1602,6 +1595,7 @@ static void HOT task(void *) {
     l.seqBank[0] = (uint8_t)seqBank[0];
     l.seqBank[1] = (uint8_t)seqBank[1];
     l.drumMuted = drumMuted;
+    l.drumOut = drumOut;
     l.rec = (uint8_t)drums.state();
     l.recBeat = drums.beats(clk);
     l.noteRec = (uint8_t)noteRec.state();

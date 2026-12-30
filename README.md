@@ -5,7 +5,7 @@ A Eurorack module that measures how the oscillators next to it drift with the te
 - **Measures** the pitch of two oscillators, the temperature and the humidity.
 - **Corrects** the pitch through the V/oct outputs, but only when nobody is playing.
 - **Remembers** a record every 15 seconds: about two weeks on the module, and everything in the backend.
-- **Plays** LFOs, envelopes, MIDI, sequencers and drum samples on 8 CV and 2 V/oct outputs.
+- **Plays** LFOs, envelopes, MIDI, sequencers and drum patterns on 8 CV and 2 V/oct outputs.
 - **Shows** it all on its own screen, its own web page, and a dashboard with graphs and alarms.
 
 ![Which part is on which pin](docs/img/wiring.svg)

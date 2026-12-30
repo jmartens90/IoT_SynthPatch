@@ -8,7 +8,7 @@
 // All of them stay inside -1..+1. How bright it sounds depends on how often you ask for a value:
 //   the engine asks once per ms: noise for voltages (modulation, S&H), with nothing above 500 Hz
 //   Hiss asks 20000 times a second (v3.46): noise for the ears, up to 10 kHz. It plays on a jack
-//   that has a Noise module on it, together with the samples (sampler.cpp)
+//   that has a Noise module on it (noiseout.cpp)
 #pragma once
 #include <stdint.h>
 

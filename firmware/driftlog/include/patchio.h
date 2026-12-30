@@ -130,15 +130,6 @@ void forEachField(patch::Settings &s, F f) {
   many("midi.pc", s.io.pc, NUM_PC_OUT, 127, nullptr);
   many("clock.out", s.io.clk, NUM_CLK_OUT, DIV_COUNT - 1, DIV_NAMES);
   f("midi.pcload", Field{Field::U8, &s.io.pcLoad, 0, 1});
-  f("dist.on", Field{Field::U8, &s.dist.on, 0, 1});  // v3.39
-  f("dist.type", Field{Field::U8, &s.dist.type, 0, (float)distort::Type::COUNT - 1, distort::TYPE_NAMES});
-  f("dist.out", Field{Field::U8, &s.dist.out, 0, 7, PAD_OUT_NAMES});
-  f("dist.pads", Field{Field::U8, &s.dist.pads, 0, 255});
-  f("dist.drive", Field{Field::F32, &s.dist.drive, 0.0f, 1.0f});
-  f("dist.mix", Field{Field::F32, &s.dist.mix, 0.0f, 1.0f});
-  f("dist.level", Field{Field::F32, &s.dist.level, 0.0f, 1.0f});
-  f("dist.drive_in", Field{Field::U8, &s.dist.src, 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
-  f("dist.drive_amt", Field{Field::F32, &s.dist.amt, -1.0f, 1.0f});
   f("clock.source", Field{Field::U8, &s.clock.source, 0, (float)ClockSrc::COUNT - 1, CLOCK_SRC_NAMES});
   f("clock.bpm", Field{Field::F32, &s.clock.bpm, 20.0f, 300.0f});
   f("seq.steps", Field{Field::U8, &s.seq.steps, 1, SEQ_LONG});
@@ -161,7 +152,6 @@ void forEachField(patch::Settings &s, F f) {
   f("drum.on", Field{Field::U8, &d.on, 0, 1});
   f("drum.steps", Field{Field::U8, &d.steps, 1, DRUM_STEPS});
   f("drum.div", Field{Field::U8, &d.div, 0, DIV_COUNT - 1, DIV_NAMES});
-  f("drum.pads", Field{Field::U8, &d.pads, 0, 1});
   f("drum.recbeats", Field{Field::U8, &d.recBeats, 0, 64});
   f("drum.recnew", Field{Field::U8, &d.recNew, 0, 1, REC_MODE_NAMES});
   for (int i = 0; i < NUM_PADS; i++) {
@@ -261,30 +251,9 @@ void forEachField(patch::Settings &s, F f) {
     snprintf(key, sizeof(key), "gate%d.semis", i + 1);
     f(key, Field{Field::I8, &s.gateFn[i].semis, -24, 24});
   }
-  for (int i = 0; i < NUM_PADS; i++) {  // v3.23 sample pads: "pad1.file" ... "pad8.level"
-    SampleCfg &p = s.pads[i];
-    auto k = [&](const char *name) {
-      snprintf(key, sizeof(key), "pad%d.%s", i + 1, name);
-      return key;
-    };
-    f(k("file"), Field{Field::Text, p.file, 0, (float)SAMPLE_NAME_MAX});
-    f(k("trig"), Field{Field::U8, &p.trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
-    f(k("out"), Field{Field::U8, &p.out, 0, 7, PAD_OUT_NAMES});
-    f(k("semis"), Field{Field::I8, &p.semis, -24, 24});
-    f(k("level"), Field{Field::F32, &p.level, 0.0f, 1.0f});
-    PadFxCfg &x = s.padFx[i];  // v3.27
-    f(k("stretch"), Field{Field::F32, &x.stretch, 0.25f, 4.0f});
-    f(k("attack"), Field{Field::F32, &x.attack, 0.0f, 2000.0f});
-    f(k("decay"), Field{Field::F32, &x.decay, 5.0f, PAD_DECAY_MAX});
-    f(k("drive"), Field{Field::F32, &x.drive, 0.0f, 1.0f});
-    f(k("keep"), Field{Field::U8, &x.keep, 0, 1});
-    f(k("solo"), Field{Field::U8, &x.solo, 0, 1});
-    for (int n = 0; n < PAD_INS; n++) {
-      snprintf(key, sizeof(key), "pad%d.%s_in", i + 1, PAD_IN_KEYS[n]);
-      f(key, Field{Field::U8, &x.src[n], 0, (float)ModSrc::COUNT - 1, MOD_SRC_NAMES});
-      snprintf(key, sizeof(key), "pad%d.%s_amt", i + 1, PAD_IN_KEYS[n]);
-      f(key, Field{Field::F32, &x.amt[n], -PAD_IN_MAX[n], PAD_IN_MAX[n]});
-    }
+  for (int i = 0; i < NUM_PADS; i++) {  // what records drum n: "pad1.trig" ... (a sample pad until v3.65)
+    snprintf(key, sizeof(key), "pad%d.trig", i + 1);
+    f(key, Field{Field::U8, &s.pads[i].trigger, 0, TRIG_COUNT - 1, TRIG_NAMES});
   }
 }
 
@@ -439,7 +408,7 @@ inline int fromText(patch::Settings &s, const std::string &text) {
     if (eq == std::string::npos || line[0] == '#') continue;  // # = comment
     if (set(s, line.substr(0, eq), line.substr(eq + 1))) n++;
   }
-  patch::mergeLfo(s);  // at the end: the old trigger comes after the mode
+  patch::upgrade(s);  // at the end: the old trigger comes after the mode
   joins::tidy(s);
   return n;
 }
@@ -475,13 +444,14 @@ inline int applyControls(patch::Settings &s, const std::string &text) {
 }
 
 // For the web page: {"out1.mode":3, ..., "seq.notes":[36,48,...]}
-// short = without the notes and hits of the sequencers (v3.51): the app doesn't show those, and over
+// short = without the notes of the sequencers (v3.51): the app doesn't show those, and over
 // Bluetooth they would take longer than everything else together.
 // part = only the settings whose name starts with this ("seq" = both sequencers with all their notes, v3.52)
 inline std::string toJson(patch::Settings &s, bool shortOne = false, const char *part = "") {
   std::string out = "{";
   forEachField(s, [&](const char *name, const Field &fd) {
-    if (shortOne && (fd.type == Field::Notes || fd.type == Field::Steps || fd.type == Field::Hex) && std::strcmp(name, "joins")) return;
+    if (shortOne && (fd.type == Field::Notes || fd.type == Field::Hex) && std::strcmp(name, "joins")) return;
+    if (shortOne && fd.type == Field::Steps && valueText(fd).empty()) return;  // v3.65: only the drums that have hits
     if (std::strncmp(name, part, std::strlen(part)) != 0) return;
     if (unused(s, name)) return;
     if (out.size() > 1) out += ",";

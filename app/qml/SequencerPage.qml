@@ -1,4 +1,4 @@
-// The two step sequencers: tap a step to change its note, tap a bank to see or play it.
+// The two step sequencers: tap a step to change its note, tap a bank to see or play it. And the drums (DrumGrid.qml).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -7,6 +7,7 @@ Item {
     id: p
     property int q: 0            // sequencer 1 or 2
     property int bank: 0         // the bank on the screen
+    property bool drums: false   // the drum sequencer instead of sequencer 1 or 2
     property int step: -1        // the step you change
     property bool more: false
     property bool roll: false    // the bank as a piano roll
@@ -18,6 +19,8 @@ Item {
     readonly property int pages: Math.max(1, Math.ceil(steps.length / 16))
     onPagesChanged: at = Math.min(at, pages - 1)
     readonly property bool deep: editor.trail.length > 0 || step >= 0 || more || roll
+    function openDrum(n) { editor.open({ kind: "open", id: "d" + (n + 1) }) }
+    function openNumber(id) { editor.open({ kind: "number", id: id }) }
     function back() {
         if (editor.trail.length) editor.back()
         else if (step >= 0) step = -1
@@ -32,20 +35,24 @@ Item {
             spacing: 8
             Btn { text: p.seq.running ? "Stop" : "Start"; on: p.seq.running === true; Layout.fillWidth: true; Layout.preferredWidth: 10; onClicked: synth.run(!p.seq.running) }
             Btn { text: Math.round(p.seq.bpm || 0) + " BPM"; Layout.fillWidth: true; Layout.preferredWidth: 10; onClicked: editor.open({ kind: "number", id: "clock.bpm" }) }
-            Btn { text: "Settings"; Layout.fillWidth: true; Layout.preferredWidth: 10; onClicked: p.more = true }
+            Btn { text: "Settings"; visible: !p.drums; Layout.fillWidth: true; Layout.preferredWidth: 10; onClicked: p.more = true }
         }
         RowLayout {
             spacing: 8
             Repeater {
-                model: 2
+                model: 3
                 Btn {
                     required property int index
                     Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 42
-                    text: "Sequencer " + (index + 1); on: p.q === index
-                    onClicked: { p.q = index; p.bank = p.playing }
+                    text: index < 2 ? "Sequencer " + (index + 1) : "Drums"; font.pixelSize: 14
+                    on: index < 2 ? !p.drums && p.q === index : p.drums
+                    onClicked: { p.drums = index === 2; if (index < 2) { p.q = index; p.bank = p.playing } }
                 }
             }
         }
+        DrumGrid { page: p; visible: p.drums; Layout.fillWidth: true; Layout.fillHeight: true }
+        ColumnLayout {
+        visible: !p.drums; spacing: 10
         // the banks: filled = on the screen, a line under it = playing, grey = empty
         RowLayout {
             spacing: 6
@@ -129,6 +136,7 @@ Item {
                 onClicked: { if (sure) synth.clearBank(p.q, p.bank); sure = !sure }
                 Timer { running: clear.sure; interval: 3000; onTriggered: clear.sure = false }
             }
+        }
         }
     }
 

@@ -85,8 +85,6 @@ class FakeHost : public UiHost {
   void tunerLeds(int) override {}
   void toggleMute(int) override {}
   bool muted(int) override { return false; }
-  std::vector<std::string> sampleFiles() override { return {"Clap", "Hat closed", "Kick", "Snare"}; }
-  void samplePlay(int) override {}
   void drumRecord() override {}
   void noteRecord(int) override {}
   voctcode::Code voctCode(int, float v) override { return voctcode::toCode(6553.6f, 0, true, v); }
@@ -399,26 +397,33 @@ int main(int argc, char **argv) {
   }
   ui.draw(c, l);
   save(c, dir + "20_password.ppm");
-  // v3.23: samples on a V/oct jack, a pad, the gate functions, and a "Select its CV" button
-  s.voct[0] = patch::VoctFunc::Samples;
-  const char *kit[] = {"Kick", "Snare", "Hat closed", "Hat open"};
-  for (int i = 0; i < 4; i++) snprintf(s.pads[i].file, sizeof(s.pads[i].file), "%s", kit[i]);
-  l.padsOn = 1;
+  // v3.65: the drum sequencer and the live view of the gates and buttons
+  for (int k = 0; k < 8; k++) patch::setDrumJack(s, k, k < 6 ? k + 2 : -1);
+  for (int k = 0; k < 64; k++)
+    for (int d = 0; d < 8; d++)
+      if (k % (d + 2) == 0) s.drum.hit[d][k >> 3] |= 1 << (k & 7);
+  s.drum.on = 1, l.drumStep = 4, l.drumOut = 9;
   ui.home();
-  ui.turn(-20);
-  ui.turn(8);
+  ui.showOutput(0);
+  ui.turn(-2);
   ui.draw(c, l);
-  save(c, dir + "22_home_samples.ppm");
-  ui.press();
+  save(c, dir + "22_drums.ppm");
+  ui.press(), ui.turn(6), ui.longPress(), ui.press();
   ui.draw(c, l);
-  save(c, dir + "23_samples.ppm");
-  ui.turn(2);
-  ui.press();
+  save(c, dir + "23_drums_edit.ppm");
+  ui.back(), ui.longPress();
   ui.draw(c, l);
-  save(c, dir + "24_pad.ppm");
-  ui.press();
+  save(c, dir + "24_drums_settings.ppm");
+  ui.home();
+  ui.turn(1);
+  s.button[0].func = patch::BtnFunc::DrumPad, s.button[7].func = patch::BtnFunc::Record, s.button[2].func = patch::BtnFunc::Gate;
+  s.out[4].mode = patch::OutMode::Envelope, s.out[4].trigger = patch::TRIG_BTN1 + 2;
+  l.gates = 0x21, l.buttons = 0;
   ui.draw(c, l);
-  save(c, dir + "25_pad_file.ppm");
+  l.buttons = 4;
+  ui.draw(c, l);
+  save(c, dir + "25_live.ppm");
+  l.drumStep = -1, s.drum.on = 0;
   ui.showOutput(4);
   ui.draw(c, l);
   save(c, dir + "26_select_cv5.ppm");
@@ -431,7 +436,8 @@ int main(int argc, char **argv) {
   save(c, dir + "28_gates.ppm");
   // v3.29: the patch bank, its categories, and Utilities with the calibration
   ui.home();
-  ui.turn(20);
+  ui.showOutput(0);
+  ui.turn(10);
   ui.draw(c, l);
   save(c, dir + "29_bank_home.ppm");
   ui.press();
@@ -450,7 +456,8 @@ int main(int argc, char **argv) {
   save(c, dir + "49_style_cables.ppm");
   // v3.43: hold on the patch bank = save; back on a CV = its settings, back again = that CV
   ui.home();
-  ui.turn(20);
+  ui.showOutput(0);
+  ui.turn(10);
   ui.longPress();
   ui.draw(c, l);
   save(c, dir + "50_save.ppm");
@@ -631,7 +638,7 @@ int main(int argc, char **argv) {
   ui.press();  // only closes the warning
   ui.home();
   ui.menu();
-  ui.turn(-40);
+  ui.turn(-20);
   ui.press();
   ui.draw(c, l);
   save(c, dir + "33_menu_stop.ppm");
@@ -640,7 +647,7 @@ int main(int argc, char **argv) {
   ui.settings().extra[2].qscale = 3, ui.settings().extra[2].qkey = 2;
   ui.settings().extra[3].jackKind = (uint8_t)patch::JackKind::Value, ui.settings().extra[3].jackSrc = (uint8_t)patch::ModSrc::CcOut1;
   ui.home();
-  ui.turn(-40), ui.turn(2);
+  ui.showOutput(0), ui.turn(2);
   ui.draw(c, l);
   save(c, dir + "41_quantizer.ppm");
   ui.press();
@@ -650,18 +657,11 @@ int main(int argc, char **argv) {
   ui.turn(1);
   ui.draw(c, l);
   save(c, dir + "43_direct_jack.ppm");
-  // v3.39: samples on CV8, and through the distortion
-  ui.settings().extra[7].jackKind = (uint8_t)patch::JackKind::Samples;
-  ui.settings().dist.on = 1, ui.settings().dist.pads = 3, ui.settings().dist.out = 4;
-  ui.home();
-  ui.turn(40), ui.turn(-3);
-  ui.draw(c, l);
-  save(c, dir + "44_samples_jack.ppm");
   // v3.40: a wobble on CV3, playing a pitch
   ui.settings().out[2].mode = patch::OutMode::Wobble;
   ui.settings().out[2].depth = patch::WOBBLE_DEPTH, ui.settings().out[2].rate = patch::WOBBLE_RATE;
   ui.home();
-  ui.turn(-40), ui.turn(2);
+  ui.showOutput(0), ui.turn(2);
   ui.draw(c, l);
   save(c, dir + "45_wobble.ppm");
   ui.press();

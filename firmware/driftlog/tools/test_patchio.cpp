@@ -143,18 +143,25 @@ static_assert(offsetof(patch::Settings, rhythm) == 616 && offsetof(patch::Settin
 static struct V323Check {
   V323Check() {
     patch::Settings s;
-    assert(patchio::set(s, "pad2.file", "../Snare \"8\".wav") && std::string(s.pads[1].file) == "Snare 8wav");
-    assert(patchio::set(s, "pad1.file", "A name that is much too long for it") && strlen(s.pads[0].file) == 23);
     assert(patchio::set(s, "pad3.trig", "44") && patchio::set(s, "gate5.func", "7"));
     std::string t = patchio::toText(s);
     patch::Settings r;
     patchio::fromText(r, t);
-    assert(!strcmp(r.pads[1].file, "Snare 8wav") && r.pads[2].trigger == 44 && r.gateFn[4].func == patch::BtnFunc::NextPatch);
-    assert(patchio::set(r, "pad2.file", "") && !r.pads[1].file[0]);
-    assert(patchio::toJson(s).find("\"pad2.file\":\"Snare 8wav\"") != std::string::npos);
+    assert(r.pads[2].trigger == 44 && r.gateFn[4].func == patch::BtnFunc::NextPatch);
     assert(patchio::choicesJson().find("\"gate.func\":[\"Mute") != std::string::npos);
-    patchio::fromText(r, "osca.shape=3\nvoct.a=4\n");  // a patch from the oscillator days still loads
-    assert(r.voct[0] == patch::VoctFunc::Samples);
+    // v3.65: a patch with samples still loads. The samples are gone, the rest of it stays
+    patchio::fromText(r, "osca.shape=3\nvoct.a=4\npad2.file=Snare\npad2.trig=3\nout7.jackkind=4\nout3.mode=3\n");
+    assert(r.voct[0] == patch::VoctFunc::Nothing && r.pads[1].trigger == 3);
+    assert(r.extra[6].jackKind == 0 && r.port[6].jackMod == patch::JACK_NOTHING && r.out[2].mode == (patch::OutMode)3);
+    // the CV jack of a drum: one at a time, and a jack that did something else is taken over
+    patch::Settings d;
+    assert(patch::drumJack(d, 2) == -1);
+    patch::setDrumJack(d, 2, 5);
+    assert(patch::drumJack(d, 2) == 5);
+    patch::setDrumJack(d, 2, 1);
+    assert(patch::drumJack(d, 2) == 1 && d.extra[5].jackKind == 0);
+    patch::setDrumJack(d, 2, -1);
+    assert(patch::drumJack(d, 2) == -1);
   }
 } v323Check;
 

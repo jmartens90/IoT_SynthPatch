@@ -135,14 +135,10 @@ Rectangle {
                 }
             }
             Btn {
-                text: "Edit notes"; visible: /^q/.test(s.node)
+                readonly property bool drum: /^t(5[4-9]|6[01])$/.test(s.node)
+                text: drum ? "Edit drums" : "Edit notes"; visible: drum || /^q/.test(s.node)
                 Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 42
-                onClicked: { s.close(); win.page = 3 }
-            }
-            Btn {
-                text: "Sounds"; visible: s.node === "sm"
-                Layout.fillWidth: true; Layout.preferredWidth: 10; implicitHeight: 42
-                onClicked: { synth.readSounds(); s.openTile({ kind: "open", id: "sm" }) }
+                onClicked: { s.close(); win.showSteps(drum) }
             }
             Btn {
                 text: "Advanced"; visible: /^([jbg][1-8]|m\d+|v[ab])$/.test(s.node)

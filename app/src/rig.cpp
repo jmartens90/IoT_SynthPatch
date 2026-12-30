@@ -30,7 +30,7 @@ bool Rig::load(const std::string &key, const std::string &value) {
   if (patchio::valueText(it->second) == value) return true;
   return patchio::set(s_, key, value);
 }
-void Rig::loaded() { mergeLfo(s_), joins::tidy(s_); }
+void Rig::loaded() { upgrade(s_), joins::tidy(s_); }
 
 bool Rig::put(const std::string &key, double v) {
   const Id d = parse(key);
@@ -100,13 +100,9 @@ bool Rig::usedInside(int m) const {
   if (trig(s_.bank.next) || trig(s_.bank.prev)) return true;
   for (uint8_t t : s_.bank.mute)
     if (trig(t)) return true;
-  for (int p = 0; p < NUM_PADS; p++) {
-    if (!s_.pads[p].file[0]) continue;
-    if (trig(s_.pads[p].trigger)) return true;
-    for (uint8_t v : s_.padFx[p].src)
-      if (src(v)) return true;
-  }
-  return s_.dist.on && src(s_.dist.src);
+  for (const SampleCfg &p : s_.pads)  // what records a drum
+    if (trig(p.trigger)) return true;
+  return false;
 }
 // An empty module, if possible the one with the number of the jack. An empty module often still has the cable
 // to its own jack (that is how a patch starts): that doesn't count, choose() takes it out.
@@ -162,7 +158,6 @@ std::string Rig::jackText(int j) const {
     case JackKind::Gate: return trigName(x);
     case JackKind::Value: return sourceName(x);
     case JackKind::VoctCopy: return x & 1 ? "Copy of V/oct B" : "Copy of V/oct A";
-    case JackKind::Samples: return "Samples";
     default: return NOTHING;
   }
 }
@@ -229,11 +224,6 @@ Rig::Range Rig::range(const std::string &key) const {
     return {-a.max, a.max, a.max >= 100 ? a.max / 100 : a.max <= 1 ? 1 / 1200.0 : 0.05, false};
   }
   if (key == "midi.glide") return {0, 1000, 5, false};
-  if (key.rfind("pad", 0) == 0) {  // a sound of the SD card
-    if (ends(key, ".attack")) return {0, 2000, 5, false};
-    if (ends(key, ".decay")) return {5, PAD_DECAY_MAX, 1, true};
-    if (ends(key, ".stretch")) return {0.25, 4, 0.01, true};
-  }
   if (key == "clock.bpm") return {fd.min, fd.max, 1, false};
   if (fd.type != patchio::Field::F32) return r;
   if (ends(key, ".rate")) return {0.01, 50, 0.01, true};
@@ -277,11 +267,6 @@ std::string Rig::valueName(const std::string &key) {
     return (unit == "ct" ? fmt("%+.0f ", v * 1200) : fmt(unit == "V" || unit == "Hz" ? "%+.2f " : "%+.0f ", v)) + unit;
   }
   if (fd.type == patchio::Field::U8 && fd.max == 1) return i ? "On" : "Off";
-  if (key.rfind("pad", 0) == 0) {
-    if (ends(key, ".decay") && v >= PAD_DECAY_MAX) return "Whole sound";
-    if (ends(key, ".attack") || ends(key, ".decay")) return msText(v);
-    if (ends(key, ".stretch")) return fmt("%.0f %%", v * 100);
-  }
   if (fd.type == patchio::Field::F32) {
     if (key == "clock.bpm") return fmt("%.0f BPM", v);
     if (ends(key, ".rate")) return fmt(v < 10 ? "%.2f Hz" : "%.1f Hz", v);
@@ -479,7 +464,6 @@ void Rig::moduleTiles(int m, std::vector<Tile> &t) {
 }
 
 std::vector<Tile> Rig::detail(const std::string &id) {
-  if (id == "sm") return soundTiles();
   const Id d = parse(id);
   std::vector<Tile> t;
   auto special = [&](Tile::Kind k, const char *part, const char *title, const std::string &value) {
@@ -535,15 +519,16 @@ std::vector<Tile> Rig::detail(const std::string &id) {
     }
   } else if (d.kind == 'r') {
     t = ruleDetail(d.n, d.part == "bank");
-  } else if (d.kind == 'p') {
-    t = soundDetail(d.n);
+  } else if (d.kind == 'd') {
+    const int j = drumJack(s_, d.n);
+    special(Tile::Pick, "jack", "Goes to", j < 0 ? NOTHING : "CV " + std::to_string(j + 1));
+    t.push_back(setting("pad" + std::to_string(d.n + 1) + ".trig", "Recorded from"));
   }
   return t;
 }
 
 std::string Rig::title(const std::string &id) {
   if (isPort(id)) return portTitle(id);
-  if (id == "sm") return "Samples";
   const Id d = parse(id);
   const std::string n = std::to_string(d.n + 1);
   std::string who;
@@ -554,7 +539,7 @@ std::string Rig::title(const std::string &id) {
     case 'g': who = "Gate " + n; break;
     case 'b': who = "Button " + n; break;
     case 'v': who = d.n ? "V/oct B" : "V/oct A"; break;
-    case 'p': who = "Sound " + n; break;
+    case 'd': who = "Drum " + n; break;
     case 'c': who = "Cable to " + moduleName(s_.route(d.n).dst); break;
     default: break;
   }
@@ -585,8 +570,7 @@ std::string Rig::title(const std::string &id) {
     moduleTiles(m, all);
     who = moduleName(m) + ": ";
   } else if (id.rfind("pad", 0) == 0 && m >= 0 && m < NUM_PADS) {
-    all = soundDetail(m);
-    who = std::string(s_.pads[m].file) + ": ";
+    return "Drum " + std::to_string(m + 1) + ": recorded from";
   } else if (id.rfind("mod", 0) == 0) {
     who = "Cable: ";
     all = {setting(id, ends(id, ".cc") ? "CC number" : "Amount")};
@@ -681,7 +665,15 @@ std::vector<Choice> Rig::choices(const std::string &id) {
   const Id d = parse(id);
   std::vector<Choice> r;
   if (isPort(id)) return portChoices(id);
-  if (d.kind == 'p') return soundChoices(d.n);
+  if (d.kind == 'd') {  // the CV jack of a drum
+    const int now = drumJack(s_, d.n);
+    r.push_back({JACK_NOTHING, NOTHING, "", "", now < 0});
+    for (int j = 0; j < NUM_OUT; j++) {
+      const std::string has = jackText(j);
+      r.push_back({j, "CV " + std::to_string(j + 1), j == now || has == NOTHING ? "" : "Now: " + has, "", j == now});
+    }
+    return r;
+  }
   if (d.kind == 'j' && d.part == "mode") {
     const int m = moduleOf(d.n);
     return modes(m >= 0 ? (int)s_.module(m).mode : s_.extra[d.n].jackKind ? -1 : 0);
@@ -703,7 +695,6 @@ std::vector<Choice> Rig::choices(const std::string &id) {
     for (F f : {F::Voice1, F::Voice2, F::Voice3, F::Voice4, F::Seq1, F::Seq2}) r.push_back({(int)f, VOCT_FUNC_NAMES[(int)f], "", "Notes"});
     r.push_back({NEW + (int)OutMode::Wobble, "Wobble", "Its pitch now, unsteady", "Change it"});
     r.push_back({NEW + (int)OutMode::Quantizer, "Quantizer", "Its pitch now, in a scale", "Change it"});
-    r.push_back({(int)F::Samples, "Samples", "", "Other"});
     r.push_back({(int)F::Drift, "Drift hold", "Holds one pitch", "Other"});
     for (int m = 0; m < modules_; m++)
       if (s_.module(m).mode != OutMode::Off) r.push_back({(int)F::Mod1 + m, moduleName(m), "", "Other"});
@@ -753,10 +744,6 @@ std::vector<Choice> Rig::choices(const std::string &id) {
     return r;
   }
   if (fd.names == TRIG_NAMES) return triggers(now, m);
-  if (fd.names == PAD_OUT_NAMES) {
-    for (int k = 0; k < 8; k++) r.push_back({k, k == PAD_OUT_NONE ? NOTHING : PAD_OUT_NAMES[k], "", "", k == now});
-    return r;
-  }
   if (fd.names == RETRIG_NAMES) {  // the same list, one further
     r = triggers(now ? now - 1 : TRIG_NONE, m);
     for (Choice &c : r) c.value++;
@@ -913,13 +900,12 @@ Edits Rig::choose1(const std::string &id, int v) {
     put(modKey(d.n, "amount"), amountOf(s_.module(s_.route(d.n).dst).mode, (ModParam)v).start);  // another unit
   } else if (d.kind == 'r') {
     chooseRule(d.n, d.part, v);
-  } else if (d.kind == 'p') {
-    chooseSound(d.n, v);
+  } else if (d.kind == 'd') {
+    drumTo(d.n, v);
   } else if (isPort(id)) {
     choosePort(id, v);
   } else if (!d.kind) {
     put(id, v);
-    if (id.rfind("pad", 0) == 0 && ends(id, ".out")) soundJacks(v);
   }
   return edits_;
 }

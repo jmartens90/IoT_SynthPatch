@@ -47,7 +47,6 @@
 #include "patchio.h"
 #include "patchpage.h"
 #include "presets.h"
-#include "sampler.h"
 #include "templates.h"
 #include "storage.h"
 #include "tuner.h"
@@ -139,7 +138,7 @@ static void handleSet() {
     if (srv->argName(i) == "plain" || srv->argName(i) == "brief") continue;  // the (empty) body, see below
     if (!patchio::set(s, srv->argName(i).c_str(), srv->arg(i).c_str())) bad += " " + srv->argName(i);
   }
-  patch::mergeLfo(s);
+  patch::upgrade(s);
   joins::tidy(s);
   ui_task::requestPatch(s);
   modified = true;
@@ -1094,12 +1093,6 @@ static void startTemplate() {
   patch::Settings &s = editCopy();
   const std::string name = srv->arg("t").c_str();
   if (!templates::start(s, name)) return srv->send(404, "text/plain", "There is no template with that name");
-  if (name == "Drum sampler") {  // the first 8 sounds of the card, so there is something to hear
-    int pad = 0;
-    for (const std::string &file : sampler::files())
-      if (pad < patch::NUM_PADS && file.size() < patch::SAMPLE_NAME_MAX)
-        strlcpy(s.pads[pad++].file, file.c_str(), patch::SAMPLE_NAME_MAX);
-  }
   modengine::drumRecordCancel();
   ui_task::requestPatch(s);
   modified = true;

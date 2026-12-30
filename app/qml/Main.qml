@@ -7,6 +7,7 @@ ApplicationWindow {
     id: win
     property bool dark: false
     property int page: 0
+    function showSteps(drums) { seq.drums = drums; page = 3 }
     property bool linking: false   // the page about the connection is open
     // The colours of the module's own web page
     readonly property color cBg: dark ? "#141311" : "#f4f1ea"

@@ -35,8 +35,12 @@ constexpr Template LIST[] = {
     {"Sequencer voice", "Sequencer 1 plays V/oct A, with an envelope on CV 1.",
      "voct.a=5\n"
      "out1.mode=3\nout1.gate=12\nout1.attack_ms=2\nout1.decay_ms=180\nout1.sustain=0.3\nout1.release_ms=80\nout1.jack=0\n"},
-    {"Drum sampler", "GATE 1 to 8 each play a sample from the SD card, out of V/oct B. Put that in your mixer.",
-     "voct.b=4\npad1.out=1\npad2.out=1\npad3.out=1\npad4.out=1\npad5.out=1\npad6.out=1\npad7.out=1\npad8.out=1\n"},
+    {"Drum sequencer", "Eight drums as gates on CV 1 to 8, for your drum modules. Click the steps on or off.",
+     "drum.on=1\ndrum.steps=16\n"
+     "drum.1=x...x...x...x...\ndrum.2=....x.......x...\ndrum.3=x.x.x.x.x.x.x.x.\ndrum.4=..............x.\n"
+     "drum.5=............x...\ndrum.6=.......x......x.\ndrum.7=...x..x....x....\ndrum.8=x...............\n"
+     "out1.jackkind=1\nout1.jacksrc=54\nout2.jackkind=1\nout2.jacksrc=55\nout3.jackkind=1\nout3.jacksrc=56\nout4.jackkind=1\nout4.jacksrc=57\n"
+     "out5.jackkind=1\nout5.jacksrc=58\nout6.jackkind=1\nout6.jacksrc=59\nout7.jackkind=1\nout7.jacksrc=60\nout8.jackkind=1\nout8.jacksrc=61\n"},
     {"Rhythm", "Two rhythms on CV 1 and CV 2, and the clock on CV 5. For drum modules.",
      "out1.mode=11\nout1.gate=62\nout1.div=14\nout1.steps=16\nout1.hits=4\nout1.jack=0\n"
      "out2.mode=11\nout2.gate=62\nout2.div=14\nout2.steps=16\nout2.hits=7\nout2.rotate=2\nout2.jack=1\n"
@@ -69,10 +73,8 @@ inline void clear(patch::Settings &s) {
   for (auto &m : s.more) m = ModuleCfg{}, m.rhythm.inB = TRIG_NONE;
   for (int i = 0; i < NUM_PADS; i++) {
     s.pads[i] = fresh->pads[i];
-    s.padFx[i] = fresh->padFx[i];
   }
   s.voct[0] = s.voct[1] = VoctFunc::Drift;  // = nothing patched
-  s.dist = DistCfg{};
   s.gatein.clock = s.gatein.reset = s.gatein.run = 0;
   s.seqPort[0] = s.seqPort[1] = SeqPortCfg{};
   for (auto &b : s.seqBank) b.next = b.prev = TRIG_NONE;

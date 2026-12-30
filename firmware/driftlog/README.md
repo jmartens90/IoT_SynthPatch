@@ -130,7 +130,7 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
   Turn = next output, push = its settings.
 - **Oscillator monitor**: see v3.41 below.
 - **Menu** (v3.36, 7 lines): Start / Stop, Patches, and five folders:
-  *Sequencers* (sequencer 1 and 2, drum sequencer, samples), *MIDI and clock* (MIDI, clock, key / scale),
+  *Sequencers* (sequencer 1 and 2, drum sequencer), *MIDI and clock* (MIDI, clock, key / scale),
   *Controls* (buttons, gate inputs), *Tuning* (tuner, VCO calibration, piano sweep, pitch hold, and
   *V/oct setup*: SW3 switch, 0 V notes, octaves) and *System* (screen, WiFi, QR code, info).
 - **CVn** (push on home): mode and its settings, the gate first:
@@ -216,7 +216,7 @@ Envelope times are in ms (screen and web), sustain is a %.
 
 ## More than one cable into an input (v3.58)
 
-Every trigger input (trigger, restart and A/B of a module, a sample pad, the inputs of the sequencers and of the
+Every trigger input (trigger, restart and A/B of a module, the inputs of the sequencers and of the
 clock) takes more than one cable. Each of them fires it, also when another one is still on, so you don't need an OR
 module for that. There is room for 12 extra cables in a patch. V/oct and CV jacks still take one cable. See
 `include/joins.h`.
@@ -402,17 +402,7 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
 - **Quantizer**: the voltage in its input goes to the nearest note of a scale. Its output also fits a V/oct jack.
 - A CC, gate, clock or pitch can go **straight to a CV jack**, without using a module. In the
   rack a CV jack can also copy a V/oct jack.
-- The modules are in five groups: Sources, Modulation, Rhythm, Sound, Utilities.
-
-## v3.39: samples on a CV jack, and a distortion
-
-- The samples and the sample players can go to V/oct A, V/oct B and **one CV jack** (12 bit, around 0 V, or
-  around 5 V on the 0..10 V jacks 1, 2, 5 and 6). Drag their out to the jack; on the module: Samples >
-  CV jack for samples. One CV jack at a time: every 50 us slot on the SPI bus has room for one extra frame
-  (`include/dacstream.h`).
-- **Distortion** (`include/distort.h`, group Sound): Soft, Hard, Fold or Crush, with drive, mix and level and an
-  input for the drive. The pads you patch into it go out through it. It works on the samples only, not on
-  the audio inputs.
+- The modules are in four groups: Sources, Modulation, Rhythm, Utilities.
 
 ## v3.40: Wobble
 
@@ -433,7 +423,7 @@ narrow sidebar. Notes in the sequencer grid are solid black blocks, the playing 
   | | Two oscillators | Mono + drums | Tuning |
   |---|---|---|---|
   | V/oct A | oscillator 1 | oscillator | oscillator 1 |
-  | V/oct B | oscillator 2 | mixer (samples) | oscillator 2 |
+  | V/oct B | oscillator 2 | | oscillator 2 |
   | CV 1, 2 | VCA 1, 2 | CV 1: VCA | |
   | CV 3, 4 | FM of oscillator 1, 2 | | |
   | CV 5 | filter cutoff | | |
@@ -492,7 +482,7 @@ and every new key starts it again. `/api/status` shows run_in, keys and pedal un
 Old patches keep their sound: a free LFO gets trigger None when it is loaded.
 
 **v3.46:** a Noise module on a V/oct or CV jack now plays at 20 kHz (sound up to 10 kHz) instead of 1000 values per second.
-One CV jack at a time, and not while another CV jack plays samples. Into another module it is still a random voltage.
+One CV jack at a time. Into another module it is still a random voltage.
 
 **v3.47:** multi-octave drift test (Menu > Tuning, or the Tools tab of the web page). Every 5 minutes both oscillators play
 C4 C2 C3 C4 C5 C6 C7 C4 with raw voltages (C4 = 0 V, SW3 at -5..+5 V), to see if temperature also changes the octave width.
@@ -547,7 +537,7 @@ buttons *Undo* (also Ctrl+Z) and *Clear*, and templates to start from (`include/
 direction), so the app can count along by itself between two answers.
 
 **v3.56:** the log for the phone app: `GET /api/log?from=<unix time>` gives one line per minute, at most 6 hours per answer, and the time
-where the next question starts (`include/logpart.h`). That one, `GET /api/samples` and `POST /api/samples/play` are allowed over Bluetooth.
+where the next question starts (`include/logpart.h`). It is allowed over Bluetooth.
 
 **v3.56.1:** the wave and the envelope on the CV pages are 3 pixels thick instead of 1.
 
@@ -659,3 +649,14 @@ oscillator was turned after the 88-key table was made.
   - Files: `/multi/<start>.adp`, 2 KB per round. `/adaptive.csv?session=` = `adaptive_warmup_<date>.csv`, `/adaptive_models.csv?session=` =
     `adaptive_models_<date>.csv` (everything that ends in `_sim_ct` is calculated), `/temperature.csv?session=`.
   - Code: include/adaptive.h (tools/test_adaptive.cpp), include/adaptsim.h (tools/test_adaptsim.cpp), src/octdrift.cpp, src/models.cpp.
+
+**v3.65:** simpler. The samples, the sample players and their distortion are gone; the drum sequencer stays and gives gates.
+  - Drums: two clicks left from CV 1 on the home screen (Live is in between). A grid of 8 drums, 16 steps per screen. Push = edit: turn = step,
+    push = hit on or off, hold = next drum, back = ready. Hold on the page = its settings, with a CV jack per drum (*Outputs*). On the web page: Drum
+    sequencer, a jack under the name of each drum, or *Drums 1-8 to CV 1-8*. A drum is a gate, so it can also trigger a module.
+  - Live: the page left of CV 1. It shows the 8 CVs, GATE 1-8 and the 8 buttons with what they do, lit while they are on, and in words what the
+    last one you pressed did. On the CV pages two rows of small lights show the same.
+  - While you play, nothing is written to the flash: writing stops both cores for 20 to 45 ms, which you can hear. The log waits in memory (at most
+    an hour) until the outputs are still. Before, it only waited for samples.
+  - A patch with samples from an older version still loads; those jacks are silent. The files on the SD card are not touched.
+  - Code: `drumJack()` and `upgrade()` in include/patch.h, `music()` in src/voct.cpp, src/noiseout.cpp (the sound of a Noise module).

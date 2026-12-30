@@ -7,7 +7,7 @@
 //   "va" "vb"   V/oct A and B      "c5"        internal cable 5
 //   "m3.mode"   what module 3 does "m3.to"     where it goes      "g2.starts" what gate 2 starts
 //   Module numbers are only in here, never on the screen: there a module is called after the jack it plays.
-//   "sm" "p4"   the samples, sound 4  "in:seq.run" "out:j2"   an end of a cable (rig_ports.cpp)
+//   "d4"        drum 4  "in:seq.run" "out:j2"   an end of a cable (rig_ports.cpp)
 //   "out3.rate" any other id is a setting of the firmware itself (patchio.h)
 //
 // The page asks for the tiles of a page (grid, detail), and when you tap one for its choices or its number.
@@ -69,8 +69,8 @@ struct Number {
 // The ids of its blocks:
 //   "g3" "j3" "va" "t32" "t33"   the jacks of the panel: gate in, CV out, V/oct, audio in L and R
 //   "m3"                         one of the 16 modules (8 before firmware 3.60)
-//   "k1".."k4"  a MIDI voice     "q1" "q2"  a sequencer     "b3"  a button     "sm"  the samples
-//   "t80"       another trigger, by its number in patch.h (a clock)
+//   "k1".."k4"  a MIDI voice     "q1" "q2"  a sequencer     "b3"  a button
+//   "t80"       another trigger, by its number in patch.h (a clock, a drum)
 //   "s10"       another value, by its ModSrc (the mod wheel)
 struct Node {
   std::string id, title, sub, tint, curve;
@@ -149,10 +149,14 @@ class Rig {
   bool loadRule(int i, const std::string &text);
   void setBay(std::vector<std::string> names) { bay_ = std::move(names); }  // for "go to patch 2"
 
-  // ---- the samples: 8 sounds from the SD card
-  void setSounds(std::vector<std::string> files, std::vector<std::string> states);  // what is on the card; "ok" or a problem per pad
-  Edits putSound(int pad, const std::string &file);  // "" = take it out
-  int freePad() const;                               // -1 = all 8 are in use
+  // ---- the drum sequencer: 8 patterns of 8 drums. A drum is a gate: it goes to a CV jack or into a module
+  int drumSteps(int pattern) { return std::max<int>(1, patch::patSteps(s_, pattern)); }
+  bool drumHit(int pattern, int drum, int step);
+  bool drumEmpty(int pattern) { return patch::patEmpty(s_, pattern); }
+  static std::string drumStepsKey(int pattern);  // "drum.steps" or "pat3.steps"
+  Edits flipHit(int pattern, int drum, int step);
+  Edits clearDrums(int pattern);
+  Edits drumsOut();  // drum 1..8 to CV 1..8
 
   patch::Settings &settings() { return s_; }
 
@@ -219,12 +223,7 @@ class Rig {
   void choosePort(const std::string &id, int v);
   std::string portTitle(const std::string &id);
 
-  std::vector<Tile> soundTiles(), soundDetail(int pad);
-  std::vector<Choice> soundChoices(int pad) const;
-  void chooseSound(int pad, int v);
-  void setSound(int pad, const std::string &file);
-  void soundJacks(int out);
-  void soundsOut();  // (rig_board.cpp)
+  void drumTo(int drum, int jack);  // JACK_NOTHING = to no jack
 
   patch::Settings s_;
   std::set<std::string> loose_;
@@ -237,7 +236,6 @@ class Rig {
   switcher::Rule rules_[switcher::RULES];
   std::vector<std::string> bay_;
   std::vector<Step> clip_;  // the copied bank
-  std::vector<std::string> sounds_, soundStates_;
 };
 
 }  // namespace rig

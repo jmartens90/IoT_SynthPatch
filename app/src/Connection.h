@@ -23,7 +23,6 @@ class Connection : public Link {
   void start() override;
   void send(const QByteArray &bytes) override;
   void sendSecret(const QByteArray &bytes) override;
-  void upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) override;
   bool needsCode() const override { return link_ && link_->needsCode(); }
 
  signals:

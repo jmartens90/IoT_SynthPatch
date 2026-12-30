@@ -112,6 +112,47 @@ std::vector<Tile> Rig::seqTiles(int q) {
   return t;
 }
 
+// ---------------------------------------------------------------- the drums
+// "drum.4" is drum 4 in pattern 1, "pat3.4" the same drum in pattern 3
+static std::string hitsKey(int p, int drum) { return (p ? "pat" + std::to_string(p + 1) : "drum") + "." + std::to_string(drum + 1); }
+std::string Rig::drumStepsKey(int p) { return p ? "pat" + std::to_string(p + 1) + ".steps" : "drum.steps"; }
+
+// Each step is one bit
+bool Rig::drumHit(int p, int drum, int i) {
+  return drum >= 0 && drum < NUM_PADS && i >= 0 && i < DRUM_STEPS && (patHits(s_, p)[drum][i / 8] >> (i % 8) & 1);
+}
+Edits Rig::flipHit(int p, int drum, int i) {
+  edits_.clear(), problem_.clear();
+  if (p < 0 || p >= DRUM_PATTERNS || drum < 0 || drum >= NUM_PADS || i < 0 || i >= DRUM_STEPS) return {};
+  patHits(s_, p)[drum][i / 8] ^= 1 << (i % 8);
+  putText(hitsKey(p, drum));
+  if (!s_.drum.on) put("drum.on", 1);
+  return edits_;
+}
+Edits Rig::clearDrums(int p) {
+  edits_.clear();
+  if (p < 0 || p >= DRUM_PATTERNS) return {};
+  for (int d = 0; d < NUM_PADS; d++) {
+    for (uint8_t &b : patHits(s_, p)[d]) b = 0;
+    putText(hitsKey(p, d));
+  }
+  return edits_;
+}
+void Rig::drumTo(int drum, int jack) {
+  const int was = drumJack(s_, drum);
+  auto key = [](int j, const char *part) { return "out" + std::to_string(j + 1) + "." + part; };
+  if (was == jack) return;
+  if (was >= 0) put(key(was, "jackkind"), 0), put(key(was, "jack"), JACK_NOTHING);
+  if (jack < 0 || jack >= NUM_OUT) return;
+  put(key(jack, "jackkind"), (int)JackKind::Gate), put(key(jack, "jacksrc"), TRIG_DSEQ1 + drum);
+  if (!s_.drum.on) put("drum.on", 1);
+}
+Edits Rig::drumsOut() {
+  edits_.clear();
+  for (int d = 0; d < NUM_PADS; d++) drumTo(d, d);
+  return edits_;
+}
+
 // ---------------------------------------------------------------- rules
 using switcher::Rule;
 using switcher::Source;

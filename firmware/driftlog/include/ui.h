@@ -40,8 +40,9 @@ struct UiLive {
   float phase[patch::NUM_MODULES] = {};  // LFO phase 0..1
   uint8_t stage[patch::NUM_MODULES] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
   float hz[patch::NUM_MODULES] = {};       // LFO rate now
-  uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
-  uint8_t padsOn = 0;    // v3.23: bit n = sample pad n sounds now
+  uint16_t trig = 0;     // bit n = module n is triggered
+  uint8_t gates = 0, mutes = 0;        // bit n = output / gate n
+  uint8_t buttons = 0, drumOut = 0;    // v3.65: bit n = button n is on / drum n is high
   bool voiceGate[4] = {};
   uint8_t voiceNote[4] = {60, 60, 60, 60}, voiceVel[4] = {};
   uint8_t voices = 2, modWheel = 0;
@@ -158,8 +159,6 @@ class UiHost {
   virtual void octStop() = 0;
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
-  virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
-  virtual void samplePlay(int pad) = 0;                // try a pad, 0..7
   virtual bool seqRunning() = 0;                       // v3.29: the clock runs
   virtual void seqRun(bool on) = 0;
   virtual void drumRecord() = 0;                       // v3.25: the drum Record button
@@ -396,7 +395,8 @@ class Ui {
   Page *octPage() const { return oct_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
-  Page *samplesPage() const { return samples_; }
+  Page *drumPage() const { return drums_; }
+  Page *controlsPage() const { return controls_; }
   Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
@@ -412,7 +412,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *drums_ = nullptr, *controls_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
        *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr, *quick_ = nullptr, *warm_ = nullptr, *adapt_ = nullptr;
   Page *outPages_[patch::NUM_MODULES] = {};
 };

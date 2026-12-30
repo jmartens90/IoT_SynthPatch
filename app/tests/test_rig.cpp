@@ -296,19 +296,16 @@ int main() {
   for (const char *g : {"g1", "g2", "g3", "g4"}) CHECK(ok(r.connect(g, "q1")));
   CHECK(s.seqPort[0].run == 0 && s.seqPort[0].reset == 1 && cab("g3", "q1") == "join1.src" && cab("g4", "q1") == "join2.src");
   CHECK(ok(r.remove("q1")) && !s.join[0].to && !s.join[1].to && s.seqPort[0].run == TRIG_NONE);
-  // ---- the sounds
+  // ---- the drums: gates to a CV jack or a module
   empty("Empty");
-  r.setSounds({"kick", "snare 2"}, {"ok", "not enough memory"});
-  CHECK(r.detail("sm").size() == 8 && r.detail("sm")[0].value == "Empty" && r.choices("p1.file").size() == 3 && r.freePad() == 0);
-  CHECK(ok(r.choose("p1.file", 1)) && !std::strcmp(s.pads[0].file, "kick") && s.voct[0] == VoctFunc::Samples && r.freePad() == 1);
-  CHECK(pick("p2.file", "snare 2") && r.detail("sm")[1].sub == "not enough memory" && r.detail("p2").size() == 10 && has("sm"));
-  CHECK(ok(r.connect("sm", "j8")) && s.extra[7].jackKind == (uint8_t)JackKind::Samples && s.pads[1].out == 5);
-  CHECK(ok(r.connect("sm", "j7")) && s.extra[7].jackKind == 0 && audioJack(s) == 6 && cab("sm", "j7") == "j7");
-  CHECK(pick("pad2.out", "V/oct B") && s.voct[1] == VoctFunc::Samples && s.pads[1].out == 1);
-  CHECK(shows("sm", "From Gate 2", "2 snare 2: Play it") && ok(r.choose("in:pad2.trig", 14)) && s.padFx[1].src[PAD_IN_DRIVE] == (uint8_t)ModSrc::Gate2);
-  CHECK(r.number("pad2.decay").text == "Whole sound" && r.number("pad2.semis").title == "snare 2: Pitch");
-  CHECK(ok(r.putSound(2, "from my phone")) && r.choices("p3.file")[1].value == -1 && r.choices("p3.file")[1].on);
-  CHECK(ok(r.choose("p1.file", 0)) && !s.pads[0].file[0] && r.freePad() == 0);
+  CHECK(ok(r.add("drum")) && s.drum.on && has("t54") && ok(r.connect("t54", "j3")) && drumJack(s, 0) == 2 && r.detail("d1")[0].value == "CV 3");
+  CHECK(r.choices("d1.jack").size() == 9 && pick("d1.jack", "CV 5") && drumJack(s, 0) == 4 && s.extra[2].jackKind == 0);
+  CHECK(pick("d1.jack", "Nothing") && drumJack(s, 0) == -1);
+  CHECK(ok(r.flipHit(0, 1, 9)) && r.drumHit(0, 1, 9) && s.drum.hit[1][1] == 2 && ok(r.flipHit(0, 1, 9)) && r.drumEmpty(0));
+  CHECK(ok(r.flipHit(2, 7, 63)) && r.drumHit(2, 7, 63) && !r.drumEmpty(2) && r.drumStepsKey(2) == "pat3.steps");
+  CHECK(r.flipHit(0, 8, 0).empty() && r.flipHit(8, 0, 0).empty() && !r.drumHit(0, 0, 64));
+  CHECK(ok(r.clearDrums(2)) && r.drumEmpty(2) && ok(r.drumsOut()) && drumJack(s, 7) == 7 && cab("t61", "j8") == "j8");
+  CHECK(pick("pad3.trig", "Gate 6") && s.pads[2].trigger == 5 && r.title("pad3.trig") == "Drum 3: recorded from");
   // every template and every ready patch: each cable has two ends, and pulling all of them out works
   auto board = [&](const char *name) {
     const auto n = r.nodes();
@@ -333,7 +330,7 @@ int main() {
   };
   for (const auto &t : templates::LIST) {
     empty(t.name), board(t.name);
-    CHECK(!*t.text == r.cables().empty() || !std::strcmp(t.name, "Drum sampler"));
+    CHECK(!*t.text == r.cables().empty() || !std::strcmp(t.name, "Drum sequencer"));
   }
   for (const auto &p : presets::LIST) {
     loadPreset(module, p.text), r.setLoose({}), r.clear();

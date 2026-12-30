@@ -5,8 +5,6 @@
 //   "in:seq.run"   what this cable does in the block it goes into:  Run, Reset, Next bank...
 //   "out:j2"       what it takes out of the block it comes from:    the gate or the pitch
 // The rest of the id is the id of the cable, see cables().
-//
-// The second half of this file is about the 8 sounds of the Samples block: "p1".."p8".
 #include <algorithm>
 
 #include "rig.h"
@@ -18,7 +16,6 @@ namespace rig {
 
 static std::string outKey(int m, const char *part) { return "out" + std::to_string(m + 1) + "." + part; }
 static std::string modKey(int c, const char *part) { return "mod" + std::to_string(c + 1) + "." + part; }
-static std::string padKey(int p, const char *part) { return "pad" + std::to_string(p + 1) + "." + part; }
 
 // The places of a sequencer where a trigger can go in
 struct Way {
@@ -87,15 +84,6 @@ std::vector<Choice> Rig::inChoices(const Cable &c) {
     const Id d = parse(c.id);
     if (s.src)
       for (ModParam p : paramsOf(mode)) r.push_back({PARAM + (int)p, paramName(mode, p), "Moves it up and down", "", d.kind == 'c' && s_.route(d.n).param == p});
-  } else if (c.to == "sm") {  // value = 10 x pad + 0: plays it, 1..4: moves one of its settings
-    static const char *const NAMES[] = {"Play it", "Pitch", "Length", "Decay", "Distortion"};
-    for (int p = 0; p < NUM_PADS; p++) {
-      if (!s_.pads[p].file[0]) continue;
-      const std::string group = std::to_string(p + 1) + " " + s_.pads[p].file;
-      if (s.trig != TRIG_NONE) r.push_back({p * 10, NAMES[0], "", group, at == padKey(p, "trig")});
-      for (int n = 0; s.src && n < PAD_INS; n++)
-        r.push_back({p * 10 + 1 + n, NAMES[1 + n], "Moves it up and down", group, c.id == padKey(p, PAD_IN_KEYS[n]) + "_in"});
-    }
   }
   return r;
 }
@@ -141,14 +129,6 @@ void Rig::chooseIn(const Cable &c, int v) {
     if (mode == OutMode::SampleHold && s_.route(d.n).param == ModParam::Offset && s_.module(m).depth == 0) put(outKey(m, "depth"), 2.5);
     if (mode == OutMode::SampleHold && p == ModParam::Offset) put(outKey(m, "depth"), 0);
     put(modKey(d.n, "param"), (int)p), put(modKey(d.n, "amount"), amountOf(mode, p).start);
-  } else if (c.to == "sm") {
-    const int p = v / 10, n = v % 10 - 1;
-    if (v < 0 || p >= NUM_PADS || n >= PAD_INS) return;
-    if (n < 0) return trigger(padKey(p, "trig"));
-    const std::string key = padKey(p, PAD_IN_KEYS[n]) + "_in";
-    if (key == c.id) return;
-    drop(c.id);
-    put(key, s.src);
   }
 }
 
@@ -158,7 +138,7 @@ std::vector<Choice> Rig::outChoices(const Cable &c) {
   const char from = c.from[0];
   const Id d = parse(c.id);
   const Signal s = carries(c);
-  if (d.kind == 'v') return {{0, c.from == "sm" ? "Sound" : "Pitch", "", "", true}};
+  if (d.kind == 'v') return {{0, "Pitch", "", "", true}};
   if (from == 'm') {
     const int m = numOf(c.from) - 1;
     const uint8_t can = outputChoices(s_.module(m).mode);
@@ -239,7 +219,7 @@ std::vector<Tile> Rig::ports(const std::string &id, bool cable) {
     x.tint = c.tint;
     x.value = c.tint == "clk" ? "Gate" : "Voltage";
     for (const Choice &o : use)
-      if (o.on) x.value = c.to == "sm" && o.group[0] ? o.group + ": " + o.text : o.text;
+      if (o.on) x.value = o.text;
     t.push_back(x);
   };
   std::vector<Cable> all = cables();
@@ -278,88 +258,6 @@ void Rig::choosePort(const std::string &id, int v) {
   if (c.from[0] != 'm') loose_.insert(c.from);
   if (isIn(id)) chooseIn(c, v);
   else chooseOut(c, v);
-}
-
-// ---------------------------------------------------------------- the sounds
-void Rig::setSounds(std::vector<std::string> files, std::vector<std::string> states) {
-  sounds_ = std::move(files);
-  soundStates_ = std::move(states);
-}
-int Rig::freePad() const {
-  for (int p = 0; p < NUM_PADS; p++)
-    if (!s_.pads[p].file[0]) return p;
-  return -1;
-}
-
-std::vector<Tile> Rig::soundTiles() {
-  std::vector<Tile> t;
-  for (int p = 0; p < NUM_PADS; p++) {
-    const SampleCfg &c = s_.pads[p];
-    Tile x;
-    x.id = mid('p', p);
-    x.title = "Sound " + std::to_string(p + 1);
-    x.on = c.file[0] != 0;
-    x.value = x.on ? c.file : "Empty";
-    const std::string state = p < (int)soundStates_.size() ? soundStates_[p] : "";
-    if (x.on) x.sub = !state.empty() && state != "ok" ? state : c.trigger == TRIG_NONE ? "No trigger" : trigName(c.trigger);
-    if (!x.on) x.then = x.id + ".file";
-    t.push_back(x);
-  }
-  return t;
-}
-std::vector<Tile> Rig::soundDetail(int p) {
-  std::vector<Tile> t;
-  Tile x;
-  x.kind = Tile::Pick, x.id = mid('p', p, "file"), x.title = "Sound", x.value = s_.pads[p].file[0] ? s_.pads[p].file : NOTHING;
-  t.push_back(x);
-  if (!s_.pads[p].file[0]) return t;
-  static constexpr const char *REST[][2] = {{"trig", "Starts with"}, {"out", "Plays on"}, {"level", "Level"}, {"semis", "Pitch"},
-                                            {"stretch", "Length"}, {"attack", "Attack"}, {"decay", "Decay"}, {"drive", "Distortion"}, {"keep", "Pitch keeps the length"}};
-  for (const auto &r : REST) t.push_back(setting(padKey(p, r[0]), r[1]));
-  return t;
-}
-// Which sounds there are. The one in use is always in the list, also when it is not on the card any more
-std::vector<Choice> Rig::soundChoices(int p) const {
-  const std::string now = s_.pads[p].file;
-  std::vector<Choice> r = {{0, NOTHING, "", "", now.empty()}};
-  bool found = now.empty();
-  for (size_t i = 0; i < sounds_.size(); i++) {
-    r.push_back({(int)i + 1, sounds_[i], "", "", sounds_[i] == now});
-    found = found || sounds_[i] == now;
-  }
-  if (!found) r.insert(r.begin() + 1, {-1, now, "Not on the card", "", true});
-  return r;
-}
-
-// A sound needs a jack to come out of. out = PAD_OUT_NAMES
-void Rig::soundJacks(int out) {
-  const uint8_t to = padOutMask(out);
-  if (to & 1) put("voct.a", (int)VoctFunc::Samples);
-  if (to & 2) put("voct.b", (int)VoctFunc::Samples);
-  if (!(to & 4) || audioJack(s_) >= 0) return;
-  // an empty CV jack, first the ones that go below 0 V: sound goes both ways
-  for (int j : {7, 6, 3, 2, 5, 4, 1, 0})
-    if (jackText(j) == NOTHING) {
-      put(outKey(j, "jackkind"), (int)JackKind::Samples);
-      return;
-    }
-  problem_ = "No CV jack is free. Pull a cable out of one first";
-}
-void Rig::chooseSound(int p, int v) {
-  if (v < 0 || v > (int)sounds_.size()) return;
-  setSound(p, v ? sounds_[v - 1] : "");
-}
-void Rig::setSound(int p, const std::string &file) {
-  const std::string key = padKey(p, "file");
-  if (file == s_.pads[p].file || !patchio::set(s_, key, file)) return;
-  edits_.push_back({key, file});
-  if (file.empty()) loose_.insert("sm");
-  else soundJacks(s_.pads[p].out);
-}
-Edits Rig::putSound(int p, const std::string &file) {
-  edits_.clear(), problem_.clear();
-  if (p >= 0 && p < NUM_PADS) setSound(p, file);
-  return edits_;
 }
 
 }  // namespace rig

@@ -21,7 +21,6 @@ class BleLink : public Link {
   ~BleLink() override;
   void send(const QByteArray &bytes) override;
   void sendSecret(const QByteArray &bytes) override;  // the phone pairs with the module first, if it hasn't yet
-  void upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) override;
 
  private:
   void scan();

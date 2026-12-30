@@ -6,6 +6,7 @@
 
 #include <Preferences.h>
 #include <SPI.h>
+#include <atomic>
 #include <esp_heap_caps.h>
 #include <esp_rom_gpio.h>
 #include <hal/dma_types.h>
@@ -141,7 +142,7 @@ void begin() {
 }
 
 // ---------------------------------------------------------------- audio on the V/oct jacks (v3.24)
-// While a jack is set to Samples, the whole DAC bus is played by hardware (why and how the bytes
+// While a jack plays noise (a Noise module), the whole DAC bus is played by hardware (why and how the bytes
 // look: dacstream.h). The LCD port sends a ring of 11 blocks x 16 samples = 8.8 ms from memory to
 // the bus pins, round and round, without the processor. All we have to do is keep refilling the
 // blocks that were sent. So a busy moment of up to ~8 ms is no problem, and a CV jump can no
@@ -324,6 +325,12 @@ const char *audioWhy() { return why; }
 static volatile int loadNow = 0, loadPeak = 0;
 int audioLoad() { return loadNow; }
 int audioLoadPeak() { return streaming ? loadPeak : 0; }
+static std::atomic<uint32_t> musicAt{0};  // millis(), 0 = never
+void music() { musicAt.store(millis() | 1, std::memory_order_relaxed); }
+uint32_t musicQuietMs() {
+  const uint32_t at = musicAt.load(std::memory_order_relaxed);
+  return at ? millis() - at : UINT32_MAX;
+}
 uint32_t audioQuietMs() { return streaming && soundMs ? millis() - soundMs : UINT32_MAX; }
 
 static void synthLoop(void *) {

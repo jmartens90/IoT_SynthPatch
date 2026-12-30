@@ -184,33 +184,17 @@ int main(int argc, char **argv) {
       CHECK(m.ports("g4", false)[0].toMap()["value"] == "Run");
     }
 
-    // sounds: one from the card, one from the phone
+    // the drum grid goes there and back
     {
-      m.readSounds();
-      CHECK(until([&] { return m.choices("p1.file").size() == 9; }));
-      CHECK(m.choose("p1.file", 1) && m.detail("sm")[0].toMap()["value"] == "kick");
-      const QString file = QDir(dir.path()).filePath("Kick.wav");
-      Sound s;
-      s.rate = 48000;
-      for (int i = 0; i < 48000; i++) s.mono.push_back(i < 9600 ? 0 : 0.2f * std::sin(i * 0.05f) * std::exp(-i / 20000.0f));
-      const std::string wav = toCard(s);
-      CHECK(wav.size() > 32000 && wav.size() < 32200);  // the 0.2 s of silence is gone, 0.8 s x 20 kHz x 2 bytes stay
-      const Sound back = readWav(reinterpret_cast<const uint8_t *>(wav.data()), wav.size());
-      CHECK(back.rate == 20000 && *std::max_element(back.mono.begin(), back.mono.end()) > 0.9f && std::fabs(back.mono.back()) < 0.001f);
-      s.mono.assign(48000 * 9, 0.5f);
-      CHECK(toCard(s).size() == 44 + 4 * 20000 * 2);  // normally at most 4 s
-      s.mono.assign(100, 0);
-      CHECK(toCard(s).empty() && toCard(Sound()).empty() && !readWav(nullptr, 0).rate);
-      QFile f(file);
-      CHECK(f.open(QIODevice::WriteOnly) && f.write(wav.data(), qint64(wav.size())) > 0);
-      f.close();
-      m.addSound(QUrl::fromLocalFile(file), -1);
-      CHECK(m.sending() && until([&] { return !m.sending() && m.choices("p1.file").size() == 10; }));
-      CHECK(m.detail("sm")[1].toMap()["value"] == "Kick 2");  // the card sees no capitals, so not over "kick"
-      said.clear();
-      m.addSound(QUrl::fromLocalFile(QCoreApplication::applicationFilePath()), 3);
-      CHECK(until([&] { return said.contains("can't read"); }) && !m.sending());
-      m.playSound(0);
+      m.flipHit(1, 2, 3);
+      m.drumsOut();
+      m.savePatch("Drums");
+      CHECK(until([&] { return m.active() == "Drums"; }));
+      load("Round Bass");
+      CHECK(until([&] { return m.active() == "Round Bass" && m.drumEmpty(1); }));
+      load("Drums");
+      CHECK(until([&] { return m.active() == "Drums" && m.drumGrid(1)[2].toList()[3].toBool() && m.drumJacks()[7].toInt() == 8; }));
+      CHECK(m.drumGrid(1).size() == 8 && m.drumGrid(1)[0].toList().size() == 16);
     }
 
     // the log on the phone

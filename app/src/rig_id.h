@@ -26,7 +26,7 @@ inline Id parse(const std::string &id) {
   if (head == "va" || head == "vb") {
     r.kind = 'v';
     r.n = head[1] - 'a';
-  } else if (head.size() >= 2 && head.size() <= 3 && std::string("jmgbcrp").find(head[0]) != std::string::npos) {
+  } else if (head.size() >= 2 && head.size() <= 3 && std::string("jmgbcrd").find(head[0]) != std::string::npos) {
     int n = 0;
     for (size_t i = 1; i < head.size(); i++) n = head[i] >= '0' && head[i] <= '9' ? n * 10 + head[i] - '0' : 1000;
     if (n >= 1 && n <= (head[0] == 'm' ? patch::NUM_MODULES : head[0] == 'c' ? patch::NUM_MODS : 8)) r.kind = head[0], r.n = n - 1;
@@ -64,6 +64,7 @@ struct Amount {
   double max, start;
 };
 Amount amountOf(patch::OutMode m, patch::ModParam p);
+inline bool isDrum(int trig) { return trig >= patch::TRIG_DSEQ1 && trig < patch::TRIG_DSEQ1 + patch::NUM_PADS; }
 bool isPort(const std::string &id);  // "in:..." or "out:...", an end of a cable (rig_ports.cpp)
 
 }  // namespace rig

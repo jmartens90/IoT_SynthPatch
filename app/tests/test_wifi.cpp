@@ -12,7 +12,6 @@
 #include "DemoLink.h"
 #include "Module.h"
 #include "WifiLink.h"
-#include "upload.h"
 
 static int checks = 0, wrong = 0;
 #define CHECK(c) (checks++, (c) ? 0 : (wrong++, std::printf("line %d: %s\n", __LINE__, #c)))
@@ -30,20 +29,12 @@ class Server : public QTcpServer {
  public:
   bool isModule = true;
   QList<QByteArray> asked;
-  QByteArray file;  // the last upload
   Server() : demo_(nullptr, false) {
     connect(this, &QTcpServer::newConnection, this, [this] {
       while (QTcpSocket *s = nextPendingConnection()) {
         connect(s, &QTcpSocket::readyRead, this, [this, s] {
           const QByteArray head = s->peek(8000);
           if (!head.contains("\r\n\r\n")) return;
-          if (head.startsWith("POST /api/samples/upload")) {  // wait for all of it
-            const qint64 size = head.mid(head.toLower().indexOf("content-length:") + 15).split('\r')[0].trimmed().toLongLong();
-            if (s->bytesAvailable() < head.indexOf("\r\n\r\n") + 4 + size) return;
-            file = s->readAll();
-            asked << file.split('\r')[0];
-            return reply(s, 200, "ok");
-          }
           const QList<QByteArray> first = s->readAll().split('\r').first().split(' ');
           asked << first[0] + ' ' + first[1];
           if (!isModule) return reply(s, 200, "<html>a printer</html>");
@@ -106,13 +97,6 @@ int main(int argc, char **argv) {
     QObject::connect(&m, &Module::wifiAdded, [&] { added = true; });
     m.addWifi("My net", "pass & word");
     CHECK(until([&] { return added; }) && server.asked.contains("POST /api/wifi/add?ssid=My%20net&pass=pass%20%26%20word"));
-
-    int answer = -1;
-    c.upload("", "a sound", "RIFF" + QByteArray(150000, 'x'), [&](int status, const QByteArray &) { answer = status; });
-    CHECK(until([&] { return answer == 200; }) && server.asked.last().startsWith("POST /api/samples/upload?name=a%20sound "));
-    CHECK(server.file.contains("name=\"file\"; filename=\"s.wav\"") && server.file.contains("\r\n\r\nRIFFxxx") && server.file.size() > 150000);
-    uploadSound(&c, "127.0.0.1:1", "x", "RIFF", [&](int status, const QByteArray &) { answer = status; });
-    CHECK(until([&] { return answer == 0; }));
 
     server.close();  // the module is switched off
     CHECK(until([&] { return !m.ready(); }, 9000));

@@ -1,5 +1,6 @@
 #include "brand.h"
 #include "ui.h"
+#include "joins.h"
 
 #include "patchio.h"  // cleanName
 #include "presets.h"
@@ -252,7 +253,7 @@ static std::string jackSourceName(const ExtraCfg &x) {
   switch ((JackKind)x.jackKind) {
     case JackKind::Gate: return TRIG_NAMES[x.jackSrc % TRIG_COUNT];
     case JackKind::Value: return MOD_SRC_NAMES[x.jackSrc % (int)ModSrc::COUNT];
-    case JackKind::Samples: return "samples";
+    case JackKind::Unused: return "nothing";
     case JackKind::VoctCopy: return x.jackSrc & 1 ? "copy of V/oct B" : "copy of V/oct A";
     default: return "";
   }
@@ -261,7 +262,9 @@ static std::string jackSourceName(const ExtraCfg &x) {
 class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
-  static constexpr int ITEMS = BANK + 1;
+  static constexpr int DRUMS = BANK + 1;     // v3.65: the drum sequencer
+  static constexpr int LIVE = BANK + 2;      // v3.65: what the gates and buttons do now
+  static constexpr int ITEMS = BANK + 3;
   std::string title() const override { return BRAND_NAME; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
@@ -269,11 +272,28 @@ class HomePage : public Page {
       ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
       return;
     }
-    sel_ += d;
-    sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
+    if (step_ >= 0) {  // in the drum grid: the next or the previous step
+      const int n = drumLen(ui);
+      step_ = ((step_ + d) % n + n) % n;
+      return;
+    }
+    sel_ = ((sel_ + d) % ITEMS + ITEMS) % ITEMS;  // v3.65: round and round, so Live is one click left of CV 1
   }
   void press(Ui &ui) override {
     if (sel_ == BANK) return ui.push(ui.bankPage());
+    if (sel_ == LIVE) return ui.push(ui.controlsPage());
+    if (sel_ == DRUMS) {  // first push = into the grid, then every push turns a step on or off
+      if (step_ < 0) {
+        step_ = 0;
+        return;
+      }
+      Settings &s = ui.settings();
+      if (step_ >= drumLen(ui)) step_ = 0;
+      uint8_t &b = patHits(s, pattern(s))[lane_][step_ >> 3];
+      b ^= 1 << (step_ & 7);
+      if (b >> (step_ & 7) & 1) s.drum.on = 1;  // the first hit starts the drum sequencer
+      return ui.changed();
+    }
     if (sel_ < NUM_OUT) {
       // Envelope / LFO: push = edit the picture. Every push moves on to the next part
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
@@ -297,12 +317,17 @@ class HomePage : public Page {
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
     ui.push(f == VoctFunc::Drift ? ui.driftPage() : voctSeq(f, sel_ - NUM_OUT) ? ui.seqPage()
-            : f == VoctFunc::Samples ? ui.samplesPage()
             : voctModule(f) >= 0     ? ui.outputPage(voctModule(f)) : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
+    if (sel_ == LIVE) return false;
+    if (sel_ == DRUMS) {
+      if (step_ < 0) ui.push(ui.drumPage());
+      else lane_ = (lane_ + 1) % NUM_PADS;
+      return true;
+    }
     if (sel_ == BANK) {  // v3.43
       ui.push(ui.savePage());
       return true;
@@ -313,7 +338,6 @@ class HomePage : public Page {
       ui.push(ui.outputPage(m < 0 ? sel_ : m));
       return true;
     }
-    if (ui.settings().voct[sel_ - NUM_OUT] == patch::VoctFunc::Samples) return false;  // no pitch
     msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
     msgFrames_ = 50;  // ~2 s
     return true;
@@ -322,7 +346,7 @@ class HomePage : public Page {
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
 
     c.clear(col::BG);
-    // Position dots along the top: which of the 11 you are looking at.
+    // Position dots along the top: which of the 13 you are looking at.
     if (noteFrames_ > 0) {  // the patch that was just opened
       noteFrames_--;
       c.text(8, 4, note_, col::ACCENT, Font::Small);
@@ -331,7 +355,12 @@ class HomePage : public Page {
     if (l.rec || l.noteRec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
-    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
+    playing_ = l.drumStep >= 0 ? l.drumPat : -1;
+    if (sel_ < NUM_OUT) {
+      drawCv(c, l, ui.settings(), module(ui));
+      lights(c, l);
+    } else if (sel_ == DRUMS) drawDrums(c, l, ui.settings());
+    else if (sel_ == LIVE) drawLive(c, l, ui.settings());
     else if (sel_ == BANK) {
       std::string a = ui.host().patchActive();
       c.text(10, 30, "PATCHES", col::TEXT, Font::Big);
@@ -343,15 +372,15 @@ class HomePage : public Page {
     else {
       int o = sel_ - NUM_OUT;
       drawVoct(c, l, ui.settings(), o);
+      lights(c, l);
       // The recenter offset, and how to set it
       float off = l.drift[o].offsetV * 1200.0f;
-      if (ui.settings().voct[o] != patch::VoctFunc::Samples)  // samples have no pitch to recenter
-        c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
-               col::DIM, Font::Small);
+      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"), col::DIM,
+             Font::Small);
     }
     if (msgFrames_ > 0) {
       msgFrames_--;
-      c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
+      if (sel_ < BANK) c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
     }
   }
 
@@ -360,13 +389,23 @@ class HomePage : public Page {
     note_ = note;
     noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
     edit_ = 0;
+    step_ = -1;
+    if (sel_ == LIVE && !note.empty()) return;  // v3.65: the button is what you are looking at
     sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
   }
   // Back while editing = cancel: the output goes back to how it was before the first push.
   // v3.43: else it opens the settings of this CV; back on that page returns here.
   bool back(Ui &ui) override {
+    if (step_ >= 0) {  // out of the drum grid
+      step_ = -1;
+      return true;
+    }
+    if (sel_ == DRUMS) {
+      ui.host().drumRecord();
+      return true;
+    }
     if (!edit_) {
-      if (sel_ != BANK) ui.push(ui.recordPage());  // v3.44: record what you play
+      if (sel_ < BANK) ui.push(ui.recordPage());  // v3.44: record what you play
       return true;
     }
     ui.settings().module(mod_) = backup_;
@@ -387,6 +426,135 @@ class HomePage : public Page {
   }
   std::string note_;
   int noteFrames_ = 0;
+  // ---- v3.65 the drum sequencer: a row per drum, a column per step
+  int lane_ = 0, step_ = -1;  // the step that the encoder is on, -1 = not in the grid
+  int playing_ = -1;          // the pattern that plays, -1 = it stands still
+  int pattern(const Settings &s) const { return playing_ >= 0 ? playing_ : s.bank.pattern; }
+  int drumLen(Ui &ui) const {
+    const int n = patSteps(ui.settings(), pattern(ui.settings()));
+    return n < 1 ? 1 : n > DRUM_STEPS ? DRUM_STEPS : n;
+  }
+  void drawDrums(Canvas &c, const UiLive &l, Settings &s) {
+    const int p = pattern(s), len = patSteps(s, p) < 1 ? 1 : patSteps(s, p);
+    const auto &hit = patHits(s, p);
+    // 16 steps fit on the screen: the 16 you edit, or else the ones that play
+    const int first = (step_ >= 0 ? step_ : l.drumStep >= 0 ? l.drumStep : 0) / 16 * 16;
+    std::string head = "DRUMS  pattern " + std::to_string(p + 1);
+    if (len > 16) head += "  steps " + std::to_string(first + 1) + "-" + std::to_string(std::min(len, first + 16));
+    c.text(8, 22, head, col::TEXT);
+    const char *state = !s.drum.on ? "off" : l.clockRunning ? "plays" : "stopped";
+    c.text(Canvas::W - 8, 22, state, s.drum.on && l.clockRunning ? col::GOOD : col::DIM, Font::Small, Align::Right);
+    const int x0 = 44, y0 = 42, w = 17, h = 18;
+    for (int d = 0; d < NUM_PADS; d++) {
+      const int y = y0 + d * h, jack = drumJack(s, d);
+      const bool on = l.drumOut >> d & 1, mine = step_ >= 0 && d == lane_;
+      if (on) c.fillRect(4, y, 36, h - 2, col::ACCENT);
+      c.text(8, y, std::to_string(d + 1), on ? col::INK : mine ? col::ACCENT : col::TEXT);
+      if (jack >= 0) c.text(20, y, ">" + std::to_string(jack + 1), on ? col::INK : col::DIM);
+      for (int k = 0; k < 16 && first + k < len; k++) {
+        const int at = first + k, x = x0 + k * w;
+        const bool x1 = hit[d][at >> 3] >> (at & 7) & 1, now = at == l.drumStep;
+        if (x1) c.fillRect(x, y, w - 3, h - 3, now ? col::ACCENT : col::TEXT);
+        else c.fillRect(x, y, w - 3, h - 3, now ? col::LINE : k % 4 ? col::PANEL : col::LINE);
+        if (mine && at == step_) c.rect(x - 1, y - 1, w - 1, h - 1, col::EDIT), c.rect(x - 2, y - 2, w + 1, h + 1, col::EDIT);
+      }
+    }
+    if (step_ >= 0) {
+      c.text(8, 190, "drum " + std::to_string(lane_ + 1) + "  step " + std::to_string(step_ + 1), col::EDIT);
+      c.text(Canvas::W - 8, 190, "back = ready", col::DIM, Font::Small, Align::Right);
+      c.text(8, 208, "push = on / off   hold = next drum", col::DIM);
+      return;
+    }
+    bool out = false;
+    for (int d = 0; d < NUM_PADS; d++) out |= drumJack(s, d) >= 0 || !listeners(s, TRIG_DSEQ1 + d).empty();
+    c.text(8, 190, out ? "push = edit steps, hold = settings" : "no outputs yet: hold push to choose them", out ? col::DIM : col::WARN);
+    c.text(8, 208, l.rec ? "back = stop recording" : "back = record what you play", col::DIM);
+  }
+
+  // ---- v3.65 live: the panel as it is now. CV n, GATE n and button n are one column
+  uint8_t gatesWas_ = 0, buttonsWas_ = 0;
+  int last_ = -1;  // what came last: 0..7 a gate, 8..15 a button
+  static const char *shortFunc(BtnFunc f) {
+    static const char *const N[] = {"mute", "gate", "latch", "reset", "run", "tap", "trsp", "next", "prev", "trsp", "view", "trig", "drum", "rec", "bank+", "bank-"};
+    static_assert(sizeof(N) / sizeof(N[0]) == (int)BtnFunc::COUNT, "a short name per function");
+    return N[(int)f % (int)BtnFunc::COUNT];
+  }
+  // The modules, jacks and drums that a trigger works on: "Envelope CV 1, Envelope CV 5"
+  static std::string listeners(Settings &s, uint8_t trig) {
+    std::string r;
+    auto more = [&](const std::string &t) { r += (r.empty() ? "" : ", ") + t; };
+    for (int m = 0; m < NUM_MODULES; m++) {
+      bool yes = false;
+      for (int in : {joins::inTrig(m), joins::inB(m), joins::inRetrig(m)}) {
+        yes |= joins::first(s, in) == trig && joins::takes(s, in, trig);
+        for (const JoinCfg &j : s.join) yes |= j.to == in + 1 && j.src == trig;
+      }
+      if (!yes) continue;
+      std::string name = OUT_MODE_NAMES[(int)s.module(m).mode];
+      for (int j = 0; j < NUM_OUT; j++)
+        if (!s.extra[j].jackKind && jackModule(s.port[j].jackMod) == m) {
+          name += " CV " + std::to_string(j + 1);
+          break;
+        }
+      more(name);
+    }
+    for (int j = 0; j < NUM_OUT; j++)
+      if (s.extra[j].jackKind == (uint8_t)JackKind::Gate && s.extra[j].jackSrc == trig) more("CV " + std::to_string(j + 1));
+    return r;
+  }
+  void drawLive(Canvas &c, const UiLive &l, Settings &s) {
+    for (int n = 0; n < NUM_OUT; n++) {
+      if ((l.gates & ~gatesWas_) >> n & 1) last_ = n;
+      if ((l.buttons & ~buttonsWas_) >> n & 1) last_ = 8 + n;
+    }
+    gatesWas_ = l.gates, buttonsWas_ = l.buttons;
+    const int w = Canvas::W / 8;
+    c.text(4, 22, "CV out", col::DIM);
+    c.text(4, 80, "Gate in", col::DIM);
+    c.text(4, 138, "Buttons", col::DIM);
+    auto cell = [&](int n, int y, bool on, uint16_t colour, const char *f) {
+      const int x = n * w + 2;
+      if (on) c.fillRect(x, y, w - 4, 20, colour);
+      else c.rect(x, y, w - 4, 20, col::LINE);
+      c.text(x + (w - 4) / 2, y + 2, std::to_string(n + 1), on ? col::INK : col::TEXT, Font::Small, Align::Center);
+      if (f) c.text(x + (w - 4) / 2, y + 21, std::string(f).substr(0, 4), on ? colour : col::DIM, Font::Small, Align::Center);
+    };
+    for (int n = 0; n < NUM_OUT; n++) {
+      // the voltage as a bar, from 0 V up or down
+      const int x = n * w + 2, y = 40, h = 36;
+      const float lo = outMin(n), hi = outMax(n);
+      auto yOf = [&](float v) { return y + h - 2 - (int)((std::min(hi, std::max(lo, v)) - lo) / (hi - lo) * (h - 3)); };
+      const int a = yOf(0), b = yOf(l.cv[n]);
+      c.rect(x, y, w - 4, h, col::LINE);
+      c.fillRect(x + 2, std::min(a, b), w - 8, std::abs(a - b) + 1, l.mutes >> n & 1 ? col::DIM : col::ACCENT);
+      const BtnFunc g = s.gateFn[n].func;
+      cell(n, 97, l.gates >> n & 1, col::GOOD, g == BtnFunc::None && listeners(s, n).empty() ? "-" : shortFunc(g));
+      cell(n, 155, l.buttons >> n & 1, col::EDIT, shortFunc(s.button[n].func));
+    }
+    if (last_ < 0) {
+      c.text(4, 204, "press a button to see what it does", col::DIM);
+      c.text(4, 222, "push = change what they do", col::DIM);
+      return;
+    }
+    const bool isGate = last_ < 8;
+    const int n = last_ & 7;
+    const BtnFunc f = isGate ? s.gateFn[n].func : s.button[n].func;
+    std::string what = f == BtnFunc::DrumPad ? "Plays drum " + std::to_string(n + 1)
+                       : f == BtnFunc::Mute  ? "Mutes CV " + std::to_string(n + 1)
+                       : f == BtnFunc::Select ? "Shows CV " + std::to_string(n + 1)
+                                              : std::string(BTN_FUNC_NAMES[(int)f % (int)BtnFunc::COUNT]);
+    c.text(4, 204, (isGate ? "Gate " : "Button ") + std::to_string(n + 1) + ": " + what, col::TEXT);
+    const std::string to = listeners(s, isGate ? n : TRIG_BTN1 + n);
+    c.text(4, 222, to.empty() ? std::string("push = change what they do") : ("triggers " + to).substr(0, 39), to.empty() ? col::DIM : col::ACCENT);
+  }
+  // On the pages of the outputs: gate 1..8 above button 1..8, as two rows of small lights at the bottom
+  static void lights(Canvas &c, const UiLive &l) {
+    for (int n = 0; n < NUM_OUT; n++) {
+      const int x = n * (Canvas::W / 8) + 4;
+      c.fillRect(x, 228, 32, 4, l.gates >> n & 1 ? col::GOOD : col::PANEL);
+      c.fillRect(x, 234, 32, 4, l.buttons >> n & 1 ? col::EDIT : col::PANEL);
+    }
+  }
   // ---- the picture editor
   // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
   // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
@@ -605,21 +773,8 @@ class HomePage : public Page {
       c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
       return;
     }
-    if (s.voct[o] == VoctFunc::Samples) {  // v3.23: the pads on this jack, lit while they sound
-      c.text(Canvas::W - 10, 40, "SAMPLES", col::LFO, Font::Small, Align::Right);
-      int row = 0;
-      for (int p = 0; p < NUM_PADS; p++) {
-        const SampleCfg &pc = s.pads[p];
-        const bool dist = s.dist.on && s.dist.pads >> p & 1;  // v3.39: then the out of the distortion counts
-        if (!pc.file[0] || !(padOutMask(dist ? s.dist.out : pc.out) >> o & 1)) continue;
-        bool on = l.padsOn >> p & 1;
-        int y = 74 + row++ * 16;
-        dot(c, 18, y + 7, on ? 1 : 0, col::ACCENT);
-        c.text(32, y, pc.file, on ? col::ACCENT : col::TEXT);
-        c.text(Canvas::W - 10, y, std::string(TRIG_NAMES[pc.trigger % TRIG_COUNT]).substr(0, 14), col::DIM, Font::Small,
-               Align::Right);
-      }
-      if (!row) c.text(Canvas::W / 2, 110, "no samples yet: push", col::DIM, Font::Small, Align::Center);
+    if (s.voct[o] == VoctFunc::Nothing) {
+      c.text(Canvas::W / 2, 110, "nothing", col::DIM, Font::Big, Align::Center);
       return;
     }
     if (const int m = voctModule(s.voct[o]); m >= 0) {  // v3.38
@@ -1277,11 +1432,12 @@ class Seq2Page : public MenuPage {
   Settings *set_;
 };
 
-// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. Single steps are
-// easier to click on the web page (Rack > Drum sequencer).
+// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. The steps are
+// on the home screen (HomePage::drawDrums) and on the web page.
 class DrumPage : public MenuPage {
  public:
-  explicit DrumPage(Ui &ui) : MenuPage("Drum sequencer") {
+  using Make = std::function<Page *(std::unique_ptr<Page>)>;  // gives a page to the Ui, which keeps it
+  DrumPage(Ui &ui, const Make &make) : MenuPage("Drum sequencer") {
     Settings *s = &ui.settings();
     DrumSeqCfg *d = &s->drum;
     DrumBankCfg *b = &s->bank;
@@ -1304,21 +1460,29 @@ class DrumPage : public MenuPage {
                                  [s, b](float v) { patSteps(*s, b->pattern) = (uint8_t)v; }, 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
     add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [d] { return (int)d->div; },
                                  [d](int v) { d->div = (uint8_t)v; }));
-    add(std::make_unique<Choice>("Plays the pads", std::vector<std::string>{"No", "Yes"}, [d] { return (int)d->pads; },
-                                 [d](int v) { d->pads = (uint8_t)v; }));
     add(std::make_unique<Action>("Clear the pattern", [s, b](Ui &u) {
       for (auto &lane : patHits(*s, b->pattern))
         for (auto &x : lane) x = 0;
       u.changed();
     }));
+    // v3.65 where the drums go: a CV jack as a gate. Modules can listen to them too ("Drum seq 1" ...)
+    auto outs = std::make_unique<MenuPage>("Drum outputs"), ins = std::make_unique<MenuPage>("Drum inputs");
+    std::vector<std::string> jacks = {"None"};
+    for (int j = 1; j <= NUM_OUT; j++) jacks.push_back("CV " + std::to_string(j));
+    for (int k = 0; k < NUM_PADS; k++)
+      outs->add(std::make_unique<Choice>("Drum " + std::to_string(k + 1), jacks, [s, k] { return drumJack(*s, k) + 1; },
+                                         [s, k](int v) { setDrumJack(*s, k, v - 1); }));
     auto trig = [&](const std::string &name, uint8_t *v) {  // v3.26 the inputs
-      add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+      ins->add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
     };
     trig("Next pattern in", &b->next);
     trig("Prev. pattern in", &b->prev);
-    add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
-                                 [b](int v) { b->muteMode = (uint8_t)v; }));
+    for (int k = 0; k < NUM_PADS; k++) trig("Record " + std::to_string(k + 1) + " from", &s->pads[k].trigger);
+    ins->add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
+                                      [b](int v) { b->muteMode = (uint8_t)v; }));
     for (int k = 0; k < NUM_PADS; k++) trig("Mute " + std::to_string(k + 1) + " in", &b->mute[k]);
+    add(std::make_unique<Link>("Outputs", make(std::move(outs))));
+    add(std::make_unique<Link>("Inputs", make(std::move(ins))));
   }
 
  protected:
@@ -3269,138 +3433,6 @@ class ControlsPage : public MenuPage {
   }
 };
 
-// ---------------------------------------------------------------- v3.23 drum samples
-// The files on the SD card, for one pad. Turning the encoder only moves; push = take this one.
-class SampleFilePage : public ListPage {
- public:
-  std::string title() const override { return "Pad " + std::to_string(pad_ + 1) + " sample"; }
-  void setPad(int p) { pad_ = p; }
-  void enter(Ui &ui) override {
-    files_ = ui.host().sampleFiles();
-    sel_ = 0;
-    for (int i = 0; i < (int)files_.size(); i++)
-      if (files_[i] == ui.settings().pads[pad_].file) sel_ = i + 1;
-  }
-  void press(Ui &ui) override {
-    SampleCfg &p = ui.settings().pads[pad_];
-    snprintf(p.file, sizeof(p.file), "%s", sel_ ? files_[sel_ - 1].c_str() : "");
-    ui.changed();
-    ui.pop();
-  }
-
- protected:
-  int count() const override { return (int)files_.size() + 1; }
-  std::string label(int i) const override { return i ? files_[i - 1] : std::string("(empty)"); }
-  std::string footer() const override {
-    return files_.empty() ? "no samples: add them on the web page" : "push = put it on this pad";
-  }
-  std::vector<std::string> files_;
-  int pad_ = 0;
-};
-
-class PadPage : public MenuPage {
- public:
-  PadPage(Ui &ui, int i, SampleFilePage *files) : MenuPage("Pad " + std::to_string(i + 1)) {
-    SampleCfg *p = &ui.settings().pads[i];
-    add(std::make_unique<Action>("Sample", [i, files](Ui &u) {
-      files->setPad(i);
-      u.push(files);
-    }, [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
-    add(std::make_unique<Action>("Play it", [i](Ui &u) { u.host().samplePlay(i); }));
-    add(std::make_unique<Choice>("Trigger", names(TRIG_NAMES), [p] { return (int)p->trigger; },
-                                 [p](int v) { p->trigger = (uint8_t)v; }));
-    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [p] { return (int)p->out; },
-                                 [p](int v) { p->out = (uint8_t)v; }));
-    add(std::make_unique<Number>("Level", [p] { return p->level * 100; }, [p](float v) { p->level = v / 100; }, 0, 100,
-                                 2, Number::Scale::Linear, "%", 0));
-    add(std::make_unique<Number>("Tune", [p] { return (float)p->semis; }, [p](float v) { p->semis = (int8_t)v; }, -24,
-                                 24, 1, Number::Scale::Linear, "st", 0));
-    // v3.27 the sample player
-    PadFxCfg *x = &ui.settings().padFx[i];
-    add(std::make_unique<Choice>("Pitch changes", std::vector<std::string>{"length too", "only pitch"},
-                                 [x] { return (int)x->keep; }, [x](int v) { x->keep = (uint8_t)v; }));
-    add(std::make_unique<Number>("Length", [x] { return x->stretch * 100; }, [x](float v) { x->stretch = v / 100; }, 25,
-                                 400, 0.05f, Number::Scale::Log, "%", 0));
-    add(std::make_unique<Number>("Attack", [x] { return x->attack; }, [x](float v) { x->attack = v; }, 0, 2000, 5,
-                                 Number::Scale::Linear, "ms", 0));
-    add(std::make_unique<Number>("Decay", [x] { return x->decay; }, [x](float v) { x->decay = v; }, 5, PAD_DECAY_MAX,
-                                 0.12f, Number::Scale::Log, "ms", 0));
-    add(std::make_unique<Number>("Drive", [x] { return x->drive * 100; }, [x](float v) { x->drive = v / 100; }, 0, 100,
-                                 2, Number::Scale::Linear, "%", 0));
-    static const char *const IN[] = {"Pitch in", "Length in", "Decay in", "Drive in"};
-    static const char *const UNIT[] = {"st", "x2", "x2", "%"};
-    for (int k = 0; k < PAD_INS; k++) {
-      const float mul = k == PAD_IN_DRIVE ? 100 : 1;
-      add(std::make_unique<Choice>(IN[k], names(MOD_SRC_NAMES), [x, k] { return (int)x->src[k]; },
-                                   [x, k](int v) { x->src[k] = (uint8_t)v; }));
-      add(std::make_unique<Number>("  amount", [x, k, mul] { return x->amt[k] * mul; },
-                                   [x, k, mul](float v) { x->amt[k] = v / mul; }, -PAD_IN_MAX[k] * mul,
-                                   PAD_IN_MAX[k] * mul, k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 1 : 0.1f,
-                                   Number::Scale::Linear, UNIT[k], k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 0 : 1))
-          ->showIf([x, k] { return x->src[k] != 0; });
-    }
-  }
-};
-
-// v3.39 the distortion block: the chosen pads go through it, and it has an out of its own
-class DistPage : public MenuPage {
- public:
-  explicit DistPage(Ui &ui) : MenuPage("Distortion") {
-    DistCfg *d = &ui.settings().dist;
-    const std::vector<std::string> offOn = {"Off", "On"};
-    auto on = [d] { return d->on != 0; };
-    auto pct = [this, on](const char *name, float *v, float lo) {
-      add(std::make_unique<Number>(name, [v] { return *v * 100; }, [v](float x) { *v = x / 100; }, lo, 100, 2,
-                                   Number::Scale::Linear, "%", 0))->showIf(on);
-    };
-    add(std::make_unique<Choice>("Distortion", offOn, [d] { return (int)d->on; }, [d](int v) {
-      d->on = (uint8_t)v;
-      if (v && d->out == PAD_OUT_NONE) d->out = 0;  // or you would hear nothing
-    }));
-    add(std::make_unique<Choice>("Type", names(distort::TYPE_NAMES), [d] { return (int)d->type; },
-                                 [d](int v) { d->type = (uint8_t)v; }))->showIf(on);
-    pct("Drive", &d->drive, 0);
-    pct("Mix", &d->mix, 0);
-    pct("Level", &d->level, 0);
-    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [d] { return (int)d->out; },
-                                 [d](int v) { d->out = (uint8_t)v; }))->showIf(on);
-    for (int i = 0; i < NUM_PADS; i++)
-      add(std::make_unique<Choice>("Pad " + std::to_string(i + 1) + " into it", std::vector<std::string>{"No", "Yes"},
-                                   [d, i] { return d->pads >> i & 1; },
-                                   [d, i](int v) { d->pads = (uint8_t)((d->pads & ~(1 << i)) | v << i); }))->showIf(on);
-    add(std::make_unique<Choice>("Drive input", names(MOD_SRC_NAMES), [d] { return (int)d->src; },
-                                 [d](int v) { d->src = (uint8_t)v; }))->showIf(on);
-    pct("Input amount", &d->amt, -100);
-  }
-};
-
-class SamplesPage : public MenuPage {
- public:
-  SamplesPage(Ui &ui, const std::vector<Page *> &pads, Page *dist) : MenuPage("Samples") {
-    for (int o = 0; o < 2; o++) {
-      VoctFunc *f = &ui.settings().voct[o];
-      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
-                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
-    }
-    for (int i = 0; i < NUM_PADS; i++) {
-      const SampleCfg *p = &ui.settings().pads[i];
-      add(std::make_unique<Link>("Pad " + std::to_string(i + 1), pads[i],
-                                 [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
-    }
-    // v3.39: "CV jack" in the out of a pad is this one
-    ExtraCfg *x = ui.settings().extra;
-    std::vector<std::string> jacks = {"None"};
-    for (int i = 1; i <= NUM_OUT; i++) jacks.push_back("CV " + std::to_string(i));
-    add(std::make_unique<Choice>("CV jack for samples", jacks, [&ui] { return audioJack(ui.settings()) + 1; }, [x](int v) {
-      for (int i = 0; i < NUM_OUT; i++) {
-        if (i == v - 1) x[i].jackKind = (uint8_t)JackKind::Samples;
-        else if (x[i].jackKind == (uint8_t)JackKind::Samples) x[i].jackKind = 0;
-      }
-    }));
-    add(std::make_unique<Link>("Distortion", dist, [&ui] { return std::string(ui.settings().dist.on ? distort::TYPE_NAMES[ui.settings().dist.type & 3] : "off"); }));
-  }
-};
-
 class WifiPage : public MenuPage {
  public:
   WifiPage(Ui &ui, Page *saved, Page *scan, Page *qr) : MenuPage("WiFi") {
@@ -3521,12 +3553,7 @@ void Ui::build() {
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));
   seq_ = make(std::make_unique<SeqPage>(*this));
-  {
-    auto *files = static_cast<SampleFilePage *>(make(std::make_unique<SampleFilePage>()));
-    std::vector<Page *> pads;
-    for (int i = 0; i < NUM_PADS; i++) pads.push_back(make(std::make_unique<PadPage>(*this, i, files)));
-    samples_ = make(std::make_unique<SamplesPage>(*this, pads, make(std::make_unique<DistPage>(*this))));
-  }
+  drums_ = make(std::make_unique<DrumPage>(*this, make));
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
@@ -3564,9 +3591,8 @@ void Ui::build() {
   seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
   seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
-  seqs.add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
+  seqs.add(std::make_unique<Link>("Drum sequencer", drums_,
                                   [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
-  seqs.add(std::make_unique<Link>("Samples", samples_));
 
   MenuPage &notes = folder(*main, "MIDI and clock");
   notes.add(std::make_unique<Link>("MIDI", midi, [this] {
@@ -3578,6 +3604,7 @@ void Ui::build() {
   }));
 
   MenuPage &controls = folder(*main, "Controls");
+  controls_ = &controls;
   controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
   controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
 

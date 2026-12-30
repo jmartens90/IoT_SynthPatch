@@ -437,7 +437,7 @@ static bool doPlans(Work &w) {
   static adaptive::Table &seen = inPsram<adaptive::Table>();
   seen.clear();
   auto *all = (adaptsim::Results *)heap_caps_malloc(sizeof(adaptsim::Results), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // 135 KB
-  if (!all) return say("Not enough memory now: samples take it"), false;
+  if (!all) return say("Not enough memory now"), false;
   all->clear();
   int n = 0;
   octdrift::AdaptReader r;
@@ -485,7 +485,7 @@ static void task(void *) {
 static const char *go(const std::function<void(Work &)> &fill) {
   if (reading) return "It is still calculating";
   void *mem = heap_caps_malloc(sizeof(Work), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // about 270 KB, only while it works
-  if (!mem) return "Not enough memory now: samples take it. Load a patch without samples first";
+  if (!mem) return "Not enough memory now. Load a small patch first";
   work = new (mem) Work();
   fill(*work);
   reading = true, stopIt = false;

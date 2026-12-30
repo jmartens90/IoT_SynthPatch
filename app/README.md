@@ -42,11 +42,9 @@ In the lists everything is a tile: tap it to open it, *Back* goes one step up. N
 
 You hear every change right away. *Save* writes it as a patch in the module, so it is also in the patch bank on its screen and on the web page. The least common settings are on the web page.
 
-## Sounds
+## Drums
 
-Add *Samples* to the board (*Advanced* shows it in the list), tap it, and then *Sounds*: eight places, each with a sound of the SD card, what starts it and where it plays. *Play* lets you hear it.
-
-*Add from phone* takes a sound file of the phone: WAV, or anything else the phone can play itself, such as a voice memo or an mp3. The app makes it mono, 20 kHz and at most 4 seconds, cuts the silence at the start and makes a quiet one louder. It goes to the card over WiFi, also when the app is connected over Bluetooth, so the phone and the module have to be on the same network for that.
+*Sequencer > Drums*: 8 drums under each other, 8 steps at a time. Tap a step to put a hit there. Every drum is a gate: tap its name to choose the CV jack it goes to, or *Drums to CV 1-8* for all of them. On the board, a *Drum* block can also go into a module.
 
 ## The log on the phone
 
@@ -73,7 +71,7 @@ GitHub makes the app at every change: *Actions > app*, open the newest run and d
 
 Or build it yourself:
 
-1. Install Qt 6.5 or newer with the Qt Online Installer. Tick *Android*, *Qt Connectivity* (that is Bluetooth) and *Qt Multimedia* (to read sound files).
+1. Install Qt 6.5 or newer with the Qt Online Installer. Tick *Android* and *Qt Connectivity* (that is Bluetooth).
 2. Qt Creator: *Preferences > SDKs > Android*, and let it install what it asks for.
 3. Phone: switch on *Developer options > USB debugging* and connect it to the PC.
 4. Open `app/CMakeLists.txt`, pick the kit *Android Qt 6.x arm64-v8a* and your phone, and press Run.
@@ -121,7 +119,7 @@ cmake --build build
 ctest --test-dir build
 ```
 
-`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module, sends it a sound and copies its log. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.
+`test_answers` checks the app's reader against the module's `bleproto.h`. `test_module` presses the buttons on the pretend module and copies its log. `test_wifi` does the same over WiFi, with a small web server that plays the module. `test_rig` opens every tile of every built-in patch and taps around at random; the module must always end up with what the app shows.
 
 `tests/phone/reopen.sh` leaves the app and opens it again on a virtual phone, in the ways Android can treat an app you left: keep it, throw its screen away, or throw all of it away. GitHub runs it with every change and keeps the pictures ("phone-pictures").
 

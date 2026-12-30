@@ -47,7 +47,3 @@ void Connection::send(const QByteArray &bytes) {
 void Connection::sendSecret(const QByteArray &bytes) {
   if (link_) link_->sendSecret(bytes);
 }
-
-void Connection::upload(const QString &address, const QString &name, const QByteArray &wav, Uploaded done) {
-  if (link_) link_->upload(address, name, wav, std::move(done));
-}

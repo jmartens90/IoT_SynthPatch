@@ -63,6 +63,7 @@ struct Live {
   uint8_t seqBank[2];         // v3.28: the bank that sequencer 1 / 2 plays, 0..7
   uint8_t drumPat;            // v3.26: the pattern that plays, 0..7
   uint8_t drumMuted;          // lanes that are muted now (bits)
+  uint8_t drumOut;            // v3.65 drums that are high now (bits)
   uint8_t rec;                // drum recording: 0 = no, 1 = waits for the downbeat, 2 = records
   int recBeat;                // beats until it starts, or beats recorded
   uint8_t noteRec;            // v3.44 note recording: 0 = no, 1 = waits for the bar, 2 = counts, 3 = records

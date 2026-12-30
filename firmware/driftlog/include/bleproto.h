@@ -80,12 +80,12 @@ inline bool parse(const std::string &line, Request &r) {
 inline bool allowed(const Request &r) {
   static const char *const GETS[] = {"/api/status", "/api/patches", "/api/presets", "/api/patch",
                                      "/api/setlist", "/api/rules", "/api/tool", "/api/wifi",
-                                     "/api/samples", "/api/log"};
+                                     "/api/log"};
   static const char *const POSTS[] = {"/api/set",          "/api/run",          "/api/mute",
                                       "/api/patch",        "/api/patch/start",  "/api/patches/new",  "/api/patches/save",
                                       "/api/patches/load", "/api/presets/load", "/api/setlist/edit",
                                       "/api/setlist/step", "/api/rules",        "/api/tool",
-                                      "/api/seqbank",      "/api/wifi/scan",   "/api/samples/play"};
+                                      "/api/seqbank",      "/api/wifi/scan"};
   const std::string path = r.target.substr(0, r.target.find('?'));
   if (r.verb == "GET")
     for (const char *p : GETS)

@@ -20,7 +20,6 @@
 #include "octdrift_task.h"
 #include "thermalcal.h"
 #include "panel.h"
-#include "sampler.h"
 #include "splash.h"
 #include "storage.h"
 #include "st7789.h"
@@ -75,7 +74,7 @@ static bool take(const patch::Settings &s, size_t len) {
   if (len < offsetof(patch::Settings, play) || len > sizeof(s)) return false;
   const bool good = s.version == patch::Settings::VERSION;
   if (good) cfg = s;  // else: an old layout, keep defaults
-  patch::mergeLfo(cfg);
+  patch::upgrade(cfg);
   for (auto &d : cfg.trimDir)
     if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
   // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
@@ -243,8 +242,6 @@ class FirmwareHost : public UiHost {
   }
   void toggleMute(int out) override { modengine::toggleMute(out); }
   bool muted(int out) override { return modengine::live().mutes >> out & 1; }
-  std::vector<std::string> sampleFiles() override { return sampler::files(); }
-  void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
   void drumRecord() override { modengine::drumRecord(); }
   void noteRecord(int q) override { modengine::noteRecord(q); }
   bool seqRunning() override { return modengine::live().clockRunning; }
@@ -365,7 +362,8 @@ static UiLive collect() {
   l.trig = m.trig;
   l.gates = m.gates;
   l.mutes = m.mutes;
-  l.padsOn = sampler::playing();
+  l.buttons = m.buttons;
+  l.drumOut = m.drumOut;
   for (int v = 0; v < 2; v++) l.voctV[v] = m.voctV[v];
   for (int v = 0; v < 4; v++) {
     l.voiceGate[v] = m.voice[v].gate && v < m.voices;
