@@ -52,7 +52,7 @@ retuned in this row: not drift; the drift-vs-temperature chart leaves these rows
 - `correction_cents` with the opposite sign is the oscillator's drift (in Hold).
 - `error_cents` is what is left after correction (in Free: the drift itself).
 - `jitter_cents` is the spread of the 1 s readings in that row.
-- `out_of_range` = error over 100 cents (a semitone), the loop pauses (you retuned or repatched). Closing the tuner page always resets the correction to 0, so the jack is back at the base voltage you tuned at.
+- `out_of_range` = error over 100 cents (a semitone), the loop pauses (you retuned or repatched).
 
 The last graph plots drift against temperature with a straight-line fit, so it gives you
 each oscillator's temperature coefficient in cents per degree.
@@ -166,11 +166,9 @@ With the screen off, the first turn or push only wakes it, so nothing changes bl
 - **MIDI**: channel (All or 1..16), 1 or 2 voices, what V/oct A (with in L) and B (with in R) do (drift hold, MIDI voice 1, voice 2),
   which note is 0 V (default C2 = 36), pitch-bend range, and whether to add the learned drift correction to the MIDI pitch.
   Two voices: a new note takes the free voice, or steals the older one; release a key and the voice goes back to a key you still hold.
-- **Tuner**: pick a note (C .. B, or Auto), play the oscillator into IN L (J26) or IN R (J28) (push switches),
-  and turn the oscillator's knob until the needle is in the middle. Within 3 cents for 3 readings in a row (~0.75 s)
-  the box turns green **IN TUNE** and the middle two mute LEDs light (left LEDs = flat, right = sharp).
-  While the tuner is open the drift loop of that input is paused (output = base voltage). If you leave the
-  tuner while it shows IN TUNE, the drift loop then holds exactly that note.
+- **Tuner**: listens to IN L (J26) or IN R (J28) and shows how far the pitch is from a note (C .. B, or Auto). It changes
+  nothing. Within 3 cents for 3 readings in a row (~0.75 s) the box turns green **IN TUNE** and the middle two mute LEDs light
+  (left LEDs = flat, right = sharp). Since v3.68 it can also give V/oct A, B or both an exact voltage to tune at, see v3.68 below.
 - **Drift hold**: Hold/Free, hold nearest note (snaps the target to the closest C, C#, ...), hold this exact Hz,
   speed (default 5 %/s), reset correction, SW3 range.
   Workflow: tune the oscillator with the Tuner (or by ear) close to a note, then "hold nearest note" and leave it in Hold.
@@ -670,3 +668,17 @@ that jack plays.
   - Recording: Menu > Sequencers > Record MIDI, for the drums *Drums: jacks, record*, or a button with *Record drums*. While something records,
     Back still stops the drums or shows the count.
   - Code: `PanelPage` and `DrumGridPage` in src/ui.cpp.
+
+**v3.68:** the tuner can give a reference voltage. Menu > Tuning > Tuner, or Tools > Tuner on the web page.
+  - It starts with only listening: the patch plays on, and nothing is changed or saved.
+  - *V/oct* = A, B or A + B: that jack gives exactly 0 V, or a whole number of octaves from it (-3 .. +4 V, at the 0..10 V setting of SW3
+    0 .. +4 V). Nothing else reaches it: no patch, MIDI, sequencer, modulation, offset or oscillator correction. The calibration of the
+    DAC itself stays. The CV outs are at 0 V meanwhile, because an LFO on an FM input would spoil the reading.
+  - It shows the voltage, the expected pitch (the note at 0 V + 12 semitones per volt), the measured pitch and the cents between them.
+  - It lets go when you choose Listen, leave the page, close the web page (at the latest after 15 seconds), change SW3, or after an hour.
+    Then the patch has its jacks back as they were.
+  - A drift test, Quick Cal, warm-up test, calibration or piano sweep goes first: the reference lets go, and is refused as long as that runs.
+  - The tuner no longer pauses Drift hold, and leaving it IN TUNE no longer sets the note that is held. To turn the knob without the
+    loop pulling against you, use the reference.
+  - Code: include/vref.h (the rules, tested by tools/test_vref.cpp), src/vref.cpp (the jacks), `TunerPage` in src/ui.cpp,
+    `/api/tuner` in src/webpatch.cpp.

@@ -145,6 +145,10 @@ h3.lnk,.lnk{cursor:pointer}
 .card p{margin:4px 0;font-size:12px;color:var(--txt);opacity:.85}
 .grp-h{font:italic 400 17px var(--serif);color:var(--txt);margin:20px 0 8px;border-bottom:1px solid var(--line);padding-bottom:4px}
 canvas#roll{width:100%;background:var(--panel2);border-radius:3px}.bad{color:var(--bad)}.ok{color:var(--good)}
+html{overflow-anchor:none}
+.turow{display:flex;gap:14px;align-items:center;margin:12px 0}.tun{font-size:26px;min-width:58px}.tub{flex:1;min-width:0;font-size:13px}.tuc{min-width:92px;text-align:right;line-height:1.2}
+.tum{position:relative;height:16px;margin-top:8px;background:var(--panel2);border-radius:3px}.tum i{position:absolute;left:47%;width:6%;height:100%;background:var(--raise2)}.tum u{position:absolute;top:-3px;bottom:-3px;width:4px;margin-left:-2px;background:var(--hi)}.tum u.ok{background:var(--good)}
+@media(max-width:700px){.turow{flex-wrap:wrap}.tub{order:3;flex-basis:100%}.tuc{margin-left:auto}}
 table{border-collapse:collapse}td{padding:4px 10px 4px 0}
 #clipDrop{border:2px dashed var(--grid);border-radius:3px;padding:22px;text-align:center;line-height:2;margin:10px 0}.cliptab{width:100%}.cliptab td{padding:7px 10px 7px 0;vertical-align:top}
 </style></head><body>
@@ -1224,7 +1228,31 @@ function drawCards(){if(!PL)return;const by={},put=(it,h)=>{const g=groupOf(it);
  $('plist').innerHTML=groupsOf().filter(g=>catFilter=='All'?by[g]||(sortBy=='style'&&g!=NOSTY):g==catFilter).map(g=>{const s=sortBy=='style'&&STY.find(x=>x.name==g);
   return `<div class="grp-h">${g}</div>${s?cableList(s):''}${by[g]?`<div class="cards">${by[g].join('')}</div>`:`<p class="hint">${g=='Tuning'?'No patches: these cables are for the <a href="#tools">Tools</a> tab.':'no patches here yet'}</p>`}`;}).join('');}
 // ---------------------------------------------------------------- v3.41 the Tools tab
-function drawTools(){$('toolcards').innerHTML=monCard()+qcCard()+thCard()+wuCard()+adCard()+moCard()+octCard()+calCard()+sweepCard();drawMon();drawDrift();moGet();adGet();}
+function drawTools(){$('toolcards').innerHTML=tuCard()+monCard()+qcCard()+thCard()+wuCard()+adCard()+moCard()+octCard()+calCard()+sweepCard();drawMon();drawDrift();moGet();adGet();}
+// v3.68 the tuner. TMINE = this page switched the reference on: then it says so in every question, and lets go when it closes
+let TU=null,tuT=0,TMINE=0,tuNote=-1,tuGood=[0,0],tuSeq=[0,0],tuSay='',tuN=0;
+function tuCard(){return `<div class="card" style="grid-column:1/-1"><h3>Tuner</h3><p>Turn the knob of the oscillator until the mark is in the middle. It only listens, until you choose a jack at <b>Reference</b>. That V/oct jack then gives exactly the voltage you choose: no patch, MIDI, sequencer, modulation, offset or correction. The CV outs are at 0 V meanwhile. Letting go, or closing this page, gives everything back.</p><p class="hint"><b>Patch it:</b> V/oct A to the oscillator you hear on IN L, V/oct B to the one on IN R.</p>
+  <div class="row"><b>Reference</b> <span class="seg" id="tuOn"></span> <span class="seg" id="tuV"></span></div><div class="row" id="tuPick"></div><div id="tuOut"></div><p id="tuSay" class="hint"></p></div>`;}
+const segs=(names,on,fn)=>names.map(([t,k])=>`<span class="${k==on?'on':''}" onclick="${fn}(${k})">${t}</span>`).join('');
+function drawTu(){const t=TU;if(!t||!$('tuOut'))return;
+ $('tuOn').innerHTML=segs([['Only listen',0],['V/oct A',1],['V/oct B',2],['Both',3]],t.on,'tuSet');
+ $('tuV').innerHTML=t.on?segs([-3,-2,-1,0,1,2,3,4].filter(v=>v>=t.low).map(v=>[(v>0?'+':'')+v+' V',v]),t.v,'tuVolt'):'';
+ $('tuPick').innerHTML=t.on==3?'':`Listen for <span class="seg">${segs([['Auto',-1],...NN.map((n,i)=>[n,i])],tuNote,'tuFor')}</span>`;
+ $('tuOut').innerHTML=t.osc.map((o,i)=>{const held=o.note!=null;let n=o.note,want=o.want,ct=o.ct;
+  if(!held&&o.hz){const m=69+12*Math.log2(o.hz/440);n=tuNote<0?Math.round(m):tuNote+12*Math.round((m-tuNote)/12);want=440*2**((n-69)/12);ct=1200*Math.log2(o.hz/want);}
+  if(ct==null||Math.abs(ct)>=3)tuGood[i]=0;else if(o.seq!=tuSeq[i])tuGood[i]++;tuSeq[i]=o.seq;
+  const ok=tuGood[i]>=3,x=ct==null?null:Math.max(-50,Math.min(50,ct))+50;
+  return `<div class="turow"><b class="tun">${n==null?'&ndash;':note(n)}</b><div class="tub"><div>${'AB'[i]}: V/oct gives <b>${held?(o.out>0?'+':'')+o.out.toFixed(3)+' V':'what the patch asks'}</b>, expected <b>${want==null?'&ndash;':want.toFixed(2)+' Hz'}</b>, heard on IN ${'LR'[i]} <b>${o.hz?o.hz.toFixed(2)+' Hz':'no signal'}</b></div>
+  <div class="tum"><i></i>${x==null?'':`<u class="${ok?'ok':''}" style="left:${x}%"></u>`}</div></div><b class="tuc${ct!=null&&Math.abs(ct)>=15?' bad':''}">${ct==null?'':ok?'IN TUNE<br><small>'+ctS(ct)+' ct</small>':Math.abs(ct)<1000?ctS(ct)+' ct<br><small>tune '+(ct<0?'up':'down')+'</small>':ctS(ct/100)+'<br><small>semitones</small>'}</b></div>`;}).join('');
+ $('tuSay').textContent=tuSay||(!t.on?t.why||t.busy:TMINE?'':'Switched on '+(t.web?'on another page':'on the module')+'.');}
+async function tuGo(on,v){tuSay='';clearTimeout(tuT);tuN++;try{const r=await fetch(`/api/tuner?on=${on}&v=${v}`,{method:'POST'});if(r.ok){TU=await r.json();TMINE=+(on>0);tuGood=[0,0];}else tuSay=await r.text();}catch(e){tuSay='The module does not answer';}drawTu();tuT=setTimeout(tuPoll,300);}
+const tuSet=on=>tuGo(on,TU&&TU.on?TU.v:0),tuVolt=v=>tuGo(TU.on,v),tuFor=n=>{tuNote=n;tuGood=[0,0];drawTu();};
+// Only while the tab is open. Without a reference it also stops when you scroll the card away or look at another window
+async function tuPoll(){clearTimeout(tuT);if(location.hash!='#tools'||!$('tuOut'))return tuBye();const b=$('tuOut').getBoundingClientRect();
+ if(TMINE||(!document.hidden&&b.bottom>0&&b.top<innerHeight)){const n=tuN;try{const t=await (await fetch('/api/tuner'+(TMINE?'?beat=1':''))).json();if(n!=tuN)return;TU=t;if(!TU.on||!TU.web)TMINE=0;drawTu();}catch(e){}}
+ clearTimeout(tuT);tuT=setTimeout(tuPoll,TU&&TU.on?500:1000);}
+function tuBye(){if(TMINE){TMINE=0;navigator.sendBeacon('/api/tuner?on=0');}}
+addEventListener('pagehide',tuBye);
 // v3.47 the multi-octave drift test
 let OD=null;
 const OCTN=['C4','C2','C3','C4','C5','C6','C7','C4'];
@@ -1641,11 +1669,11 @@ const TABS=['rack','cables','patches','tools'];
 function tab(){let t=(location.hash||'#rack').slice(1);if(t=='seq'||t=='song'){location.hash='#rack';openSeq(t=='seq'?1:3);return;}if(!TABS.includes(t))t='rack';TABS.forEach(s=>{$(s).style.display=s==t?'':'none';$('t'+s).classList.toggle('on',s==t);});closePopQuiet();render();}
 function closePopQuiet(){$('pop').style.display='none';}
 function render(){const t=(location.hash||'#rack').slice(1);if(t=='rack'||t=='')drawRack();else $('ed').innerHTML='';  // its ids are reused by the pop-up in the cables tab
- if(t=='cables')drawPatch();if(t=='patches')drawList();if(t=='tools'){if(!$('monOn'))drawTools();monPoll();}drawSeqWin();}
+ if(t=='cables')drawPatch();if(t=='patches')drawList();if(t=='tools'){if(!$('monOn'))drawTools();monPoll();tuPoll();}else tuBye();drawSeqWin();}
 async function reload(){EP=0;EB=[0,0];if(S.seq)delete S.seq.bank,delete S.seq.bank2;delete S.drum_pat;await new Promise(r=>setTimeout(r,150));P=await (await fetch('/api/patch')).json();V=P.values;posLoad();undoReset();head();render();drawSongCtl();list();songs();drawList();}
 window.onhashchange=tab;addEventListener('resize',()=>render());
 document.addEventListener('pointerdown',e=>{const p=$('pop');if(p.style.display=='block'&&!p.contains(e.target)&&!e.target.closest('.cable,.mblk,.cab,.ctl'))closePop();});
-(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;posLoad();undoReset();loadTpl();head();tab();drawSongCtl();list();songs();presets();loadList();poll();})();
+(async()=>{setTheme(document.documentElement.dataset.theme);setLive(LIVE);C=await (await fetch('/api/patch/choices')).json();catBar();initPatch();initRoll();initDrums();P=await (await fetch('/api/patch')).json();V=P.values;posLoad();undoReset();loadTpl();head();tab();scrollTo(0,0);drawSongCtl();list();songs();presets();loadList();poll();})();
 </script></body></html>)HTML";
 
 }  // namespace patchpage

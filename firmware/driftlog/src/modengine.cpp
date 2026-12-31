@@ -384,7 +384,10 @@ static int patchGoto = -1;  // v3.38: a MIDI program change asks for this patch,
 static int patchStep = 0;  // v3.20: Next / Previous patch presses not yet handled by the web task
 static volatile bool calMute = false;  // VCO calibration: all CV outs at 0 V
 static volatile bool testHold = false;  // v3.47 the drift test: the same, and it has both V/oct jacks
-static bool cvQuiet() { return calMute || testHold; }
+static volatile uint8_t refHold = 0;    // v3.68 the reference of the tuner (vref.cpp) has these V/oct jacks, a bit each
+static bool jackTaken(int o) { return testHold || (refHold >> o & 1); }  // that V/oct jack is not for the patch now
+// The CV outs too: an LFO that goes to the FM input of the oscillator would spoil the reading
+static bool cvQuiet() { return calMute || testHold || refHold; }
 static Glide glides[2];              // v3.42, per V/oct jack
 static uint32_t glideTrig[2];        // the note count of its voice, and if its key was down: tied or not?
 static bool glideGate[2];
@@ -884,7 +887,8 @@ static void HOT task(void *) {
         }
       }
       // v3.52 the rules (switcher.h). They look at the triggers and voltages of the last tick, like the
-      // inputs above. Not during the drift test: that has to stay on its own patch.
+      // inputs above. Not during the drift test or the tuner's reference: the patch
+      // has to come back as it was.
       if (rulesSeen != rulesVersion) {
         Lock lk;
         rulesOn = false;
@@ -897,7 +901,7 @@ static void HOT task(void *) {
       for (auto &w : watch) {
         using namespace switcher;
         const Rule &r = w.rule();
-        if (r.source == Source::None || testHold) continue;
+        if (r.source == Source::None || testHold || refHold) continue;
         const float value = r.source == Source::Trigger ? prevTrig[r.which]
                             : r.source == Source::CvOut ? prevCv[r.which]
                             : r.source == Source::Key   ? keyDown[r.which >> 5] >> (r.which & 31) & 1
@@ -1447,7 +1451,7 @@ static void HOT task(void *) {
         voct::setVolts(o, voct::volts(o));  // the last voltage the drift loop / MIDI asked for
         lastVoct[o] = NAN;
       }
-      if (testHold) {  // octdrift.cpp owns both
+      if (jackTaken(o)) {  // octdrift.cpp or vref.cpp has it
         lastVoct[o] = NAN;  // write again afterwards
         continue;
       }
@@ -1541,7 +1545,7 @@ static void HOT task(void *) {
       if (prevEoc[k]) l.eoc |= 1 << k;
     }
     for (int o = 0; o < 2; o++) {
-      const bool own = cfg.voct[o] == patch::VoctFunc::Drift && !testHold;  // tuner.cpp has that one
+      const bool own = cfg.voct[o] == patch::VoctFunc::Drift && !jackTaken(o);  // tuner.cpp has that one
       l.voctV[o] = own || voct::audioIsOn(o) ? 0 : voct::volts(o);
     }
     if (nowMs - worstReset > 1000) {
@@ -1745,6 +1749,7 @@ void toggleMute(int out) {
 
 void setCalMute(bool on) { calMute = on; }
 void setTestHold(bool on) { testHold = on; }
+void setRefHold(int mask) { refHold = (uint8_t)mask; }
 
 void setRules(const switcher::Rule *rules) {
   Lock lk;

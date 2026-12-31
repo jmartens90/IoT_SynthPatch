@@ -14,6 +14,7 @@
 #include "thermstate.h"
 #include "tuner.h"
 #include "voct.h"
+#include "vref_jacks.h"
 
 extern const char *FW_VERSION;  // main.cpp
 
@@ -309,6 +310,7 @@ static void holdBoth(float v, bool steady) {
 
 static void enter(State s) {
   if (state == State::Off) {
+    vref::take(vref::TEST);  // the reference of the tuner lets go, and has to wait
     modengine::setTestHold(true);
     delay(5);  // the engine finishes the tick it is in
   }
@@ -349,6 +351,7 @@ static void leave(const char *why) {
   state = State::Off;
   holdBoth(NAN, true);
   modengine::setTestHold(false);
+  vref::give(vref::TEST);
   Guard lk;
   t().st.state = State::Off;
   t().st.step = -1;

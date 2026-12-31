@@ -82,6 +82,13 @@ class FakeHost : public UiHost {
   void setVoctSwap(bool) override {}
   void tunerOpen(int) override {}
   void tunerClose(int, float) override {}
+  vref::State ref;
+  vref::State refState() override { return ref; }
+  std::string refSet(int m, int v) override {
+    ref.mask = (uint8_t)m, ref.volts = (int8_t)v;
+    return "";
+  }
+  void refLeave() override { ref.mask = 0; }
   void tunerLeds(int) override {}
   void toggleMute(int) override {}
   bool muted(int) override { return false; }
@@ -332,6 +339,24 @@ int main(int argc, char **argv) {
     ui.draw(c, l);
   }
   save(c, dir + "13_tuner_in.ppm");
+  ui.press();  // v3.68 V/oct A at a reference voltage
+  ui.turn(1);
+  ui.press();
+  l.in[0] = {true, 262.9f, 2.0f, 7};
+  l.in[1] = {true, 523.4f, 2.0f, 7};
+  ui.draw(c, l);
+  save(c, dir + "13b_tuner_a.ppm");
+  ui.press();
+  ui.turn(5);  // both, and one octave up
+  ui.press();
+  ui.turn(1);
+  ui.press();
+  ui.turn(1);
+  for (int k = 8; k < 12; k++) {
+    l.in[0].seq = l.in[1].seq = k;
+    ui.draw(c, l);
+  }
+  save(c, dir + "13c_tuner_both.ppm");
   open(TUNING, 1);  // VCO calibration: step 1, tuning
   l.in[0] = {true, 64.9f, 2.0f, 3};
   ui.draw(c, l);

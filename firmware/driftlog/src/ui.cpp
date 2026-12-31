@@ -2992,114 +2992,203 @@ class DriftPage : public MenuPage {
 };
 
 // ---------------------------------------------------------------- tuner
-// Pick a note (or Auto), play the oscillator into IN L or IN R, turn its knob until the
-// meter is in the middle and the box turns green.
+// Turn the knob of the oscillator until the meter is in the middle and the box turns green.
+//
+// v3.68: it only listens, the patch plays on. Or it gives the oscillator a voltage you can trust: "V/oct" chooses the
+// jack(s), "Volts" 0 V or whole octaves from it. The meter then shows how far the oscillator is from the note that
+// belongs to that voltage. Leaving the page lets go (vref.h).
 class TunerPage : public Page {
  public:
-  std::string title() const override { return std::string("Tuner  ") + (input_ ? "IN R (J28)" : "IN L (J26)"); }
+  std::string title() const override { return "Tuner"; }
+  bool holdsJack() const override { return true; }  // the screen goes off: this page closes
+  bool keepAwake() const override { return mask_; }
 
-  void enter(Ui &ui) override {
-    good_ = 0;
-    ui.host().tunerOpen(input_);
+  void enter(Ui &) override {
+    good_[0] = good_[1] = 0;
+    field_ = 0;
+    edit_ = false;
+    said_.clear();
   }
-  bool holdsJack() const override { return true; }
   void leave(Ui &ui) override {
     ui.host().tunerLeds(-1);
-    // Tuned to the note? Then the drift loop holds exactly that note from now on.
-    ui.host().tunerClose(input_, inTune() ? lastTargetHz_ : 0);
+    ui.host().refLeave();
+    mask_ = 0;
   }
-  void turn(int d, Ui &) override {
-    target_ += d;  // -1 = Auto, 0..11 = C..B
-    target_ = target_ < -1 ? -1 : (target_ > 11 ? 11 : target_);
-    good_ = 0;
+  void turn(int d, Ui &ui) override {
+    auto lim = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
+    said_.clear();
+    if (!edit_) {
+      field_ = lim(field_ + d, 0, mask_ ? 1 : 2);
+    } else if (field_ == 0) {
+      pick_ = lim(pick_ + d, 0, 3);  // only counts after the push: turning past A must not move that oscillator
+    } else if (field_ == 2) {
+      input_ = lim(input_ + d, 0, 1);
+      good_[input_] = 0;
+    } else if (mask_) {
+      const int v = lim(volts_ + d, vref::lowest(ui.host().bipolar()), vref::MAX_V);
+      if (v != volts_) set(ui, mask_, v);
+    } else {
+      target_ = lim(target_ + d, -1, 11);  // -1 = Auto, 0..11 = C..B
+      good_[0] = good_[1] = 0;
+    }
   }
-  void press(Ui &ui) override {  // switch input L <-> R
-    leave(ui);
-    input_ ^= 1;
-    enter(ui);
+  void press(Ui &ui) override {
+    said_.clear();
+    edit_ = !edit_;
+    if (field_) return;
+    if (edit_) pick_ = mask_;
+    else if (pick_ != mask_) set(ui, pick_, mask_ ? volts_ : 0);
+  }
+  bool back(Ui &) override {  // first out of the field, then out of the page
+    const bool was = edit_;
+    edit_ = false;
+    return was;
   }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    see(ui.host().refState());  // also when the web page or a test changed it
     c.clear(col::BG);
     Ui::titleBar(c, title(), l);
-    const UiLive::Input &in = l.in[input_];
-    static const char *nn[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
-    // Target choice on the left
-    c.text(16, 44, target_ < 0 ? "Auto" : nn[target_], col::ACCENT, Font::Big);
+    static const char *OUT[4] = {"Listen", "A", "B", "A + B"};
+    const int shown = edit_ && field_ == 0 ? pick_ : mask_;
+    chip(c, 0, 8, 132, "V/oct", OUT[shown]);
+    chip(c, 1, 146, 92, mask_ ? "Volts" : "Note", mask_ ? volts_ ? fmt("%+.0f", (double)volts_) : std::string("0") : target_ < 0 ? "Auto" : NAMES[target_]);
+    if (!mask_) chip(c, 2, 244, 68, "In", input_ ? "R" : "L");
 
-    if (!in.valid) {
-      c.text(Canvas::W / 2 + 40, 50, "no signal", col::DIM, Font::Big, Align::Center);
-      good_ = 0;
-      ui.host().tunerLeds(0);
-      return;
-    }
-
-    // Which note are we nearest to? midi = 69 + 12 * log2(f / 440)
-    double midi = 69.0 + 12.0 * std::log2(in.hz / 440.0);
-    int note;
-    if (target_ < 0) {
-      note = (int)std::lround(midi);
-    } else {  // the target note's octave that is nearest to what we hear
-      double oct = std::round((midi - target_) / 12.0);
-      note = target_ + 12 * (int)oct;
-    }
-    double targetHz = 440.0 * std::pow(2.0, (note - 69) / 12.0);
-    double cents = 1200.0 * std::log2(in.hz / targetHz);
-    lastTargetHz_ = (float)targetHz;
-
-    // Count good readings in a row (a new reading arrives every 0.25 s)
-    if (in.seq != lastSeq_) {
-      lastSeq_ = in.seq;
-      good_ = std::fabs(cents) < 3.0 ? good_ + 1 : 0;
-    }
-
-    c.text(200, 44, noteName(note), col::TEXT, Font::Big, Align::Center);
-
-    // Meter: -50 .. +50 cents
-    const int mx = 20, mw = Canvas::W - 40, my = 130, mh = 26, mid = mx + mw / 2;
-    c.fillRect(mx, my, mw, mh, col::PANEL);
-    c.fillRect(mid - mw * 3 / 100, my, mw * 6 / 100 + 1, mh, col::INK ? rgb(198, 216, 186) : rgb(20, 70, 40));  // +-3 cents zone
-    for (int t : {-50, -25, -10, 0, 10, 25, 50}) {
-      int x = mid + t * mw / 100;
-      c.vline(x, my + mh, t == 0 ? 8 : 5, col::DIM);
-    }
-    double cl = cents < -50 ? -50 : (cents > 50 ? 50 : cents);
-    int nx = mid + (int)(cl * mw / 100);
-    uint16_t nc = std::fabs(cents) < 3 ? col::GOOD : (std::fabs(cents) < 15 ? col::WARN : col::BAD);
-    c.fillRect(nx - 2, my - 6, 5, mh + 12, nc);
-
-    // Big result box
-    const int by = 178, bh = 42;
-    bool ok = inTune();
-    if (ok) {
-      c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
-      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::INK, Font::Big, Align::Center);
+    if (mask_ == 3) {
+      both(c, l, ui);
     } else {
-      c.rect(20, by, Canvas::W - 40, bh, nc);
-      std::string s = fmt("%+.1f ct", cents) + (cents < 0 ? "  tune UP" : "  tune DOWN");
-      c.text(Canvas::W / 2, by + 13, s, nc, Font::Small, Align::Center);
+      one(c, l, ui, mask_ ? mask_ - 1 : input_);
     }
-
-    // The 8 mute LEDs show the same: middle two = in tune, left = flat, right = sharp.
-    int mask;
-    if (ok) mask = 0x18;
-    else {
-      int idx = (int)std::lround(3.5 + cl / 10.0);
-      idx = idx < 0 ? 0 : (idx > 7 ? 7 : idx);
-      mask = 1 << idx;
-    }
-    ui.host().tunerLeds(mask);
+    const bool warn = !said_.empty();
+    const std::string foot = warn ? said_ : mask_ ? "No patch, no MIDI here. Back = let go" : "Only listens: the patch plays on";
+    c.text(Canvas::W / 2, 220, foot.substr(0, 39), warn ? col::WARN : col::DIM, Font::Small, Align::Center);
   }
 
  private:
-  bool inTune() const { return good_ >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
+  static constexpr const char *NAMES[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  struct Heard {
+    bool valid = false;
+    int note = 60;
+    float want = 0, cents = 0;
+  };
+
+  void set(Ui &ui, int mask, int volts) {
+    said_ = ui.host().refSet(mask, volts);
+    see(ui.host().refState());  // at once: the next turn can come before the next picture
+  }
+  void see(const vref::State &r) {
+    if (r.mask == mask_ && r.volts == volts_) return;
+    mask_ = r.mask;
+    volts_ = r.volts;
+    good_[0] = good_[1] = 0;
+    if (mask_ && field_ == 2) field_ = 0, edit_ = false;
+    if (!mask_ && *r.why) said_ = r.why;
+  }
+
+  void chip(Canvas &c, int f, int x, int w, const char *name, const std::string &value) {
+    const bool here = f == field_;
+    if (here && edit_) c.fillRect(x, 30, w, 24, col::ACCENT);
+    else c.rect(x, 30, w, 24, here ? col::ACCENT : col::LINE);
+    c.text(x + 6, 34, name, here && edit_ ? col::BG : col::DIM);
+    c.text(x + w - 6, 34, value, here && edit_ ? col::BG : col::TEXT, Font::Small, Align::Right);
+  }
+
+  // The note it should be, and how far the oscillator on input o is from it
+  Heard hear(const UiLive &l, Ui &ui, int o) {
+    const UiLive::Input &in = l.in[o];
+    Heard h;
+    h.valid = in.valid && in.hz > 0;
+    const double midi = h.valid ? 69.0 + 12.0 * std::log2(in.hz / 440.0) : 60;
+    if (mask_ >> o & 1) h.note = vref::noteAt(ui.host().refZero(o), volts_);
+    else if (target_ < 0) h.note = (int)std::lround(midi);
+    else h.note = target_ + 12 * (int)std::lround((midi - target_) / 12.0);  // in the octave we hear
+    h.want = vref::hzOf(h.note);
+    if (h.valid) h.cents = vref::centsOff(in.hz, h.want);
+    // Count good readings in a row (a new one arrives every 0.25 s)
+    if (!h.valid) good_[o] = 0;
+    else if (in.seq != lastSeq_[o]) good_[o] = std::fabs(h.cents) < 3 ? good_[o] + 1 : 0;
+    lastSeq_[o] = in.seq;
+    return h;
+  }
+  bool inTune(int o) const { return good_[o] >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
+  static uint16_t colour(float ct) { return std::fabs(ct) < 3 ? col::GOOD : std::fabs(ct) < 15 ? col::WARN : col::BAD; }
+  static std::string off(float ct) {  // far off: in semitones, or the number doesn't say much
+    return std::fabs(ct) < 1000 ? fmt("%+.1f ct", (double)ct) : fmt("%+.1f semitones", ct / 100.0);
+  }
+
+  static void meter(Canvas &c, int y, int h, const Heard &e) {  // -50 .. +50 cents
+    const int x = 20, w = Canvas::W - 40, mid = x + w / 2;
+    c.fillRect(x, y, w, h, col::PANEL);
+    c.fillRect(mid - w * 3 / 100, y, w * 6 / 100 + 1, h, col::INK ? rgb(198, 216, 186) : rgb(20, 70, 40));  // the +-3 cents zone
+    for (int t : {-50, -25, -10, 0, 10, 25, 50}) c.vline(mid + t * w / 100, y + h, t == 0 ? 8 : 5, col::DIM);
+    if (!e.valid) return;
+    const float ct = e.cents < -50 ? -50 : e.cents > 50 ? 50 : e.cents;
+    c.fillRect(mid + (int)(ct * w / 100) - 2, y - 4, 5, h + 8, colour(e.cents));
+  }
+
+  std::string volts(int o) const { return mask_ >> o & 1 ? fmt(volts_ ? "%+.3f V" : "%.3f V", (double)volts_) : std::string("the patch"); }
+
+  void one(Canvas &c, const UiLive &l, Ui &ui, int o) {
+    const Heard h = hear(l, ui, o);
+    const bool forced = mask_ >> o & 1;
+    c.text(20, 66, h.valid || forced ? noteName(h.note) : "--", col::ACCENT, Font::Big);
+    const int x = 118, x2 = 304;
+    c.text(x, 62, "V/oct gives", col::DIM);
+    c.text(x2, 62, volts(o), col::TEXT, Font::Small, Align::Right);
+    c.text(x, 80, "Expected", col::DIM);
+    c.text(x2, 80, h.valid || forced ? fmt("%.2f Hz", (double)h.want) : "--", col::TEXT, Font::Small, Align::Right);
+    c.text(x, 98, o ? "Heard, IN R" : "Heard, IN L", col::DIM);
+    c.text(x2, 98, h.valid ? fmt("%.2f Hz", (double)l.in[o].hz) : "no signal", h.valid ? col::TEXT : col::WARN, Font::Small, Align::Right);
+    meter(c, 126, 24, h);
+
+    const int by = 170, bh = 42;
+    if (h.valid && inTune(o)) {
+      c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
+      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::INK, Font::Big, Align::Center);
+    } else if (h.valid) {
+      c.rect(20, by, Canvas::W - 40, bh, colour(h.cents));
+      c.text(Canvas::W / 2, by + 13, off(h.cents) + (h.cents < 0 ? "  tune UP" : "  tune DOWN"), colour(h.cents), Font::Small, Align::Center);
+    }
+    // The 8 LEDs show the same: middle two = in tune, left = flat, right = sharp
+    int leds = 0;
+    if (h.valid && inTune(o)) leds = 0x18;
+    else if (h.valid) {
+      const int k = (int)std::lround(3.5 + h.cents / 10.0);
+      leds = 1 << (k < 0 ? 0 : k > 7 ? 7 : k);
+    }
+    ui.host().tunerLeds(leds);
+  }
+
+  void both(Canvas &c, const UiLive &l, Ui &ui) {
+    int leds = 0;
+    for (int o = 0; o < 2; o++) {
+      const Heard h = hear(l, ui, o);
+      const int y = 62 + 78 * o;
+      c.text(20, y, (o ? "B  " : "A  ") + noteName(h.note) + "  " + volts(o), col::ACCENT);
+      c.text(304, y, fmt("expected %.2f", (double)h.want), col::DIM, Font::Small, Align::Right);
+      const bool ok = h.valid && inTune(o);
+      c.text(20, y + 18, h.valid ? fmt("%.2f Hz", (double)l.in[o].hz) : std::string(o ? "no signal on IN R" : "no signal on IN L"), h.valid ? col::TEXT : col::WARN);
+      if (h.valid) c.text(304, y + 18, ok ? "IN TUNE" : off(h.cents) + (h.cents < 0 ? " UP" : " DOWN"), ok ? col::GOOD : colour(h.cents), Font::Small, Align::Right);
+      meter(c, y + 42, 12, h);
+      // Four LEDs each: the middle two = in tune, the outer ones = flat or sharp
+      if (h.valid) leds |= (ok ? 6 : h.cents < 0 ? 1 : 8) << (4 * o);
+    }
+    ui.host().tunerLeds(leds);
+  }
+
+  int field_ = 0;  // 0 = V/oct, 1 = volts or note, 2 = input
+  bool edit_ = false;
+  int pick_ = 0;   // the choice before the push
+  int mask_ = 0, volts_ = 0;  // what is on, as last seen
   int input_ = 0;   // 0 = IN L (J26), 1 = IN R (J28)
   int target_ = 0;  // C
-  int good_ = 0;
-  uint32_t lastSeq_ = 0;
-  float lastTargetHz_ = 0;
+  int good_[2] = {0, 0};
+  uint32_t lastSeq_[2] = {0, 0};
+  std::string said_;
 };
+constexpr const char *TunerPage::NAMES[12];
 
 // ---------------------------------------------------------------- screen + WiFi
 class ScreenPage : public MenuPage {

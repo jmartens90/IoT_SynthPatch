@@ -41,6 +41,7 @@
 #include "thermalcal.h"
 #include "thermstate.h"
 #include "tuner.h"
+#include "vref_jacks.h"
 #include "noiseout.h"
 #include "ui_task.h"
 #include "voct.h"
@@ -48,7 +49,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.67";
+const char *FW_VERSION = "driftlog-3.68";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -152,6 +153,8 @@ static void controlTask(void *) {
       thermstate::poll(eff);
     }
     if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
+    vref::poll();
+    if (vref::state().mask) iv.sweep = true;  // another note on purpose: not drift
 
     if (millis() - lastShtMs >= 1000 || !lastShtMs) {  // (v3.62: every second, and at once after the start)
       // Exactly one per second: the temperature log counts on it. After something slow it starts counting again
@@ -361,6 +364,7 @@ void setup() {
   ui_task::recover();
   heapMark("storage");
   tuner::begin();
+  vref::begin();  // before the test: that one can take the jacks at once
   thermalcal::begin();  // before the test: that one uses the table
   thermstate::begin();
   models::begin();

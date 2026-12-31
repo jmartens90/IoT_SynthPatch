@@ -26,6 +26,7 @@
 #include "tuner.h"
 #include "ui.h"
 #include "voct.h"
+#include "vref_jacks.h"
 #include "psram_alloc.h"
 #include "web.h"
 #include "webpatch.h"
@@ -174,8 +175,18 @@ class FirmwareHost : public UiHost {
     tuner::tuners[0].resetCorrection();
     tuner::tuners[1].resetCorrection();
   }
-  void tunerOpen(int input) override { tuner::tuners[input].pause(); }
-  void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
+  void tunerOpen(int input) override {
+    vref::take(vref::CALIBRATION);
+    tuner::tuners[input].pause();
+  }
+  void tunerClose(int input, float hz) override {
+    tuner::tuners[input].resume(hz);
+    vref::give(vref::CALIBRATION);
+  }
+  vref::State refState() override { return vref::state(); }
+  std::string refSet(int mask, int volts) override { return vref::set(mask, volts, vref::Owner::Module); }
+  void refLeave() override { vref::leave(vref::Owner::Module); }
+  int refZero(int o) override { return tuner::tuners[o].zeroNote(); }
   voctcode::Code voctCode(int input, float v) override { return voct::codeFor(input, v); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
   void monitorSet(int input, bool on, float limit) override { tuner::tuners[input].setMonitor(on, limit); }

@@ -32,6 +32,7 @@
 #include "toolview.h"
 #include "vcotable.h"
 #include "voctcode.h"
+#include "vref.h"
 
 // ---------------------------------------------------------------- live values for the screen
 // Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
@@ -119,6 +120,11 @@ class UiHost {
   virtual void setVoctSwap(bool s) = 0;       // which V/oct jack goes with which audio input
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
+  // v3.68 the reference voltage of the tuner (vref.h). mask: 1 = V/oct A, 2 = B, 3 = both, 0 = let go; "" = done
+  virtual vref::State refState() { return {}; }
+  virtual std::string refSet(int /*mask*/, int /*volts*/) { return ""; }
+  virtual void refLeave() {}                  // the tuner page closes
+  virtual int refZero(int /*o*/) { return 60; }  // the note at 0 V
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
   virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips

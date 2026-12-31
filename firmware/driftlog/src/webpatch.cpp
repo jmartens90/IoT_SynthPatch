@@ -41,6 +41,8 @@
 #include "models.h"
 #include "octdrift_task.h"
 #include "thermstate.h"
+#include "tuner.h"
+#include "vref_jacks.h"
 #include <LittleFS.h>
 
 #include "thermalcal.h"
@@ -811,6 +813,31 @@ static void thermalLog() {
   srv->sendContent("");
 }
 
+// v3.68 the tuner: what is heard on both inputs, and the reference voltage (vref.h).
+// GET ?beat=1 = the page that switched it on is still open. on = 0..3 (bit 0 = V/oct A), v = volts
+static void sendTuner() {
+  if (srv->arg("beat") == "1") vref::beat();
+  const vref::State r = vref::state();
+  String j = "{\"on\":" + String(r.mask) + ",\"v\":" + String(r.volts) + ",\"low\":" + String(vref::lowest(voct::bipolar())) +
+             ",\"web\":" + (r.owner == vref::Owner::Web ? "true" : "false") + ",\"busy\":\"" + vref::busy() + "\",\"why\":\"" + r.why +
+             "\",\"osc\":[";
+  for (int o = 0; o < 2; o++) {
+    const freq::Reading in = freq::latestFast(o);
+    const int zero = tuner::tuners[o].zeroNote(), note = vref::noteAt(zero, r.volts);
+    const bool on = r.holds(o);
+    j += String(o ? "," : "") + "{\"hz\":" + jnum(in.valid ? in.hz : NAN, 3) + ",\"zero\":" + String(zero) + ",\"seq\":" + String(in.seq) +
+         ",\"out\":" + jnum(on ? (float)r.volts : NAN, 3) + ",\"note\":" + (on ? String(note) : String("null")) +
+         ",\"want\":" + jnum(on ? vref::hzOf(note) : NAN, 3) +
+         ",\"ct\":" + jnum(on && in.valid ? vref::centsOff(in.hz, vref::hzOf(note)) : NAN, 2) + "}";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+static void setTuner() {
+  const char *no = vref::set(srv->arg("on").toInt(), srv->arg("v").toInt(), vref::Owner::Web);
+  if (*no) return srv->send(409, "text/plain", no);
+  sendTuner();
+}
+
 static void sendOct() {
   const octdrift::Status s = octdrift::status();
   String j;
@@ -1547,6 +1574,8 @@ void begin(WebServer &server) {
   server.on("/api/styles", styleList);
   server.on("/api/monitor", HTTP_GET, sendMonitor);
   server.on("/api/monitor", HTTP_POST, setMonitor);
+  server.on("/api/tuner", HTTP_GET, sendTuner);
+  server.on("/api/tuner", HTTP_POST, setTuner);
   server.on("/api/octdrift", HTTP_GET, sendOct);
   server.on("/api/octdrift", HTTP_POST, setOct);
   server.on("/multioctave.csv", octCsv);
