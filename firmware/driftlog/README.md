@@ -651,9 +651,9 @@ oscillator was turned after the 88-key table was made.
   - Code: include/adaptive.h (tools/test_adaptive.cpp), include/adaptsim.h (tools/test_adaptsim.cpp), src/octdrift.cpp, src/models.cpp.
 
 **v3.65:** simpler. The samples, the sample players and their distortion are gone; the drum sequencer stays and gives gates.
-  - Drums: two clicks left from CV 1 on the home screen (Live is in between). A grid of 8 drums, 16 steps per screen. Push = edit: turn = step,
-    push = hit on or off, hold = next drum, back = ready. Hold on the page = its settings, with a CV jack per drum (*Outputs*). On the web page: Drum
-    sequencer, a jack under the name of each drum, or *Drums 1-8 to CV 1-8*. A drum is a gate, so it can also trigger a module.
+  - Drums: a grid of 8 drums, 16 steps per screen (since 3.67 Menu > Sequencers > Drum grid). Turn = step, push = hit on or off, hold = next
+    drum. The CV jack per drum and the recording: the line below it, *Drums: jacks, record*. On the web page: Drum sequencer, a jack under the
+    name of each drum, or *Drums 1-8 to CV 1-8*. A drum is a gate, so it can also trigger a module.
   - Live: the page left of CV 1. It shows the 8 CVs, GATE 1-8 and the 8 buttons with what they do, lit while they are on, and in words what the
     last one you pressed did. On the CV pages two rows of small lights show the same.
   - While you play, nothing is written to the flash: writing stops both cores for 20 to 45 ms, which you can hear. The log waits in memory (at most
@@ -661,10 +661,12 @@ oscillator was turned after the 88-key table was made.
   - A patch with samples from an older version still loads; those jacks are silent. The files on the SD card are not touched.
   - Code: `drumJack()` and `upgrade()` in include/patch.h, `music()` in src/voct.cpp, src/noiseout.cpp (the sound of a Noise module).
 
-**v3.66:** Back on the home screen = **Jacks and buttons**: the 8 CVs, V/oct A and B, GATE 1-8 and the 8 buttons, each with what it does.
-  - Turn = the next one (or press a button on the panel: the cursor goes there), push = change it. The new function only starts when you push again;
-    back = cancel. A Transpose asks how far next. On a CV jack, push opens its settings, with the mode on the first line.
-  - Also from Live (push) and Menu > Controls. Back no longer starts a recording: that is Menu > Sequencers > Record MIDI, and for the drums
-    hold on the Drums page > Record / stop, or a button with *Record drums*. While something records, Back still stops the drums or shows the count.
-  - Fixed: on the Live page a button that selects its CV no longer takes you away from that page.
-  - Code: `PanelPage` in src/ui.cpp.
+**v3.66, v3.67:** Back on the home screen shows what the gate and the button of that CV do. On CV 3: GATE 3 and button 3, nothing else. On V/oct: what
+that jack plays.
+  - Turn = the other one, push = change it. The new function only starts when you push again; back = cancel. A Transpose asks how far next.
+    Pressing another panel button that is set to *Select its CV* goes to the page of that CV.
+  - The whole panel at once: push on Live, or Menu > Controls > All jacks and buttons.
+  - The home screen goes from Live (left) over CV 1-8 and V/oct A and B to the patches (right), and stops at both ends.
+  - Recording: Menu > Sequencers > Record MIDI, for the drums *Drums: jacks, record*, or a button with *Record drums*. While something records,
+    Back still stops the drums or shows the count.
+  - Code: `PanelPage` and `DrumGridPage` in src/ui.cpp.

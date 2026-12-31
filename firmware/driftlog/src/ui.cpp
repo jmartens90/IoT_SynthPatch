@@ -295,18 +295,26 @@ static std::string funcText(BtnFunc f, int n) {
 }
 
 // ---------------------------------------------------------------- jacks and buttons (v3.66)
-// Back on the home screen opens it: every jack and button of the panel with what it does.
-// Turn = the next one, push = change it. While you choose, nothing happens to the sound: the new
+// Back on a CV opens it with only the gate and the button that belong to that CV (v3.67), on V/oct
+// with only that jack. From Live, or from the menu, it shows the whole panel. Turn = the next one, push = change it. While you choose, nothing happens to the sound: the new
 // function starts when you push again. A press on a panel button brings the cursor to that button.
 class PanelPage : public Page {
  public:
   enum { CV = 0, VOCT = NUM_OUT, GATE = VOCT + 2, BUTTON = GATE + NUM_OUT, ITEMS = BUTTON + NUM_OUT };
   std::string title() const override { return "Jacks and buttons"; }
   void select(int k) { sel_ = k < 0 || k >= ITEMS ? 0 : k; }
+  // jack 0..7 = only GATE and button n, 8 / 9 = only V/oct A / B, -1 = all
+  void only(int jack) {
+    only_ = jack;
+    sel_ = jack < 0 ? 0 : jack < VOCT ? GATE + jack : jack;
+  }
+  int onlyJack() const { return only_; }
+  bool editing() const { return edit_; }
   void enter(Ui &) override { edit_ = 0, first_ = true; }
   void turn(int d, Ui &ui) override {
     if (!edit_) {
-      sel_ = ((sel_ + d) % ITEMS + ITEMS) % ITEMS;
+      if (only_ < 0) sel_ = std::min(ITEMS - 1, std::max(0, sel_ + d));
+      else if (only_ < VOCT) sel_ = (d > 0 ? BUTTON : GATE) + only_;
       return;
     }
     if (edit_ == 2) {  // how far a Transpose goes
@@ -350,10 +358,11 @@ class PanelPage : public Page {
     // (not on the first frame: a button that is already on wasn't pressed just now)
     if (!edit_ && !first_)
       for (int n = 0; n < NUM_OUT; n++)
-        if ((l.buttons & ~was_) >> n & 1) sel_ = BUTTON + n;
+        if (((l.buttons & ~was_) >> n & 1) && (only_ < 0 || only_ == n)) sel_ = BUTTON + n;
     was_ = l.buttons, first_ = false;
 
     c.clear(col::BG);
+    if (only_ >= 0) return drawOne(c, l, s);
     Ui::titleBar(c, title(), l);
     static constexpr int X = 34, W = 36, VX = 46, VW = 136, Y_CV = 32, Y_VOCT = 72, Y_GATE = 99, Y_BTN = 137;
     c.text(2, Y_CV + 1, "CV", col::DIM), c.text(2, Y_VOCT + 1, "V/oct", col::DIM);
@@ -402,7 +411,7 @@ class PanelPage : public Page {
       const std::string to = listeners(s, gate ? n : TRIG_BTN1 + n);
       more = to.empty() ? "triggers nothing" : "triggers " + to;
     }
-    if (edit_ == 2) more = "how far: " + std::string(semis_ > 0 ? "+" : "") + std::to_string(semis_) + " semitones";
+    if (edit_ == 2) more = semisText();
     c.text(4, 182, name + ": ", col::TEXT);
     c.text(4 + ((int)name.size() + 2) * 8, 182, what, edit_ == 1 ? col::EDIT : col::TEXT);
     c.text(4, 200, more.substr(0, 39), edit_ == 2 ? col::EDIT : col::DIM);
@@ -410,6 +419,39 @@ class PanelPage : public Page {
   }
 
  private:
+  // One CV: its gate and its button, each in a block that lights up while it is on
+  void drawOne(Canvas &c, const UiLive &l, Settings &s) {
+    const bool voct = only_ >= VOCT;
+    const std::string nr = std::to_string(only_ + 1);
+    Ui::titleBar(c, voct ? (only_ == VOCT ? "V/oct A" : "V/oct B") : "CV " + nr, l);
+    auto block = [&](int k, int y, bool on, uint16_t colour, const std::string &name, const std::string &what, const std::string &more) {
+      const bool mine = sel_ == k;
+      c.rect(6, y, Canvas::W - 12, 78, mine ? edit_ ? col::EDIT : col::TEXT : col::LINE);
+      if (mine) c.rect(7, y + 1, Canvas::W - 14, 76, edit_ ? col::EDIT : col::TEXT);
+      if (on) c.fillRect(14, y + 8, 80, 20, colour);
+      c.text(20, y + 10, name, on ? col::INK : col::DIM);
+      c.text(20, y + 33, what, mine && edit_ == 1 ? col::EDIT : col::TEXT);
+      c.text(20, y + 54, more.substr(0, 35), mine && edit_ == 2 ? col::EDIT : col::DIM);
+    };
+    if (voct) {
+      const int f = edit_ ? draft_ : (int)s.voct[only_ - VOCT];
+      block(only_, 36, false, col::GOOD, "plays", VOCT_FUNC_NAMES[f % (int)VoctFunc::COUNT], "");
+    } else
+      for (int b = 0; b < 2; b++) {
+        const int k = (b ? BUTTON : GATE) + only_;
+        const ButtonCfg &g = b ? s.button[only_] : s.gateFn[only_];
+        const bool mine = sel_ == k;
+        const std::string to = listeners(s, b ? TRIG_BTN1 + only_ : only_);
+        block(k, b ? 122 : 36, (b ? l.buttons : l.gates) >> only_ & 1, b ? col::EDIT : col::GOOD, (b ? "Button " : "Gate ") + nr,
+              funcText(mine && edit_ ? (BtnFunc)draft_ : g.func, only_),
+              mine && edit_ == 2 ? semisText() : to.empty() ? "triggers nothing" : "triggers " + to);
+      }
+    c.text(8, 214, edit_ ? "push = keep   back = cancel" : "push = change", col::DIM);
+  }
+  std::string semisText() const {
+    return "how far: " + std::string(semis_ > 0 ? "+" : "") + std::to_string(semis_) + " semitones";
+  }
+  int only_ = -1;
   ButtonCfg &cfg(Settings &s) const { return sel_ < BUTTON ? s.gateFn[sel_ - GATE] : s.button[sel_ - BUTTON]; }
   // The module that a CV jack plays (-1 = none), and the settings page that goes with the jack
   static int moduleOn(const Settings &s, int jack) {
@@ -443,12 +485,79 @@ class PanelPage : public Page {
   bool first_ = true;
 };
 
+// ---------------------------------------------------------------- the drum grid (v3.65, a page of its own since v3.67)
+// Menu > Sequencers > Drum grid. A row per drum, a column per step. Turn = step, push = a hit on or
+// off, hold = the next drum. The jacks and the recording are on the next line of that menu.
+class DrumGridPage : public Page {
+ public:
+  std::string title() const override { return "Drum grid"; }
+  void turn(int d, Ui &ui) override {
+    const int n = drumLen(ui);
+    step_ = ((step_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    Settings &s = ui.settings();
+    if (step_ >= drumLen(ui)) step_ = 0;
+    uint8_t &b = patHits(s, pattern(s))[lane_][step_ >> 3];
+    b ^= 1 << (step_ & 7);
+    if (b >> (step_ & 7) & 1) s.drum.on = 1;  // the first hit starts the drum sequencer
+    ui.changed();
+  }
+  bool longPress(Ui &) override {
+    lane_ = (lane_ + 1) % NUM_PADS;
+    return true;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    Settings &s = ui.settings();
+    playing_ = l.drumStep >= 0 ? l.drumPat : -1;
+    c.clear(col::BG);
+    const int p = pattern(s), len = patSteps(s, p) < 1 ? 1 : patSteps(s, p);
+    const auto &hit = patHits(s, p);
+    if (step_ >= len) step_ = 0;  // another pattern, and a shorter one
+    // 16 steps fit on the screen: the ones around the cursor
+    const int first = step_ / 16 * 16;
+    std::string head = "DRUMS  pattern " + std::to_string(p + 1);
+    if (len > 16) head += "  steps " + std::to_string(first + 1) + "-" + std::to_string(std::min(len, first + 16));
+    c.text(8, 22, head, col::TEXT);
+    const char *state = !s.drum.on ? "off" : l.clockRunning ? "plays" : "stopped";
+    c.text(Canvas::W - 8, 22, state, s.drum.on && l.clockRunning ? col::GOOD : col::DIM, Font::Small, Align::Right);
+    const int x0 = 44, y0 = 42, w = 17, h = 18;
+    for (int d = 0; d < NUM_PADS; d++) {
+      const int y = y0 + d * h, jack = drumJack(s, d);
+      const bool on = l.drumOut >> d & 1, mine = d == lane_;
+      if (on) c.fillRect(4, y, 36, h - 2, col::ACCENT);
+      c.text(8, y, std::to_string(d + 1), on ? col::INK : mine ? col::ACCENT : col::TEXT);
+      if (jack >= 0) c.text(20, y, ">" + std::to_string(jack + 1), on ? col::INK : col::DIM);
+      for (int k = 0; k < 16 && first + k < len; k++) {
+        const int at = first + k, x = x0 + k * w;
+        const bool x1 = hit[d][at >> 3] >> (at & 7) & 1, now = at == l.drumStep;
+        if (x1) c.fillRect(x, y, w - 3, h - 3, now ? col::ACCENT : col::TEXT);
+        else c.fillRect(x, y, w - 3, h - 3, now ? col::LINE : k % 4 ? col::PANEL : col::LINE);
+        if (mine && at == step_) c.rect(x - 1, y - 1, w - 1, h - 1, col::EDIT), c.rect(x - 2, y - 2, w + 1, h + 1, col::EDIT);
+      }
+    }
+    c.text(8, 190, "drum " + std::to_string(lane_ + 1) + "  step " + std::to_string(step_ + 1), col::EDIT);
+    if (l.rec) c.text(Canvas::W - 8, 190, recText(l), col::BAD, Font::Small, Align::Right);
+    bool out = false;
+    for (int d = 0; d < NUM_PADS; d++) out |= drumJack(s, d) >= 0 || !listeners(s, TRIG_DSEQ1 + d).empty();
+    c.text(8, 208, out ? "push = on / off   hold = next drum" : "no CV jacks yet: see the Drums menu", out ? col::DIM : col::WARN);
+  }
+
+ private:
+  int lane_ = 0, step_ = 0;  // the drum and the step that the encoder is on
+  int playing_ = -1;          // the pattern that plays, -1 = it stands still
+  int pattern(const Settings &s) const { return playing_ >= 0 ? playing_ : s.bank.pattern; }
+  int drumLen(Ui &ui) const {
+    const int n = patSteps(ui.settings(), pattern(ui.settings()));
+    return n < 1 ? 1 : n > DRUM_STEPS ? DRUM_STEPS : n;
+  }
+};
+
 class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
-  static constexpr int DRUMS = BANK + 1;     // v3.65: the drum sequencer
-  static constexpr int LIVE = BANK + 2;      // v3.65: what the gates and buttons do now
-  static constexpr int ITEMS = BANK + 3;
+  static constexpr int LIVE = BANK + 1;      // v3.65: what the gates and buttons do now
+  static constexpr int ITEMS = BANK + 2;
   std::string title() const override { return BRAND_NAME; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
@@ -456,28 +565,13 @@ class HomePage : public Page {
       ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
       return;
     }
-    if (step_ >= 0) {  // in the drum grid: the next or the previous step
-      const int n = drumLen(ui);
-      step_ = ((step_ + d) % n + n) % n;
-      return;
-    }
-    sel_ = ((sel_ + d) % ITEMS + ITEMS) % ITEMS;  // v3.65: round and round, so Live is one click left of CV 1
+    // From left to right: Live, CV 1..8, V/oct A and B, patches. It stops at both ends (v3.67)
+    const int p = std::min(ITEMS - 1, std::max(0, place() + d));
+    sel_ = p ? p - 1 : LIVE;
   }
   void press(Ui &ui) override {
     if (sel_ == BANK) return ui.push(ui.bankPage());
     if (sel_ == LIVE) return openPanel(ui);
-    if (sel_ == DRUMS) {  // first push = into the grid, then every push turns a step on or off
-      if (step_ < 0) {
-        step_ = 0;
-        return;
-      }
-      Settings &s = ui.settings();
-      if (step_ >= drumLen(ui)) step_ = 0;
-      uint8_t &b = patHits(s, pattern(s))[lane_][step_ >> 3];
-      b ^= 1 << (step_ & 7);
-      if (b >> (step_ & 7) & 1) s.drum.on = 1;  // the first hit starts the drum sequencer
-      return ui.changed();
-    }
     if (sel_ < NUM_OUT) {
       // Envelope / LFO: push = edit the picture. Every push moves on to the next part
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
@@ -507,11 +601,6 @@ class HomePage : public Page {
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
     if (sel_ == LIVE) return false;
-    if (sel_ == DRUMS) {
-      if (step_ < 0) ui.push(ui.drumPage());
-      else lane_ = (lane_ + 1) % NUM_PADS;
-      return true;
-    }
     if (sel_ == BANK) {  // v3.43
       ui.push(ui.savePage());
       return true;
@@ -530,22 +619,20 @@ class HomePage : public Page {
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
 
     c.clear(col::BG);
-    // Position dots along the top: which of the 13 you are looking at.
+    // Position dots along the top: which page you are looking at.
     if (noteFrames_ > 0) {  // the patch that was just opened
       noteFrames_--;
       c.text(8, 4, note_, col::ACCENT, Font::Small);
     } else
-      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
+      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == place() ? 4 : 2, k == place() ? col::ACCENT : col::LINE);
     if (l.rec || l.noteRec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
-    playing_ = l.drumStep >= 0 ? l.drumPat : -1;
     rec_ = l.rec, noteRec_ = l.noteRec;
     if (sel_ < NUM_OUT) {
       drawCv(c, l, ui.settings(), module(ui));
       lights(c, l);
-    } else if (sel_ == DRUMS) drawDrums(c, l, ui.settings());
-    else if (sel_ == LIVE) drawLive(c, l, ui.settings());
+    } else if (sel_ == LIVE) drawLive(c, l, ui.settings());
     else if (sel_ == BANK) {
       std::string a = ui.host().patchActive();
       c.text(10, 30, "PATCHES", col::TEXT, Font::Big);
@@ -574,21 +661,16 @@ class HomePage : public Page {
     note_ = note;
     noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
     edit_ = 0;
-    step_ = -1;
     if (sel_ == LIVE && note.empty()) return;  // v3.66: a button (no note), and Live shows the buttons: stay there
     sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
   }
   // Back while editing = cancel: the output goes back to how it was before the first push.
   bool back(Ui &ui) override {
-    if (step_ >= 0) {  // out of the drum grid
-      step_ = -1;
-      return true;
-    }
     if (!edit_) {
-      // While something records, Back is still about that. Else (v3.66): what the jacks and buttons do
+      // While something records, Back is still about that. Else (v3.67): the gate and the button of this CV
       if (rec_) ui.host().drumRecord();
       else if (noteRec_) ui.push(ui.recordPage());
-      else openPanel(ui);
+      else if (sel_ != BANK) openPanel(ui);
       return true;
     }
     ui.settings().module(mod_) = backup_;
@@ -601,10 +683,13 @@ class HomePage : public Page {
 
  private:
   bool rec_ = false, noteRec_ = false;  // the drums / a sequencer record now
-  // The page starts at the jack you were looking at, or on Live at the gate or button that came last
+  int place() const { return sel_ == LIVE ? 0 : sel_ + 1; }  // counted from the left
+  // On CV n: only GATE n and button n. On a V/oct jack: only that one. On Live: all of them, and it
+  // starts at the gate or button that came last.
   void openPanel(Ui &ui) {
     auto *p = static_cast<PanelPage *>(ui.panelPage());
-    p->select(sel_ < BANK ? sel_ : sel_ == LIVE && last_ >= 0 ? PanelPage::GATE + last_ : 0);
+    p->only(sel_ < BANK ? sel_ : -1);
+    if (sel_ == LIVE && last_ >= 0) p->select(PanelPage::GATE + last_);
     ui.push(p);
   }
   // The module that the selected jack plays, -1 = nothing. v3.28.2: normally that is module n on
@@ -616,51 +701,6 @@ class HomePage : public Page {
   }
   std::string note_;
   int noteFrames_ = 0;
-  // ---- v3.65 the drum sequencer: a row per drum, a column per step
-  int lane_ = 0, step_ = -1;  // the step that the encoder is on, -1 = not in the grid
-  int playing_ = -1;          // the pattern that plays, -1 = it stands still
-  int pattern(const Settings &s) const { return playing_ >= 0 ? playing_ : s.bank.pattern; }
-  int drumLen(Ui &ui) const {
-    const int n = patSteps(ui.settings(), pattern(ui.settings()));
-    return n < 1 ? 1 : n > DRUM_STEPS ? DRUM_STEPS : n;
-  }
-  void drawDrums(Canvas &c, const UiLive &l, Settings &s) {
-    const int p = pattern(s), len = patSteps(s, p) < 1 ? 1 : patSteps(s, p);
-    const auto &hit = patHits(s, p);
-    // 16 steps fit on the screen: the 16 you edit, or else the ones that play
-    const int first = (step_ >= 0 ? step_ : l.drumStep >= 0 ? l.drumStep : 0) / 16 * 16;
-    std::string head = "DRUMS  pattern " + std::to_string(p + 1);
-    if (len > 16) head += "  steps " + std::to_string(first + 1) + "-" + std::to_string(std::min(len, first + 16));
-    c.text(8, 22, head, col::TEXT);
-    const char *state = !s.drum.on ? "off" : l.clockRunning ? "plays" : "stopped";
-    c.text(Canvas::W - 8, 22, state, s.drum.on && l.clockRunning ? col::GOOD : col::DIM, Font::Small, Align::Right);
-    const int x0 = 44, y0 = 42, w = 17, h = 18;
-    for (int d = 0; d < NUM_PADS; d++) {
-      const int y = y0 + d * h, jack = drumJack(s, d);
-      const bool on = l.drumOut >> d & 1, mine = step_ >= 0 && d == lane_;
-      if (on) c.fillRect(4, y, 36, h - 2, col::ACCENT);
-      c.text(8, y, std::to_string(d + 1), on ? col::INK : mine ? col::ACCENT : col::TEXT);
-      if (jack >= 0) c.text(20, y, ">" + std::to_string(jack + 1), on ? col::INK : col::DIM);
-      for (int k = 0; k < 16 && first + k < len; k++) {
-        const int at = first + k, x = x0 + k * w;
-        const bool x1 = hit[d][at >> 3] >> (at & 7) & 1, now = at == l.drumStep;
-        if (x1) c.fillRect(x, y, w - 3, h - 3, now ? col::ACCENT : col::TEXT);
-        else c.fillRect(x, y, w - 3, h - 3, now ? col::LINE : k % 4 ? col::PANEL : col::LINE);
-        if (mine && at == step_) c.rect(x - 1, y - 1, w - 1, h - 1, col::EDIT), c.rect(x - 2, y - 2, w + 1, h + 1, col::EDIT);
-      }
-    }
-    if (step_ >= 0) {
-      c.text(8, 190, "drum " + std::to_string(lane_ + 1) + "  step " + std::to_string(step_ + 1), col::EDIT);
-      c.text(Canvas::W - 8, 190, "back = ready", col::DIM, Font::Small, Align::Right);
-      c.text(8, 208, "push = on / off   hold = next drum", col::DIM);
-      return;
-    }
-    bool out = false;
-    for (int d = 0; d < NUM_PADS; d++) out |= drumJack(s, d) >= 0 || !listeners(s, TRIG_DSEQ1 + d).empty();
-    c.text(8, 190, out ? "push = edit steps, hold = settings" : "no outputs yet: hold push to choose them", out ? col::DIM : col::WARN);
-    c.text(8, 208, l.rec ? "back = stop recording" : "back = jacks and buttons", col::DIM);
-  }
-
   // ---- v3.65 live: the panel as it is now. CV n, GATE n and button n are one column
   uint8_t gatesWas_ = 0, buttonsWas_ = 0;
   int last_ = -1;  // what came last: 0..7 a gate, 8..15 a button
@@ -1591,7 +1631,7 @@ class Seq2Page : public MenuPage {
 };
 
 // v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. The steps are
-// on the home screen (HomePage::drawDrums) and on the web page.
+// on the drum grid (DrumGridPage) and on the web page.
 class DrumPage : public MenuPage {
  public:
   using Make = std::function<Page *(std::unique_ptr<Page>)>;  // gives a page to the Ui, which keeps it
@@ -3750,7 +3790,8 @@ void Ui::build() {
   seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
   seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
-  seqs.add(std::make_unique<Link>("Drum sequencer", drums_,
+  seqs.add(std::make_unique<Link>("Drum grid", make(std::make_unique<DrumGridPage>())));
+  seqs.add(std::make_unique<Link>("Drums: jacks, record", drums_,
                                   [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
 
   MenuPage &notes = folder(*main, "MIDI and clock");
@@ -3763,7 +3804,10 @@ void Ui::build() {
   }));
 
   MenuPage &controls = folder(*main, "Controls");
-  controls.add(std::make_unique<Link>("All jacks and buttons", panel_));
+  controls.add(std::make_unique<Action>("All jacks and buttons", [this](Ui &u) {
+    static_cast<PanelPage *>(panel_)->only(-1);
+    u.push(panel_);
+  }, [] { return std::string(">"); }));
   controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
   controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
 
@@ -3867,7 +3911,13 @@ void Ui::home() {
   while (stack_.size() > 1) pop();
 }
 void Ui::showOutput(int cv, const std::string &note) {
-  if (current() == panel_ && note.empty()) return;  // v3.66: a button only moves the cursor there
+  if (current() == panel_ && note.empty()) {  // v3.66: a button doesn't leave this page
+    auto *p = static_cast<PanelPage *>(panel_);
+    if (p->onlyJack() < 0 || p->editing()) return;
+    static_cast<HomePage *>(home_)->show(cv, note);  // v3.67: it shows the gate and button of that CV
+    p->only(cv < 0 || cv >= patch::NUM_OUT ? 0 : cv);
+    return p->select(PanelPage::BUTTON + p->onlyJack());
+  }
   home();
   static_cast<HomePage *>(home_)->show(cv, note);
 }

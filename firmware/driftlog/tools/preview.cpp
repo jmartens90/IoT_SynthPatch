@@ -272,7 +272,8 @@ int main(int argc, char **argv) {
   ui.draw(c, l);
   save(c, dir + "06_output_env.ppm");
   ui.home();
-  ui.turn(10);  // last = V/oct B (MIDI)
+  ui.showOutput(0);
+  ui.turn(9);  // V/oct B (MIDI)
   ui.draw(c, l);
   save(c, dir + "08_home_voct_b.ppm");
   ui.turn(-1);  // V/oct A (drift hold)
@@ -403,19 +404,15 @@ int main(int argc, char **argv) {
     for (int d = 0; d < 8; d++)
       if (k % (d + 2) == 0) s.drum.hit[d][k >> 3] |= 1 << (k & 7);
   s.drum.on = 1, l.drumStep = 4, l.drumOut = 9;
-  ui.home();
-  ui.showOutput(0);
-  ui.turn(-2);
-  ui.draw(c, l);
-  save(c, dir + "22_drums.ppm");
-  ui.press(), ui.turn(6), ui.longPress(), ui.press();
+  open(SEQUENCERS, 3);
+  ui.turn(6), ui.longPress(), ui.press();
   ui.draw(c, l);
   save(c, dir + "23_drums_edit.ppm");
-  ui.back(), ui.longPress();
+  open(SEQUENCERS, 4);
   ui.draw(c, l);
   save(c, dir + "24_drums_settings.ppm");
-  ui.home();
-  ui.turn(1);
+  ui.showOutput(0);  // also closes an open edit
+  ui.turn(-20);  // Live is the first page: the encoder stops there
   s.button[0].func = patch::BtnFunc::DrumPad, s.button[7].func = patch::BtnFunc::Record, s.button[2].func = patch::BtnFunc::Gate;
   s.out[4].mode = patch::OutMode::Envelope, s.out[4].trigger = patch::TRIG_BTN1 + 2;
   l.gates = 0x21, l.buttons = 0;
@@ -423,20 +420,16 @@ int main(int argc, char **argv) {
   l.buttons = 4;
   ui.draw(c, l);
   save(c, dir + "25_live.ppm");
-  // v3.66: Back = the jacks and buttons
-  ui.turn(1), ui.showOutput(4), ui.back(), l.buttons = 0, ui.draw(c, l);
-  save(c, dir + "27_panel_cv.ppm");
-  ui.turn(4), ui.draw(c, l);
+  ui.press(), ui.draw(c, l);  // the whole panel
+  save(c, dir + "27_panel_all.ppm");
+  ui.back(), ui.turn(3), ui.back(), ui.draw(c, l);  // Back on CV 3: only gate 3 and button 3
+  save(c, dir + "27_panel_cv3.ppm");
+  ui.turn(1), ui.press(), ui.turn(5), ui.press(), ui.turn(-5), ui.draw(c, l);
+  save(c, dir + "27_panel_cv3_edit.ppm");
+  ui.home(), ui.turn(6), ui.back(), ui.draw(c, l);
   save(c, dir + "27_panel_voct.ppm");
-  l.buttons = 8, ui.draw(c, l);
-  save(c, dir + "27_panel_button.ppm");
-  ui.press(), ui.turn(3), ui.draw(c, l);  // choose another function
-  save(c, dir + "27_panel_edit.ppm");
-  s.button[3].func = patch::BtnFunc::Transpose, ui.back(), ui.press(), ui.press(), ui.turn(-5), ui.draw(c, l);
-  save(c, dir + "27_panel_semis.ppm");
-  ui.back(), ui.back(), l.buttons = 4;
   l.drumStep = -1, s.drum.on = 0;
-  ui.showOutput(4);
+  ui.home(), ui.showOutput(4);
   ui.draw(c, l);
   save(c, dir + "26_select_cv5.ppm");
   ui.menu();

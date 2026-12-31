@@ -395,7 +395,6 @@ class Ui {
   Page *octPage() const { return oct_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
-  Page *drumPage() const { return drums_; }
   Page *panelPage() const { return panel_; }
   Page *seqPage() const { return seq_; }
 
