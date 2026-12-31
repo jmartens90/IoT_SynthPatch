@@ -396,7 +396,7 @@ class Ui {
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
   Page *drumPage() const { return drums_; }
-  Page *controlsPage() const { return controls_; }
+  Page *panelPage() const { return panel_; }
   Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
@@ -412,7 +412,7 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *drums_ = nullptr, *controls_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *drums_ = nullptr, *panel_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
        *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr, *quick_ = nullptr, *warm_ = nullptr, *adapt_ = nullptr;
   Page *outPages_[patch::NUM_MODULES] = {};
 };

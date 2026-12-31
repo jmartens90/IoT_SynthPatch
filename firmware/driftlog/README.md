@@ -450,7 +450,7 @@ uses it on CV5: every new key starts with the filter closed, then it opens in 7 
 straight to CV1. Back on a CV or V/oct page opens its settings, back again returns. New patch "Soft Piano", envelopes with a
 natural decay ("Decay curve") and the MIDI sustain pedal (CC 64) for every patch that plays MIDI notes.
 
-**v3.44:** record a MIDI melody into a sequencer (`include/noterec.h`). Back on a CV page opens the Record page: choose the
+**v3.44:** record a MIDI melody into a sequencer (`include/noterec.h`). Menu > Sequencers > Record MIDI opens the Record page: choose the
 sequencer, bank, bars, beats per bar and quantize, press Record, it counts one bar and records by itself, then plays it
 back. A bank now holds up to 64 steps, with held notes and how hard each was played. When no jack follows the sequencer, it
 plays through the MIDI voices, so any MIDI patch plays the recording. New patch "Key Runner"; Soft Piano opens the VCA and
@@ -660,3 +660,11 @@ oscillator was turned after the 88-key table was made.
     an hour) until the outputs are still. Before, it only waited for samples.
   - A patch with samples from an older version still loads; those jacks are silent. The files on the SD card are not touched.
   - Code: `drumJack()` and `upgrade()` in include/patch.h, `music()` in src/voct.cpp, src/noiseout.cpp (the sound of a Noise module).
+
+**v3.66:** Back on the home screen = **Jacks and buttons**: the 8 CVs, V/oct A and B, GATE 1-8 and the 8 buttons, each with what it does.
+  - Turn = the next one (or press a button on the panel: the cursor goes there), push = change it. The new function only starts when you push again;
+    back = cancel. A Transpose asks how far next. On a CV jack, push opens its settings, with the mode on the first line.
+  - Also from Live (push) and Menu > Controls. Back no longer starts a recording: that is Menu > Sequencers > Record MIDI, and for the drums
+    hold on the Drums page > Record / stop, or a button with *Record drums*. While something records, Back still stops the drums or shows the count.
+  - Fixed: on the Live page a button that selects its CV no longer takes you away from that page.
+  - Code: `PanelPage` in src/ui.cpp.

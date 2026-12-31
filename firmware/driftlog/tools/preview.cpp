@@ -423,6 +423,18 @@ int main(int argc, char **argv) {
   l.buttons = 4;
   ui.draw(c, l);
   save(c, dir + "25_live.ppm");
+  // v3.66: Back = the jacks and buttons
+  ui.turn(1), ui.showOutput(4), ui.back(), l.buttons = 0, ui.draw(c, l);
+  save(c, dir + "27_panel_cv.ppm");
+  ui.turn(4), ui.draw(c, l);
+  save(c, dir + "27_panel_voct.ppm");
+  l.buttons = 8, ui.draw(c, l);
+  save(c, dir + "27_panel_button.ppm");
+  ui.press(), ui.turn(3), ui.draw(c, l);  // choose another function
+  save(c, dir + "27_panel_edit.ppm");
+  s.button[3].func = patch::BtnFunc::Transpose, ui.back(), ui.press(), ui.press(), ui.turn(-5), ui.draw(c, l);
+  save(c, dir + "27_panel_semis.ppm");
+  ui.back(), ui.back(), l.buttons = 4;
   l.drumStep = -1, s.drum.on = 0;
   ui.showOutput(4);
   ui.draw(c, l);

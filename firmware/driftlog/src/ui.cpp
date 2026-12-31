@@ -259,6 +259,190 @@ static std::string jackSourceName(const ExtraCfg &x) {
   }
 }
 
+static const char *shortFunc(BtnFunc f) {
+  static const char *const N[] = {"mute", "gate", "latch", "reset", "run", "tap", "trsp", "next", "prev", "trsp", "view", "trig", "drum", "rec", "bank+", "bank-"};
+  static_assert(sizeof(N) / sizeof(N[0]) == (int)BtnFunc::COUNT, "a short name per function");
+  return N[(int)f % (int)BtnFunc::COUNT];
+}
+// The modules, jacks and drums that a trigger works on: "Envelope CV 1, Envelope CV 5"
+static std::string listeners(Settings &s, uint8_t trig) {
+  std::string r;
+  auto more = [&](const std::string &t) { r += (r.empty() ? "" : ", ") + t; };
+  for (int m = 0; m < NUM_MODULES; m++) {
+    bool yes = false;
+    for (int in : {joins::inTrig(m), joins::inB(m), joins::inRetrig(m)}) {
+      yes |= joins::first(s, in) == trig && joins::takes(s, in, trig);
+      for (const JoinCfg &j : s.join) yes |= j.to == in + 1 && j.src == trig;
+    }
+    if (!yes) continue;
+    std::string name = OUT_MODE_NAMES[(int)s.module(m).mode];
+    for (int j = 0; j < NUM_OUT; j++)
+      if (!s.extra[j].jackKind && jackModule(s.port[j].jackMod) == m) {
+        name += " CV " + std::to_string(j + 1);
+        break;
+      }
+    more(name);
+  }
+  for (int j = 0; j < NUM_OUT; j++)
+    if (s.extra[j].jackKind == (uint8_t)JackKind::Gate && s.extra[j].jackSrc == trig) more("CV " + std::to_string(j + 1));
+  return r;
+}
+// What a button or a gate input does, in words. n = 0..7
+static std::string funcText(BtnFunc f, int n) {
+  const std::string nr = std::to_string(n + 1);
+  return f == BtnFunc::DrumPad ? "Plays drum " + nr : f == BtnFunc::Mute ? "Mutes CV " + nr
+       : f == BtnFunc::Select ? "Shows CV " + nr : std::string(BTN_FUNC_NAMES[(int)f % (int)BtnFunc::COUNT]);
+}
+
+// ---------------------------------------------------------------- jacks and buttons (v3.66)
+// Back on the home screen opens it: every jack and button of the panel with what it does.
+// Turn = the next one, push = change it. While you choose, nothing happens to the sound: the new
+// function starts when you push again. A press on a panel button brings the cursor to that button.
+class PanelPage : public Page {
+ public:
+  enum { CV = 0, VOCT = NUM_OUT, GATE = VOCT + 2, BUTTON = GATE + NUM_OUT, ITEMS = BUTTON + NUM_OUT };
+  std::string title() const override { return "Jacks and buttons"; }
+  void select(int k) { sel_ = k < 0 || k >= ITEMS ? 0 : k; }
+  void enter(Ui &) override { edit_ = 0, first_ = true; }
+  void turn(int d, Ui &ui) override {
+    if (!edit_) {
+      sel_ = ((sel_ + d) % ITEMS + ITEMS) % ITEMS;
+      return;
+    }
+    if (edit_ == 2) {  // how far a Transpose goes
+      semis_ = std::min(24, std::max(-24, semis_ + d));
+      return;
+    }
+    const int n = sel_ < GATE ? (int)VoctFunc::COUNT : (int)BtnFunc::COUNT;
+    draft_ = ((draft_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    Settings &s = ui.settings();
+    if (sel_ < VOCT) return ui.push(ui.outputPage(cvPage(s, sel_)));  // the mode is its first line
+    if (!edit_) {
+      draft_ = sel_ < GATE ? (int)s.voct[sel_ - VOCT] : (int)cfg(s).func;
+      edit_ = 1;
+      return;
+    }
+    if (sel_ < GATE) s.voct[sel_ - VOCT] = (VoctFunc)draft_;
+    else {
+      ButtonCfg &b = cfg(s);
+      const BtnFunc f = (BtnFunc)draft_;
+      if (edit_ == 1 && (f == BtnFunc::Transpose || f == BtnFunc::TransposeLatch)) {
+        semis_ = b.semis;
+        edit_ = 2;
+        return;
+      }
+      if (edit_ == 2) b.semis = (int8_t)semis_;
+      b.func = f;
+    }
+    edit_ = 0;
+    ui.changed();
+  }
+  bool back(Ui &) override {
+    if (!edit_) return false;
+    edit_ = 0;  // cancel: nothing was changed yet
+    return true;
+  }
+
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    Settings &s = ui.settings();
+    // (not on the first frame: a button that is already on wasn't pressed just now)
+    if (!edit_ && !first_)
+      for (int n = 0; n < NUM_OUT; n++)
+        if ((l.buttons & ~was_) >> n & 1) sel_ = BUTTON + n;
+    was_ = l.buttons, first_ = false;
+
+    c.clear(col::BG);
+    Ui::titleBar(c, title(), l);
+    static constexpr int X = 34, W = 36, VX = 46, VW = 136, Y_CV = 32, Y_VOCT = 72, Y_GATE = 99, Y_BTN = 137;
+    c.text(2, Y_CV + 1, "CV", col::DIM), c.text(2, Y_VOCT + 1, "V/oct", col::DIM);
+    c.text(2, Y_GATE + 1, "Gate", col::DIM), c.text(2, Y_BTN + 1, "Btn", col::DIM);
+    auto frame = [&](int k, int x, int y, int w) {
+      const uint16_t fc = edit_ ? col::EDIT : col::TEXT;
+      if (sel_ == k) c.rect(x - 1, y - 1, w + 2, 20, fc), c.rect(x - 2, y - 2, w + 4, 22, fc);
+    };
+    auto cell = [&](int k, int n, int y, bool on, uint16_t colour, const std::string &f, uint16_t fc) {
+      const int x = X + n * W, w = W - 4;
+      if (on) c.fillRect(x, y, w, 18, colour);
+      else c.rect(x, y, w, 18, col::LINE);
+      frame(k, x, y, w);
+      c.text(x + w / 2, y + 1, std::to_string(n + 1), on ? col::INK : col::TEXT, Font::Small, Align::Center);
+      c.text(x + w / 2, y + 20, f.substr(0, 4), sel_ == k ? col::TEXT : fc, Font::Small, Align::Center);
+    };
+    for (int n = 0; n < NUM_OUT; n++) {
+      const bool mute = l.mutes >> n & 1;
+      cell(CV + n, n, Y_CV, false, col::ACCENT, mute ? "mute" : cvShort(s, n), mute ? col::BAD : col::DIM);
+      const BtnFunc g = s.gateFn[n].func;
+      cell(GATE + n, n, Y_GATE, l.gates >> n & 1, col::GOOD,
+           g == BtnFunc::None && listeners(s, n).empty() ? "-" : shortFunc(g), col::DIM);
+      cell(BUTTON + n, n, Y_BTN, l.buttons >> n & 1, col::EDIT, shortFunc(s.button[n].func), col::DIM);
+    }
+    for (int o = 0; o < 2; o++) {
+      const int x = VX + o * VW, w = VW - 4;
+      c.rect(x, Y_VOCT, w, 18, col::LINE);
+      frame(VOCT + o, x, Y_VOCT, w);
+      c.text(x + 5, Y_VOCT + 1, (o ? "B " : "A ") + std::string(VOCT_FUNC_NAMES[(int)s.voct[o] % (int)VoctFunc::COUNT]),
+             col::TEXT);
+    }
+
+    // below: the one you are on, in full
+    c.hline(0, 176, Canvas::W, col::LINE);
+    std::string name, what, more;
+    if (sel_ < VOCT) {
+      name = "CV " + std::to_string(sel_ + 1), what = cvText(s, sel_, more);
+    } else if (sel_ < GATE) {
+      name = sel_ == VOCT ? "V/oct A" : "V/oct B";
+      what = VOCT_FUNC_NAMES[(edit_ ? draft_ : (int)s.voct[sel_ - VOCT]) % (int)VoctFunc::COUNT];
+    } else {
+      const bool gate = sel_ < BUTTON;
+      const int n = gate ? sel_ - GATE : sel_ - BUTTON;
+      name = (gate ? "Gate " : "Button ") + std::to_string(n + 1);
+      what = funcText(edit_ ? (BtnFunc)draft_ : cfg(s).func, n);
+      const std::string to = listeners(s, gate ? n : TRIG_BTN1 + n);
+      more = to.empty() ? "triggers nothing" : "triggers " + to;
+    }
+    if (edit_ == 2) more = "how far: " + std::string(semis_ > 0 ? "+" : "") + std::to_string(semis_) + " semitones";
+    c.text(4, 182, name + ": ", col::TEXT);
+    c.text(4 + ((int)name.size() + 2) * 8, 182, what, edit_ == 1 ? col::EDIT : col::TEXT);
+    c.text(4, 200, more.substr(0, 39), edit_ == 2 ? col::EDIT : col::DIM);
+    c.text(4, 221, edit_ ? "push = keep   back = cancel" : sel_ < VOCT ? "push = its settings" : "push = change", col::DIM);
+  }
+
+ private:
+  ButtonCfg &cfg(Settings &s) const { return sel_ < BUTTON ? s.gateFn[sel_ - GATE] : s.button[sel_ - BUTTON]; }
+  // The module that a CV jack plays (-1 = none), and the settings page that goes with the jack
+  static int moduleOn(const Settings &s, int jack) {
+    return s.extra[jack].jackKind ? -1 : jackModule(s.port[jack].jackMod);
+  }
+  static int cvPage(const Settings &s, int jack) {
+    const int m = moduleOn(s, jack);
+    return m < 0 ? jack : m;
+  }
+  static std::string cvShort(const Settings &s, int jack) {
+    const ExtraCfg &x = s.extra[jack];
+    for (int d = 0; d < NUM_PADS; d++)
+      if (drumJack(s, d) == jack) return "dr" + std::to_string(d + 1);
+    if (x.jackKind) return (JackKind)x.jackKind == JackKind::Gate ? "gate" : (JackKind)x.jackKind == JackKind::Unused ? "-" : "val";
+    const int m = moduleOn(s, jack);
+    return m < 0 || s.module(m).mode == OutMode::Off ? "-" : OUT_MODE_SHORT[(int)s.module(m).mode];
+  }
+  static std::string cvText(Settings &s, int jack, std::string &more) {
+    if (s.extra[jack].jackKind) return jackSourceName(s.extra[jack]);
+    const int m = moduleOn(s, jack);
+    if (m < 0) return "nothing";
+    const OutCfg &o = s.module(m);
+    if (m != jack) more = "from module " + std::to_string(m + 1);
+    if (usesTrigger(o.mode)) more += (more.empty() ? "" : ", ") + std::string("started by ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+    return OUT_MODE_NAMES[(int)o.mode];
+  }
+  int sel_ = 0;
+  int edit_ = 0;       // 0 = no, 1 = choosing the function, 2 = the interval of a Transpose
+  int draft_ = 0, semis_ = 12;
+  uint8_t was_ = 0;    // the buttons in the last frame
+  bool first_ = true;
+};
+
 class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
@@ -281,7 +465,7 @@ class HomePage : public Page {
   }
   void press(Ui &ui) override {
     if (sel_ == BANK) return ui.push(ui.bankPage());
-    if (sel_ == LIVE) return ui.push(ui.controlsPage());
+    if (sel_ == LIVE) return openPanel(ui);
     if (sel_ == DRUMS) {  // first push = into the grid, then every push turns a step on or off
       if (step_ < 0) {
         step_ = 0;
@@ -356,6 +540,7 @@ class HomePage : public Page {
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
     playing_ = l.drumStep >= 0 ? l.drumPat : -1;
+    rec_ = l.rec, noteRec_ = l.noteRec;
     if (sel_ < NUM_OUT) {
       drawCv(c, l, ui.settings(), module(ui));
       lights(c, l);
@@ -390,22 +575,20 @@ class HomePage : public Page {
     noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
     edit_ = 0;
     step_ = -1;
-    if (sel_ == LIVE && !note.empty()) return;  // v3.65: the button is what you are looking at
+    if (sel_ == LIVE && note.empty()) return;  // v3.66: a button (no note), and Live shows the buttons: stay there
     sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
   }
   // Back while editing = cancel: the output goes back to how it was before the first push.
-  // v3.43: else it opens the settings of this CV; back on that page returns here.
   bool back(Ui &ui) override {
     if (step_ >= 0) {  // out of the drum grid
       step_ = -1;
       return true;
     }
-    if (sel_ == DRUMS) {
-      ui.host().drumRecord();
-      return true;
-    }
     if (!edit_) {
-      if (sel_ < BANK) ui.push(ui.recordPage());  // v3.44: record what you play
+      // While something records, Back is still about that. Else (v3.66): what the jacks and buttons do
+      if (rec_) ui.host().drumRecord();
+      else if (noteRec_) ui.push(ui.recordPage());
+      else openPanel(ui);
       return true;
     }
     ui.settings().module(mod_) = backup_;
@@ -417,6 +600,13 @@ class HomePage : public Page {
   }
 
  private:
+  bool rec_ = false, noteRec_ = false;  // the drums / a sequencer record now
+  // The page starts at the jack you were looking at, or on Live at the gate or button that came last
+  void openPanel(Ui &ui) {
+    auto *p = static_cast<PanelPage *>(ui.panelPage());
+    p->select(sel_ < BANK ? sel_ : sel_ == LIVE && last_ >= 0 ? PanelPage::GATE + last_ : 0);
+    ui.push(p);
+  }
   // The module that the selected jack plays, -1 = nothing. v3.28.2: normally that is module n on
   // jack n, but a cable on the web page can change it, and this page then still showed (and
   // edited) module n while another one came out of the jack.
@@ -468,40 +658,12 @@ class HomePage : public Page {
     bool out = false;
     for (int d = 0; d < NUM_PADS; d++) out |= drumJack(s, d) >= 0 || !listeners(s, TRIG_DSEQ1 + d).empty();
     c.text(8, 190, out ? "push = edit steps, hold = settings" : "no outputs yet: hold push to choose them", out ? col::DIM : col::WARN);
-    c.text(8, 208, l.rec ? "back = stop recording" : "back = record what you play", col::DIM);
+    c.text(8, 208, l.rec ? "back = stop recording" : "back = jacks and buttons", col::DIM);
   }
 
   // ---- v3.65 live: the panel as it is now. CV n, GATE n and button n are one column
   uint8_t gatesWas_ = 0, buttonsWas_ = 0;
   int last_ = -1;  // what came last: 0..7 a gate, 8..15 a button
-  static const char *shortFunc(BtnFunc f) {
-    static const char *const N[] = {"mute", "gate", "latch", "reset", "run", "tap", "trsp", "next", "prev", "trsp", "view", "trig", "drum", "rec", "bank+", "bank-"};
-    static_assert(sizeof(N) / sizeof(N[0]) == (int)BtnFunc::COUNT, "a short name per function");
-    return N[(int)f % (int)BtnFunc::COUNT];
-  }
-  // The modules, jacks and drums that a trigger works on: "Envelope CV 1, Envelope CV 5"
-  static std::string listeners(Settings &s, uint8_t trig) {
-    std::string r;
-    auto more = [&](const std::string &t) { r += (r.empty() ? "" : ", ") + t; };
-    for (int m = 0; m < NUM_MODULES; m++) {
-      bool yes = false;
-      for (int in : {joins::inTrig(m), joins::inB(m), joins::inRetrig(m)}) {
-        yes |= joins::first(s, in) == trig && joins::takes(s, in, trig);
-        for (const JoinCfg &j : s.join) yes |= j.to == in + 1 && j.src == trig;
-      }
-      if (!yes) continue;
-      std::string name = OUT_MODE_NAMES[(int)s.module(m).mode];
-      for (int j = 0; j < NUM_OUT; j++)
-        if (!s.extra[j].jackKind && jackModule(s.port[j].jackMod) == m) {
-          name += " CV " + std::to_string(j + 1);
-          break;
-        }
-      more(name);
-    }
-    for (int j = 0; j < NUM_OUT; j++)
-      if (s.extra[j].jackKind == (uint8_t)JackKind::Gate && s.extra[j].jackSrc == trig) more("CV " + std::to_string(j + 1));
-    return r;
-  }
   void drawLive(Canvas &c, const UiLive &l, Settings &s) {
     for (int n = 0; n < NUM_OUT; n++) {
       if ((l.gates & ~gatesWas_) >> n & 1) last_ = n;
@@ -539,11 +701,7 @@ class HomePage : public Page {
     const bool isGate = last_ < 8;
     const int n = last_ & 7;
     const BtnFunc f = isGate ? s.gateFn[n].func : s.button[n].func;
-    std::string what = f == BtnFunc::DrumPad ? "Plays drum " + std::to_string(n + 1)
-                       : f == BtnFunc::Mute  ? "Mutes CV " + std::to_string(n + 1)
-                       : f == BtnFunc::Select ? "Shows CV " + std::to_string(n + 1)
-                                              : std::string(BTN_FUNC_NAMES[(int)f % (int)BtnFunc::COUNT]);
-    c.text(4, 204, (isGate ? "Gate " : "Button ") + std::to_string(n + 1) + ": " + what, col::TEXT);
+    c.text(4, 204, (isGate ? "Gate " : "Button ") + std::to_string(n + 1) + ": " + funcText(f, n), col::TEXT);
     const std::string to = listeners(s, isGate ? n : TRIG_BTN1 + n);
     c.text(4, 222, to.empty() ? std::string("push = change what they do") : ("triggers " + to).substr(0, 39), to.empty() ? col::DIM : col::ACCENT);
   }
@@ -1317,8 +1475,8 @@ class SeqPage : public MenuPage {
   Settings *set_;
 };
 
-// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Back on the home screen
-// opens it. The recording goes on when you leave the page.
+// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Menu > Sequencers >
+// Record MIDI (until v3.65 also Back on the home screen). The recording goes on when you leave the page.
 class RecordPage : public MenuPage {
  public:
   explicit RecordPage(Ui &ui) : MenuPage("Record"), s_(&ui.settings()) {
@@ -3548,6 +3706,7 @@ void Ui::build() {
     return pages_.back().get();
   };
   home_ = make(std::make_unique<HomePage>());
+  panel_ = make(std::make_unique<PanelPage>());
   for (int i = 0; i < NUM_MODULES; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
   Page *midi = make(std::make_unique<MidiPage>(*this, make(std::make_unique<MidiOutsPage>(*this))));
   midi_ = midi;
@@ -3604,7 +3763,7 @@ void Ui::build() {
   }));
 
   MenuPage &controls = folder(*main, "Controls");
-  controls_ = &controls;
+  controls.add(std::make_unique<Link>("All jacks and buttons", panel_));
   controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
   controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
 
@@ -3708,6 +3867,7 @@ void Ui::home() {
   while (stack_.size() > 1) pop();
 }
 void Ui::showOutput(int cv, const std::string &note) {
+  if (current() == panel_ && note.empty()) return;  // v3.66: a button only moves the cursor there
   home();
   static_cast<HomePage *>(home_)->show(cv, note);
 }
