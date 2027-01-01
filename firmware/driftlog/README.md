@@ -683,6 +683,20 @@ that jack plays.
   - Code: include/vref.h (the rules, tested by tools/test_vref.cpp), src/vref.cpp (the jacks), `TunerPage` in src/ui.cpp,
     `/api/tuner` in src/webpatch.cpp.
 
+**v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).
+  - Tools > Thermal profiles, step by step: Create (what must be right, the first tests), Improve (what is still missing), Validate (the
+    new profile beside the one in use, and the real test) and Manage (use, go back, name, import, export). A cross-validation now also
+    saves a model per oscillator, learned from all its tests. It waits as "new": nothing replaces the one in use by itself.
+  - Adaptive VCO > Third way: instead of the adaptive correction it can play a prediction. You choose when measuring stops (after the
+    first C2, C4 and C6, or after 5 to 30 minutes). After that the prediction only gets the temperature and the time, and the notes are
+    only measured to give it a score. Its CSV is predictive_playback_*.csv, and the model itself is saved inside the test.
+  - Confidence (None, Low, Medium, High) only comes from facts: cold starts, short breaks, temperatures, the cross-validation, the test
+    that really played it. It goes down outside the temperatures it knows, with another table, trim or jack, or when that test was bad.
+  - The correction of a prediction counts with the voltage that is really played. A cold oscillator gets about 200 ct extra, and with
+    22 ct per octave of error that alone is almost 4 ct.
+  - Learning a thermal profile (v3.63) no longer counts a restart after a few seconds as a cold start.
+  - Code: include/warmmodel.h (tested by tools/test_warmmodel.cpp), `Prophet` in include/adaptive.h, `/api/warm`, `/warm.txt`.
+
 **v3.70:** predicting the warm-up, and an honest check of that (calculated only: what you play does not change).
   - An oscillator that was without power is cold inside: too low, and its octaves are too wide. How cold? The first C2, C4 and C6 tell it: the error per
     octave is the thermometer. Not C4 alone, because that also moves with the tuning knob. Nothing about your oscillators is built in, it is all learned.

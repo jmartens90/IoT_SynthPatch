@@ -23,6 +23,7 @@ struct Shared {
   Stored stored[OSCS];
   Plans plans;
   Cross cross;
+  WarmStored warm[OSCS];
 };
 static Shared &sh() {
   static Shared &s = inPsram<Shared>();
@@ -52,25 +53,38 @@ static bool load(int o, int slot, Profile &p) {
   if (got == OLD_SIZE && !upgrade(p)) return false;  // (saved by 3.63)
   return (got == sizeof p || got == OLD_SIZE) && !*check(p) && p.output == o;
 }
-static bool save(int o, int slot, const Profile &p) {  // first a whole new file, then the old one goes
+static String warmPath(int o, int slot) { return "/profile/warm" + String(o + 1) + EXT[slot]; }
+static bool write(const String &path, const void *p, size_t size) {  // first a whole new file, then the old one goes
   Place at;
-  const String tmp = pathOf(o, slot) + "~";
+  const String tmp = path + "~";
   at.fs().mkdir("/profile");
   File f = at.fs().open(tmp, FILE_WRITE);
-  const bool ok = f && f.write((const uint8_t *)&p, sizeof p) == sizeof p;
+  const bool ok = f && f.write((const uint8_t *)p, size) == size;
   f.close();
   if (!ok) return false;
-  if (at.fs().exists(pathOf(o, slot))) at.fs().remove(pathOf(o, slot));
-  return at.fs().rename(tmp, pathOf(o, slot));
+  if (at.fs().exists(path)) at.fs().remove(path);
+  return at.fs().rename(tmp, path);
 }
-static void drop(int o, int slot) {
+static void drop(const String &path) {
   Place at;
-  if (at.fs().exists(pathOf(o, slot))) at.fs().remove(pathOf(o, slot));
+  if (at.fs().exists(path)) at.fs().remove(path);
 }
 static bool put(int o, int slot, const Profile &p) {
-  if (!save(o, slot, p)) return false;
+  if (!write(pathOf(o, slot), &p, sizeof p)) return false;
   Guard lk;
   sh().stored[o].p[slot] = p, sh().stored[o].have[slot] = true;
+  return true;
+}
+static bool loadWarm(int o, int slot, predict::Saved &p) {
+  Place at;
+  if (!at.fs().exists(warmPath(o, slot))) return false;
+  File f = at.fs().open(warmPath(o, slot), FILE_READ);
+  return f && f.read((uint8_t *)&p, sizeof p) == sizeof p && !*predict::check(p) && p.output == o;
+}
+static bool putWarm(int o, int slot, const predict::Saved &p) {
+  if (!write(warmPath(o, slot), &p, sizeof p)) return false;
+  Guard lk;
+  sh().warm[o].p[slot] = p, sh().warm[o].have[slot] = true;
   return true;
 }
 void begin() {
@@ -80,6 +94,9 @@ void begin() {
     for (int i = 0; i < 3; i++) s.have[i] = load(o, i, s.p[i]);
     // Damaged or half written? Then the one before that is used again
     if (!s.have[USED] && s.have[BEFORE]) s.p[USED] = s.p[BEFORE], s.have[USED] = true;
+    WarmStored &w = sh().warm[o];
+    for (int i = 0; i < 3; i++) w.have[i] = loadWarm(o, i, w.p[i]);
+    if (!w.have[USED] && w.have[BEFORE]) w.p[USED] = w.p[BEFORE], w.have[USED] = true;
   }
 }
 Stored stored(int o) {
@@ -103,11 +120,62 @@ bool back(int o) {
   return s.have[BEFORE] && s.have[USED] && put(o, USED, s.p[BEFORE]) && put(o, BEFORE, s.p[USED]);
 }
 void forget(int o) {
-  drop(o, FRESH);
+  drop(pathOf(o, FRESH));
   Guard lk;
   sh().stored[o].have[FRESH] = false;
 }
+WarmStored warmStored(int o) {
+  Guard lk;
+  return sh().warm[o];
+}
+const char *warmFits(const predict::Saved &s, int o) { return predict::fits(s, setupNow(), o, voct::swapped()); }
+bool warmUse(int o) {
+  const WarmStored s = warmStored(o);
+  if (!s.have[FRESH] || (s.have[USED] && !putWarm(o, BEFORE, s.p[USED])) || !putWarm(o, USED, s.p[FRESH])) return false;
+  warmForget(o);
+  return true;
+}
+bool warmBack(int o) {
+  const WarmStored s = warmStored(o);
+  return s.have[BEFORE] && s.have[USED] && putWarm(o, USED, s.p[BEFORE]) && putWarm(o, BEFORE, s.p[USED]);
+}
+void warmForget(int o) {
+  drop(warmPath(o, FRESH));
+  Guard lk;
+  sh().warm[o].have[FRESH] = false;
+}
+bool warmName(int o, int slot, const char *name) {
+  WarmStored s = warmStored(o);
+  if (!s.have[slot]) return false;
+  predict::nameIt(s.p[slot], name), predict::seal(s.p[slot]);
+  return putWarm(o, slot, s.p[slot]);
+}
+const char *warmToPlay(const abtest::Setup &now, predict::Saved p[OSCS]) {
+  for (int o = 0; o < OSCS; o++) {
+    const WarmStored s = warmStored(o);
+    int got = -1;
+    for (int slot : {FRESH, USED})
+      if (got < 0 && s.have[slot] && !*predict::fits(s.p[slot], now, o, voct::swapped())) got = slot;
+    if (got < 0) return s.have[FRESH] || s.have[USED] ? "The warm-up model is of another table, trim or jack" : "No warm-up model yet: do a cross-validation";
+    p[o] = s.p[got];
+  }
+  return "";
+}
+void warmPlayed(int o, const predict::Saved &played, uint32_t session, uint8_t stopMin, const predict::Check &c) {
+  const WarmStored s = warmStored(o);
+  for (int slot = 0; slot < 3; slot++) {
+    if (!s.have[slot] || predict::idOf(s.p[slot]) != predict::idOf(played)) continue;
+    predict::Saved p = s.p[slot];
+    p.played = session, p.playedMin = stopMin, p.real = c, predict::seal(p);
+    putWarm(o, slot, p);
+  }
+}
 std::string import(const char *text) {
+  if (predict::isWarmText(text)) {
+    predict::Saved s;
+    const std::string err = predict::fromText(text, s);
+    return !err.empty() ? err : putWarm(s.output, FRESH, s) ? "" : "Could not save it";
+  }
   Profile p;
   const std::string err = fromText(text, p);
   if (!err.empty()) return err;
@@ -391,7 +459,7 @@ static bool doLearn(Work &w) {
     snprintf(what, sizeof what, "Learning, test %d of %d", nth + 1, w.trains);
     if (!readTest(w.train[nth], w.test, to)) return say("A test can't be read"), false;
     if (stopIt) return false;
-    w.learner.endTest();
+    w.learner.endTest(startup::kind(w.test.boot) != startup::State::WarmRestart);
   }
   bool coldCheck = false;
   // Checking: how well would playing without any measurement go, in a test that it has never seen?
@@ -481,7 +549,7 @@ static bool doPlans(Work &w) {
   r.enough = rest;
   r.sweep = [&](const adaptive::Sweep &x) {
     if (stopIt) return;
-    seen.add(x, adaptive::originS(p.h));
+    seen.add(x, adaptive::originS(p.h), p.h.cfg);
     for (auto &s : p.sim) s.sweep(x, all, [](const adaptive::Place &, const adaptsim::Errors &) { rest(); });
     progress("Calculating", ++n);
   };
@@ -491,7 +559,7 @@ static bool doPlans(Work &w) {
     t.session = w.check, t.measured = seen;
     for (int o = 0; o < OSCS; o++) {
       t.own[o] = p.own[o], t.warm[o] = p.warm[o];
-      for (int k = 0; k < 2; k++) t.check[o][k] = all->diffs[o] ? std::sqrt(all->diff[o][k] / all->diffs[o]) : NAN;
+      for (int k = 0; k < 2; k++) t.check[o][k] = all->diffs[o] && !(k && p.h.cfg.predict) ? std::sqrt(all->diff[o][k] / all->diffs[o]) : NAN;
       for (int a = 0; a < adaptive::PERIODS; a++)
         for (int k = 0; k < adaptsim::PLANS; k++) {
           const adaptive::Tally &c = all->cell[o][a][k];
@@ -519,6 +587,7 @@ struct Crosser {
   adaptive::Head head;
   Cross out;
   Profile prof[OSCS];
+  predict::Saved fresh[OSCS];
   struct Sums {
     adaptive::Tally t[predict::STOPS][predict::CHECKS];
   } notes[2][OSCS], keys[2][OSCS];  // of this test, and of all
@@ -540,6 +609,28 @@ static int marksOf(uint32_t id, adaptive::Head &h) {  // restarts of the firmwar
     if (m.bootId != boot) boot = m.bootId, n++;
   };
   return octdrift::readAdapt(id, h, r) ? std::max(0, n) : 0;
+}
+// (of its own, because this task has a small stack)
+static bool __attribute__((noinline)) keepFresh(Crosser &c) {
+  const Cross &x = c.out;
+  for (int o = 0; o < OSCS; o++) {
+    predict::Saved &s = c.fresh[o];
+    for (int q = 0; q < predict::STOPS; q++) {
+      const Cell &y = x.notes[Cross::ALL][o][q][predict::PREDICTED];
+      s.check[q] = {y.rms, y.p95, y.max, y.within5};
+    }
+    predict::seal(s);
+    if (const char *why = predict::check(s); *why) return say("VCO %d: the model is %s", o + 1, why), false;
+    // Learned the same thing again? Then its name and its real test stay
+    const WarmStored old = warmStored(o);
+    for (int slot : {USED, FRESH})
+      if (old.have[slot] && predict::idOf(old.p[slot]) == predict::idOf(s)) {
+        memcpy(s.name, old.p[slot].name, sizeof s.name), s.played = old.p[slot].played, s.playedMin = old.p[slot].playedMin, s.real = old.p[slot].real;
+        predict::seal(s);
+      }
+    if (!putWarm(o, FRESH, s)) return say("The model can't be saved"), false;
+  }
+  return true;
 }
 static bool crossWith(Work &w, Crosser &c) {
   Cross &x = c.out;
@@ -624,6 +715,23 @@ static bool crossWith(Work &w, Crosser &c) {
       if (one.scored) ok = fit->fit(x.model[from[i]][o], one.kind[o], o, ((1u << n) - 1) & ~(1u << i), refC, x.perC[o]);
     }
   }
+  // And the one to keep: with everything
+  for (int o = 0; o < OSCS && ok; o++) {
+    predict::Saved &s = c.fresh[o];
+    memset((void *)&s, 0, sizeof s);
+    ok = fit->fit(s.m, x.best[o], o, (1u << n) - 1, refC, x.perC[o]);
+    s.calSum = sum, s.trim = trim[o], s.output = o, s.swapped = voct::swapped(), s.perCFrom = x.perCFrom[o], s.learnedAt = time(nullptr);
+    s.lo = s.xLo = 1e9f, s.hi = s.xHi = -1e9f;
+    for (int i = 0; i < n; i++) {
+      const predict::Track &t = *list[i];
+      const uint32_t off = x.one[from[i]].boot.offS();
+      s.train[s.trains++] = t.session;
+      if (t.warm && off != startup::UNKNOWN_S) (off >= predict::COLD_S ? s.cold : s.breaks)++;
+      if (t.warm && std::isfinite(t.x[o])) s.xLo = std::min(s.xLo, t.x[o]), s.xHi = std::max(s.xHi, t.x[o]);
+      for (int k = 0; k < t.n[o]; k++)
+        if (std::isfinite(t.p[o][k].c)) s.lo = std::min(s.lo, t.p[o][k].c), s.hi = std::max(s.hi, t.p[o][k].c);
+    }
+  }
   free(mem);
   if (stopIt) return false;
   if (!ok) return say("These tests teach too little: add one"), false;
@@ -647,7 +755,7 @@ static bool crossWith(Work &w, Crosser &c) {
             for (int a = 0; a < 2; a++)
               for (int q = 0; q < predict::STOPS; q++) {
                 // (every way gets the same notes, or the numbers can't be compared)
-                if (!e.after[q] || !std::isfinite(e.e[q][0] + e.e[q][1] + e.e[q][2])) continue;
+                if (!e.after[q] || !std::isfinite(e.e[q][0] + e.e[q][1])) continue;
                 for (int z = 0; z < predict::CHECKS; z++) (s.last ? c.keys : c.notes)[a][o].t[q][z].add(e.e[q][z]);
               }
             rest();
@@ -669,6 +777,7 @@ static bool crossWith(Work &w, Crosser &c) {
     rest();
   }
   if (stopIt) return false;
+  if (!keepFresh(c)) return false;
   Guard lk;
   sh().cross = x;
   return true;

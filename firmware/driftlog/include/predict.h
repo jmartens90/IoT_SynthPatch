@@ -546,7 +546,7 @@ class Replay {  // one oscillator of one three-point test, note by note
             if (std::isnan(a.ct) || std::isnan(a.scale)) continue;
             x.e[s][k] = left(p, got, was, a.pitchAt(p_[k], on), a.scaleAt(p_[k], on));
           }
-          x.e[s][MEASURED] = adaptive::errorOf(p, adaptive::ADAPTIVE, o_);
+          x.e[s][MEASURED] = h_->cfg.predict ? NAN : adaptive::errorOf(p, adaptive::ADAPTIVE, o_);  // (that test played a prediction)
         }
         fn(i, p, x);
       }

@@ -2835,6 +2835,13 @@ class AdaptivePage : public MenuPage {
                                  Number::Scale::Linear, "min", 0))->showIf(idle);
     add(std::make_unique<Choice>("88 keys at the end", std::vector<std::string>{"No", "Yes"}, [this] { return (int)cfg_.last88; },
                                  [this](int v) { cfg_.last88 = v, keep(); }))->showIf(idle);
+    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"Adaptive", "Predicted", "Predicted after 5", "Predicted after 10", "Predicted after 15", "Predicted after 30"},
+                                 [this] {
+                                   int i = 0;
+                                   while (i < 5 && playsOf(i) != cfg_.predict) i++;
+                                   return playsOf(i) == cfg_.predict ? i : 0;
+                                 },
+                                 [this](int v) { cfg_.predict = playsOf(v), keep(); }))->showIf(idle);
   }
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
@@ -2859,7 +2866,7 @@ class AdaptivePage : public MenuPage {
       msg_.clear();
       const int at = l_.elapsedS, all = std::max<int>(1, at + l_.leftS);
       c.text(8, ry, l_.last ? "All keys, " + std::to_string(l_.step + 1) + " of " + std::to_string(l_.steps) : std::to_string(at / 60) + " of " + std::to_string(all / 60) + " min", col::TEXT);
-      static const char *WAY[] = {" raw", " current", " adaptive"};
+      const char *WAY[] = {" raw", " current", l_.cfg.predict ? " predicted" : " adaptive"};
       c.text(312, ry, l_.step < 0 ? std::string("waits") : noteName(l_.key) + WAY[l_.way], col::TEXT, Font::Small, Align::Right);
       ry += 18;
       c.rect(8, ry, 304, 6, col::LINE);
@@ -2873,7 +2880,7 @@ class AdaptivePage : public MenuPage {
       line("Error, RMS ct", "VCO1", "VCO2", col::DIM);
       if (!l_.last) line("Raw", num(l_.rms[0][0]), num(l_.rms[1][0]), col::TEXT);
       line("Current", num(l_.rms[0][1]), num(l_.rms[1][1]), col::TEXT);
-      line("Adaptive", num(l_.rms[0][2]), num(l_.rms[1][2]), col::ACCENT);
+      line(l_.cfg.predict ? "Predicted" : "Adaptive", num(l_.rms[0][2]), num(l_.rms[1][2]), col::ACCENT);
       line("Per octave", num(l_.scale[0], "%+.2f"), num(l_.scale[1], "%+.2f"), col::TEXT);
     }
     const std::string note = !msg_.empty() ? msg_ : l_.note;
@@ -2883,6 +2890,10 @@ class AdaptivePage : public MenuPage {
   }
 
  private:
+  static uint8_t playsOf(int i) {  // adaptive::Config::predict: 1 + minutes of measuring
+    static constexpr uint8_t P[] = {0, 1, 6, 11, 16, 31};
+    return P[i];
+  }
   void keep() {  // armed already? Then the new numbers count too
     if (l_.armed) msg_ = ui_.host().adaptArm(true, cfg_);
   }

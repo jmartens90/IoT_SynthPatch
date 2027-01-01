@@ -479,9 +479,10 @@ class Learner {  // both oscillators, some tests one after the other. About 35 K
     }
     last_[o] = (float)r.raw, lastT_[o] = r.t, n_[o] = 0;
   }
-  void endTest() {
+  // realCold = the power was really off for a while. Beginning soon after power on is not enough: that is also so after 10 s
+  void endTest(bool realCold = true) {
     for (int o = 0; o < OSCS; o++) one_[o].centredInto(pitch_[o]);
-    tests_++, cold_ += sawCold_;
+    tests_++, cold_ += sawCold_ && realCold;
   }
   bool cold() const { return cold_ > 0; }  // without a cold start nothing can be said about warming up
   // The numbers of this kind that fit best. old = what was known before (for a test in which the temperature stood still)

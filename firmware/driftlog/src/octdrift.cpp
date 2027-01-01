@@ -7,6 +7,7 @@
 
 #include "datalog.h"
 #include "freq.h"
+#include "models.h"
 #include "modengine.h"
 #include "psram_alloc.h"
 #include "tftbus.h"
@@ -54,6 +55,8 @@ struct Test {
   adaptive::Sweep adLast;        // after a restart: the last one with a good scale
   adaptive::Table adTable;       // its statistics, for as long as the module is on
   adaptive::Live al;
+  predict::Player player;        // v3.71 when it plays a prediction
+  predict::Record record;
   uint32_t checkMs = 0;          // when C4 was last checked
   bool checked = false;          // since the test (re)started
   bool nextDown = false, keyOnFlash = false;
@@ -632,7 +635,9 @@ static bool appendWarmHead(bool flash) {
   if (x.ada) x.adHead.base = x.warmHead;
   const void *h = x.ada ? (const void *)&x.adHead : &x.warmHead;
   const size_t n = x.ada ? sizeof x.adHead : sizeof x.warmHead;
-  return flash ? append(warmPath(x.warmHead.session, x.ada), h, n) : appendWarm(h, n);
+  const bool ok = flash ? append(warmPath(x.warmHead.session, x.ada), h, n) : appendWarm(h, n);
+  if (!ok || !x.ada || !x.adHead.cfg.predict) return ok;
+  return flash ? append(warmPath(x.warmHead.session, true), &x.record, sizeof x.record) : appendWarm(&x.record, sizeof x.record);
 }
 static bool appendWarm(const void *data, size_t n) {
   Test &x = t();
@@ -678,13 +683,14 @@ std::vector<uint32_t> adaptSessions() { return warmFiles(true); }
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to) {
   PsramVector<adaptive::Sweep> w(1);
   uint8_t *buf = (uint8_t *)w.data();
-  auto size = [](uint32_t m) -> size_t { return m == adaptive::SWEEP ? sizeof(adaptive::Sweep) : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
+  auto size = [](uint32_t m) -> size_t { return m == adaptive::SWEEP ? sizeof(adaptive::Sweep) : m == predict::RECORD ? sizeof(predict::Record) : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
   auto take = [&] {
     if (w[0].magic == adaptive::SWEEP && w[0].n <= adaptive::PLACES && to.sweep) to.sweep(w[0]);
     if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
+    if (w[0].magic == predict::RECORD && to.played) to.played(*(const predict::Record *)buf);
   };
   const String path = warmPath(session, true);
-  const std::function<bool()> enough = to.sweep || to.mark ? to.enough : onlyHead;
+  const std::function<bool()> enough = to.sweep || to.mark || to.played ? to.enough : onlyHead;
   bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, adaptive::HEAD, buf, size, take, enough);
   if (walk(false, path, &head, sizeof head, adaptive::HEAD, buf, size, take, enough)) ok = true;
   return ok;
@@ -715,7 +721,7 @@ static void showWarm(const warmup::Sweep &w) {
 static void showAdapt(const adaptive::Sweep &w) {
   Test &x = t();
   Guard lk;
-  x.adTable.add(w, adaptive::originS(x.adHead));
+  x.adTable.add(w, adaptive::originS(x.adHead), x.adHead.cfg);
   adaptive::Live &l = x.al;
   if (!w.last) l.sweeps++, l.tookS = (w.tookMs + 500) / 1000, l.have = true;
   for (int o = 0; o < OSCS; o++) {
@@ -730,6 +736,15 @@ static void showAdapt(const adaptive::Sweep &w) {
       l.rms[o][k] = n ? std::sqrt(sq / n) : NAN;
     }
   }
+}
+// v3.71 it plays a prediction: which models? They are copied now, so nothing you do on the page changes the test
+static const char *readyToPredict() {
+  Test &x = t();
+  if (!warmPlan.ada || !warmPlan.adapt.predict) return "";
+  static abtest::Setup &now = inPsram<abtest::Setup>();
+  thermalcal::frozen(now.cal, now.trim);
+  x.record.magic = predict::RECORD;
+  return models::warmToPlay(now, x.record.s);
 }
 // From here on it has the jacks. The file begins at the first sweep, because then the temperature is known
 static void warmEnter(bool again) {
@@ -756,7 +771,9 @@ static void warmEnter(bool again) {
   }
   x.adaDone = false;
   if (x.ada) {
-    x.adapt.setup(x.warmHead.setup, x.adHead.cfg);
+    if (!again && x.adHead.cfg.predict)
+      x.player.begin(x.record.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0);
+    x.adapt.setup(x.warmHead.setup, x.adHead.cfg, &x.player);
     if (again) x.adapt.restore(x.adLast);
   } else {
     x.warm.setup(x.warmHead.setup);
@@ -795,13 +812,21 @@ static bool warmBegin() {
           if (std::isfinite(w.plain[o].ct)) x.adLast.plain[o] = w.plain[o];
           if (std::isfinite(w.bracket[o].ct)) x.adLast.bracket[o] = w.bracket[o];
         }
+        if (x.adHead.cfg.predict) x.player.again(w);
         showAdapt(w);
+      };
+      bool known = false;
+      to.played = [&](const predict::Record &r) {
+        if (known) return;
+        known = true, x.record = r;
+        x.player.begin(r.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0);
       };
       if (readAdapt(warmPlan.session, x.adHead, to)) {
         x.warmHead = x.adHead.base, x.warmHead.session = warmPlan.session;
         x.warmOnFlash = !datalog::sdPresent(), x.warmBeganOnMs = x.adHead.beganOnMs;
         x.al.session = warmPlan.session;
         markWarm(warmup::RESTARTED);
+        if (x.adHead.cfg.predict && !known) x.adHead.cfg.predict = 0;  // (damaged file: then it is a normal three-point test)
         warmEnter(true);
         return true;
       }
@@ -830,6 +855,10 @@ static bool warmBegin() {
     (x.ada ? x.al.note : x.wl.note) = "Not started: SW3 stands at 0..10 V";
     return false;
   }
+  if (const char *no = readyToPredict(); *no) {
+    x.al.note = no;
+    return false;
+  }
   warmEnter(false);
   return true;
 }
@@ -848,9 +877,19 @@ const char *warmArm(bool on, const warmup::Config &c) {
   warmPlan.cfg = warmup::checked(c);
   return arm(on, false);
 }
+static const char *mayPredict(const adaptive::Config &c) {  // (of the web or the screen: only looking)
+  if (!c.predict) return "";
+  static abtest::Setup &now = inPsram<abtest::Setup>();
+  static predict::Saved *s = (predict::Saved *)heap_caps_malloc(2 * sizeof(predict::Saved), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s) return "Not enough memory now";
+  thermalcal::frozen(now.cal, now.trim);
+  return models::warmToPlay(now, s);
+}
 const char *adaptArm(bool on, const adaptive::Config &c) {
   if (state == State::Warm) return "A warm-up test is running";
+  const adaptive::Config was = warmPlan.adapt;
   warmPlan.adapt = adaptive::checked(c);
+  if (const char *no = on ? mayPredict(warmPlan.adapt) : ""; *no) return warmPlan.adapt = was, no;
   return arm(on, true);
 }
 static const char *mayWarm() {
@@ -870,6 +909,7 @@ const char *warmStart(const warmup::Config &c) {
 }
 const char *adaptStart(const adaptive::Config &c) {
   if (const char *no = mayWarm(); *no) return no;
+  if (const char *no = mayPredict(adaptive::checked(c)); *no) return no;
   Guard lk;
   askAdapt = adaptive::checked(c), askAda = true;
   ask = Ask::Warm;
@@ -937,6 +977,13 @@ static void warmLeave(const char *why) {  // part of leave()
   if (x.ada && x.adapt.cut(millis())) appendWarm(&x.adapt.sweep(), sizeof(adaptive::Sweep));
   if (!x.ada && x.warm.cut(millis())) appendWarm(&x.warm.sweep(), sizeof(warmup::Sweep));
   if (x.warmHeadOk) markWarm(done ? warmup::FINISHED : warmup::STOPPED);
+  if (done && x.ada && x.adHead.cfg.predict)
+    for (int o = 0; o < OSCS; o++) {  // the notes after the stop, and the 88 keys
+      static adaptive::Tally &all = inPsram<adaptive::Tally>();
+      all = x.adTable.cell[o][adaptive::ALL][adaptive::ADAPTIVE], all.add(x.adTable.cell[o][adaptive::KEYS88][adaptive::ADAPTIVE]);
+      const uint8_t stop = x.adHead.cfg.predict == adaptive::NEVER ? 255 : x.adHead.cfg.predict - 1;
+      if (all.n > 50) models::warmPlayed(o, x.record.s[o], x.warmHead.session, stop, {all.rms(), all.p95(), all.max, all.within(2)});
+    }
   warmPlan.session = 0, warmPlan.armed = 0;  // it did what it was armed for (or somebody stopped it)
   saveWarmPlan();
   Guard lk;
@@ -1212,7 +1259,13 @@ bool poll(bool climateOk, float tempC, float rh) {
     if (askAda) warmPlan.adapt = askAdapt;
     else warmPlan.cfg = askWarm;
     x.ada = askAda, warmPlan.ada = askAda;
-    warmEnter(false);
+    const char *no = readyToPredict();
+    if (!*no) {
+      warmEnter(false);
+    } else {
+      Guard lk;
+      x.al.note = no;
+    }
   }
   if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick && state != State::Warm) quickNow(a == Ask::Apply);
   const uint32_t ms = millis();

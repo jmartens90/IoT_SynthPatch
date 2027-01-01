@@ -38,8 +38,11 @@ struct Config {
   uint8_t bracket = 0;     // 1 = play the bracketed scale
   uint8_t newest = 0;      // 1 = use the C2 and C6 of this same sweep, not those of the one before
   uint8_t last88 = 1;      // all keys at the end
-  uint8_t spare = 0;
+  uint8_t predict = 0;     // v3.71 1 = play a prediction instead of the adaptive correction. 1 + minutes: see stopS()
 };
+constexpr uint8_t NEVER = 255;
+// The prediction may listen until this moment (since power on, or since the test began). After that it only gets the temperature
+inline double stopS(const Config &c) { return !c.predict ? 0 : c.predict == NEVER ? 1e9 : (c.predict - 1) * 60.0; }
 inline Config checked(Config c) {
   c.durationS = std::min<uint32_t>(24 * 3600, std::max<uint32_t>(300, c.durationS));
   c.everyS = std::min<uint32_t>(7200, c.everyS);
@@ -55,6 +58,7 @@ struct Head {
 };
 namespace flag {  // of a place
 constexpr uint8_t DONE = 1, ADAPTIVE_FIRST = 2, REUSED = 4, EXACT = 8, STALE = 16, NO_RAW = 32;
+constexpr uint8_t PREDICTED = 64;  // v3.71 ADAPTIVE played a prediction here, see predictedCt()
 }
 struct Estimate {
   float ct = NAN;      // ct per octave that CURRENT leaves. NAN = could not be measured
@@ -89,6 +93,29 @@ inline thermal::Correction currentOf(const abtest::Setup &s, const Place &p, int
   return thermal::correct(s.cal, opt, o, p.key, p.usedC, p.refCt[o], s.trim[o]);
 }
 inline float extraCt(const Place &p, int o) { return std::isfinite(p.scale[o].ct) ? -p.scale[o].ct * octaves(p.key) : 0; }
+// v3.71 a place with PREDICTED keeps what was predicted for it in the same bytes: scale.ct = ct per octave, and the pitch of C4 in
+// scale.sweep (0.01 ct). So the files stay the same
+inline float predictedCt(const Place &p, int o) { return p.flags & flag::PREDICTED ? p.scale[o].sweep / 100.0f : NAN; }
+// The correction of ADAPTIVE, in volts
+inline double thirdVolts(const abtest::Setup &s, const Place &p, int o) {
+  if (!(p.flags & flag::PREDICTED)) return currentOf(s, p, o).volts() + extraCt(p, o) / 1200;
+  Place q = p;
+  q.refCt[o] = predictedCt(p, o);  // instead of the C4 that was just measured
+  const double c = currentOf(s, q, o).volts(), scale = p.scale[o].ct / 1200;
+  if (!s.opt.exact) return c - scale * (p.key - REF) / 12;
+  // The octave error counts for the voltage that is really played, and a cold oscillator needs 200 ct more than the note says:
+  // with 22 ct per octave that alone is 4 ct. So V = note + c - scale x V, solved for V
+  const double note = keydrift::voltsOf(p.key);
+  return (note + c) / (1 + scale) - note;
+}
+struct Sweep;
+// Somebody who predicts the error of C4 and the octaves (predict::Player). heard = this place is measured, it may learn from it
+struct Prophet {
+  virtual ~Prophet() = default;
+  virtual void temp(double onS, float c) = 0;
+  virtual bool ask(int o, double onS, float &pitchCt, float &scaleCt) = 0;  // false = nothing to go on yet
+  virtual void heard(const Sweep &w, int place) = 0;
+};
 // The scale out of C2 and C6. before, after = the raw C4 around them (nullptr = the plain way)
 inline float scaleOf(const Place &low, const Place &high, int o, const Place *before = nullptr, const Place *after = nullptr) {
   if (!usable(low.p[CURRENT][o]) || !usable(high.p[CURRENT][o]) || !std::isfinite(low.refCt[o]) || !std::isfinite(high.refCt[o])) return NAN;
@@ -119,6 +146,11 @@ struct Tally {  // 0.1 ct up to 5, 0.5 up to 20, then 2.5 up to 120
     for (int i = 0; i < 4; i++) in[i] += a <= limit[i];
     uint16_t &b = bin[a < 5 ? (int)(a * 10) : a < 20 ? 50 + (int)((a - 5) * 2) : std::min(BINS - 1, 80 + (int)((a - 20) / 2.5f))];
     if (b < 65535) b++;
+  }
+  void add(const Tally &t) {
+    n += t.n, bad += t.bad, max = std::max(max, t.max), sum += t.sum, sq += t.sq;
+    for (int i = 0; i < 4; i++) in[i] += t.in[i];
+    for (int i = 0; i < BINS; i++) bin[i] = (uint16_t)std::min(65535, bin[i] + t.bin[i]);
   }
   float rms() const { return n ? std::sqrt(sq / n) : NAN; }
   float mean() const { return n ? sum / n : NAN; }
@@ -159,7 +191,8 @@ struct Table {  // what was really measured. 14 KB
   static bool matched(const Place &p, int o) {
     return ((p.flags & flag::NO_RAW) || p.p[RAW][o].valid()) && p.p[CURRENT][o].valid() && p.p[ADAPTIVE][o].valid() && std::isfinite(p.refCt[o]);
   }
-  void add(const Sweep &w, double origin) {
+  // In a test that played a prediction only the notes after the stop count
+  void add(const Sweep &w, double origin, const Config &cfg = {}) {
     sweeps += !w.last;
     if (w.last && !w.first)  // (began again after a restart: only the last time counts)
       for (auto &a : cell) memset((void *)a[KEYS88], 0, sizeof a[KEYS88]);
@@ -169,6 +202,7 @@ struct Table {  // what was really measured. 14 KB
       for (int i = 0; i < w.n; i++) {
         const Place &p = w.place[i];
         if (!counts(p)) continue;
+        if (cfg.predict && (!(p.flags & flag::PREDICTED) || (!w.last && cfg.predict != NEVER && (w.sinceOnMs + p.p[CURRENT][o].atMs) / 1000.0 - origin <= stopS(cfg)))) continue;
         const Period at = w.last ? KEYS88 : periodOf((w.sinceOnMs + p.p[CURRENT][o].atMs) / 1000.0 - origin);
         for (int k = 0; k < WAYS; k++) {
           if (k == RAW && (p.flags & flag::NO_RAW)) continue;
@@ -254,8 +288,8 @@ inline int csvLine(char *out, int size, uint32_t session, const Head &h, const S
 // ---- the measuring
 class Runner {
  public:
-  void setup(const abtest::Setup &s, const Config &c) {
-    set_ = s, cfg_ = c;
+  void setup(const abtest::Setup &s, const Config &c, Prophet *who = nullptr) {
+    set_ = s, cfg_ = c, who_ = c.predict ? who : nullptr;
     for (int o = 0; o < OSCS; o++) ref_[o] = Ref(), use_[o] = found_[o] = Estimate();
     stop();
   }
@@ -315,14 +349,17 @@ class Runner {
         p.refCt[o] = ref_[o].ct, p.refOnMs[o] = ref_[o].onMs, p.scale[o] = use_[o];
         if (std::isfinite(use_[o].ct) && !w_.last && use_[o].sweep < (int32_t)w_.id - 1 && !cfg_.everyS) p.flags |= flag::STALE;
       }
+      if (who_) predict(now, ms);
+    } else if (who_ && w == ADAPTIVE) {
+      predict(now, ms);  // again: cold oscillators move in the seconds since RAW
     }
     for (int o = 0; o < OSCS; o++) {
       const thermal::Correction c = currentOf(set_, p, o);
       const float extra = extraCt(p, o);
       const double target = keydrift::targetHz(k);
-      volts[o] = volts_[o] = keydrift::voltsOf(k) + (w == RAW ? 0 : c.volts()) + (w == ADAPTIVE ? extra / 1200 : 0);
+      volts[o] = volts_[o] = keydrift::voltsOf(k) + (w == RAW ? 0 : w == ADAPTIVE ? thirdVolts(set_, p, o) : c.volts());
       // Only where to LOOK for the note: what is found does not depend on it
-      expect_[o] = target * std::pow(2.0, ((w != RAW && !c.noReference ? 0 : c.predicted()) - (w == ADAPTIVE ? 0 : extra)) / 1200);
+      expect_[o] = target * std::pow(2.0, ((w != RAW && !c.noReference ? 0 : c.predicted()) - (w == ADAPTIVE || (p.flags & flag::PREDICTED && w == CURRENT) ? 0 : extra)) / 1200);
       if (c.noReference && hint[o] > 0 && std::fabs(std::log2(hint[o] / 261.625565)) < 0.8) expect_[o] *= hint[o] / 261.625565;
     }
   }
@@ -357,6 +394,7 @@ class Runner {
     }
     w_.n++;
     if (!w_.last) learn();
+    if (who_ && !w_.last) who_->heard(w_, w_.n - 1);
     step_++;
     const bool ended = step_ >= steps();
     if (!ended && w_.n < PLACES) return false;
@@ -383,6 +421,16 @@ class Runner {
     ref_[o] = {(float)abtest::errorOf(p.p[RAW][o], REF), onMs_ + p.p[RAW][o].atMs};
     return true;
   }
+  void predict(const Climate &now, uint32_t ms) {
+    Place &p = place();
+    const uint32_t on = onMs_ + (ms - began_);
+    if (std::isfinite(now.rawC)) who_->temp(on / 1000.0, now.rawC);
+    float ct[OSCS], scale[OSCS];
+    bool all = p.key != REF;
+    for (int o = 0; o < OSCS; o++) all = who_->ask(o, on / 1000.0, ct[o], scale[o]) && std::fabs(ct[o]) < 2000 && all;
+    p.flags = (p.flags & ~(flag::STALE | flag::PREDICTED)) | (all ? flag::PREDICTED : 0);
+    for (int o = 0; o < OSCS; o++) p.scale[o] = all ? Estimate{scale[o], on, (int32_t)std::lround(ct[o] * 100)} : Estimate();
+  }
   void learn() {  // after C6 the plain scale is known, after the C4 behind it the bracketed one
     if (w_.n != 3 && w_.n != 4) return;
     for (int o = 0; o < OSCS; o++) {
@@ -400,6 +448,7 @@ class Runner {
   }
   abtest::Setup set_{};
   Config cfg_;
+  Prophet *who_ = nullptr;
   Sweep w_{}, out_{};
   Ref ref_[OSCS];
   Estimate use_[OSCS], found_[OSCS];

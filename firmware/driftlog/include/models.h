@@ -12,6 +12,7 @@
 #include "adaptsim.h"
 #include "predict.h"
 #include "thermalmodels.h"
+#include "warmmodel.h"
 
 namespace models {
 struct Cell {
@@ -91,6 +92,22 @@ bool use(int o);                               // the new one, the one in use be
 bool back(int o);                              // the one before that and the one in use change places
 void forget(int o);                            // throws the new one away
 std::string import(const char *text);          // becomes a new one. "" = ok
+// v3.71 the warm-up models that the cross-validation learned (warmmodel.h). The same three places: /profile/warm1.prf, .bak
+// and .new. "In use" means: the test that really plays a prediction takes it. What you play still does not change
+struct WarmStored {
+  bool have[3] = {};
+  predict::Saved p[3];
+};
+WarmStored warmStored(int o);
+const char *warmFits(const predict::Saved &s, int o);  // "" = it belongs to what is used now
+bool warmUse(int o);
+bool warmBack(int o);
+void warmForget(int o);
+bool warmName(int o, int slot, const char *name);
+// For the test: of each oscillator the new one, and without that the one in use. "" = s is filled in
+const char *warmToPlay(const abtest::Setup &now, predict::Saved s[OSCS]);
+// That test has finished: how well did it do? Goes to the model with the same number, wherever that is
+void warmPlayed(int o, const predict::Saved &played, uint32_t session, uint8_t stopMin, const predict::Check &c);
 // Every line of the CSV, for one test. fn = false: stop
 bool csv(uint32_t session, bool fresh, const std::function<bool(const char *, int)> &fn);
 }  // namespace models

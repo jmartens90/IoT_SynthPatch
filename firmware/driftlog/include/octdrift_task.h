@@ -20,6 +20,7 @@
 #include "keydrift.h"
 #include "octdrift.h"
 #include "quickcal.h"
+#include "warmmodel.h"
 #include "warmup.h"
 
 namespace octdrift {
@@ -61,6 +62,7 @@ struct AdaptReader {
   std::function<void(const adaptive::Sweep &)> sweep;
   std::function<void(const warmup::Mark &)> mark;
   std::function<bool()> enough;
+  std::function<void(const predict::Record &)> played;  // v3.71 what it predicts with, before the first sweep
 };
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to);
 bool active();  // tuning or running: the jacks are not free

@@ -681,6 +681,67 @@ static void profileFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 ne
   srv->send(200, "text/plain", models::toText(s.p[i]).c_str());
 }
 
+// v3.71 the warm-up models (warmmodel.h): per oscillator in use, the one before, and a new one, with how sure they are
+static void sendWarmModels() {
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  const abtest::Climate c = thermalcal::climate(NAN);
+  auto four = [](const predict::Check &k) { return "[" + jnum(k.rms, 2) + "," + jnum(k.p95, 1) + "," + jnum(k.max, 1) + "," + jnum(k.in5, 1) + "]"; };
+  String j;
+  j.reserve(6000);
+  j = "{\"table\":\"" + String(thermal::idOf(cal).c_str()) + "\",\"temp\":" + jnum(c.filteredC, 2) + ",\"bipolar\":" + String((int)voct::bipolar()) + ",\"swap\":" +
+      String((int)voct::swapped()) + ",\"hz\":[";
+  for (int o = 0; o < 2; o++) {
+    const freq::Reading r = freq::latestFast(o);
+    j += String(o ? "," : "") + jnum(r.valid ? r.hz : NAN, 1);
+  }
+  j += "],\"osc\":[";
+  for (int o = 0; o < 2; o++) {
+    const models::WarmStored st = models::warmStored(o);
+    j += o ? ",[" : "[";
+    for (int i = 0; i < 3; i++) {
+      if (i) j += ",";
+      if (!st.have[i]) {
+        j += "null";
+        continue;
+      }
+      const predict::Saved &s = st.p[i];
+      const char *why = models::warmFits(s, o);
+      const predict::Sure sure = predict::sure(s, why, c.filteredC, NAN);
+      j += "{\"id\":\"" + String(predict::idOf(s).c_str()) + "\",\"name\":\"" + s.name + "\",\"kind\":\"" + predict::KIND_NAME[s.m.kind] + "\",\"why\":\"" + why + "\",\"tests\":" +
+           String(s.trains) + ",\"cold\":" + String(s.cold) + ",\"breaks\":" + String(s.breaks) + ",\"at\":" + String(s.learnedAt) + ",\"lo\":" + jnum(s.lo, 1) + ",\"hi\":" +
+           jnum(s.hi, 1) + ",\"perc\":" + jnum(s.m.pitch.perC, 1) + ",\"from\":" + String(s.perCFrom) + ",\"ready\":" + String(predict::readyAt(s)) + ",\"check\":[";
+      for (int q = 0; q < predict::STOPS; q++) j += (q ? "," : "") + four(s.check[q]);
+      j += "],\"played\":" + String(s.played) + ",\"stop\":" + String(s.playedMin) + ",\"real\":" + (s.played ? four(s.real) : String("null")) + ",\"level\":\"" + sure.name() + "\",\"reasons\":[";
+      for (int k = 0; k < sure.n; k++) j += String(k ? ",\"" : "\"") + sure.why[k] + "\"";
+      j += "]}";
+    }
+    j += "]";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+// do = use | back | forget | name (slot, name), osc = 1, 2. do = import: the text is the body, it becomes a new one
+static void setWarmModels() {
+  const String what = srv->arg("do");
+  const int o = srv->arg("osc") == "2", slot = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  std::string err;
+  if (octdrift::adaptLive().running) err = "A test is running: wait until it has finished";
+  else if (what == "import") err = srv->arg("plain").length() > 6000 || !predict::isWarmText(srv->arg("plain").c_str()) ? "That is no warm-up model" : models::import(srv->arg("plain").c_str());
+  else if (what == "use" && !models::warmUse(o)) err = "There is no new model, or it can't be saved";
+  else if (what == "back" && !models::warmBack(o)) err = "There is no model from before";
+  else if (what == "forget") models::warmForget(o);
+  else if (what == "name" && !models::warmName(o, slot, srv->arg("name").c_str())) err = "Could not save the name";
+  if (!err.empty()) return srv->send(409, "text/plain", err.c_str());
+  sendWarmModels();
+}
+static void warmFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
+  const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  const models::WarmStored s = models::warmStored(o);
+  if (!s.have[i]) return srv->send(404, "text/plain", "no such model");
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(predict::idOf(s.p[i]).c_str()) + ".txt\"");
+  srv->send(200, "text/plain", predict::toText(s.p[i]).c_str());
+}
+
 // v3.64 the three-point test (adaptive.h) and what other plans would have done (adaptsim.h). One part of the test per
 // answer, so it stays small: part = 0 the whole test .. 7 the 88 keys, session = which one
 static void sendAdaptive() {
@@ -717,7 +778,7 @@ static void sendAdaptive() {
   String j;
   j.reserve(6000);
   j = "{\"off\":" + (id && (headOf == id || hand >= 0) ? offJson(off) : String("null")) + ",\"hand\":" + String((int)hand) + ",\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"last\":" + String((int)l.last) + ",\"duration\":" + String(l.cfg.durationS) +
-      ",\"every\":" + String(l.cfg.everyS) + ",\"bracket\":" + String(l.cfg.bracket) + ",\"newest\":" + String(l.cfg.newest) + ",\"last88\":" + String(l.cfg.last88) +
+      ",\"predict\":" + String(l.cfg.predict) + ",\"was\":" + String(headOf == id ? head.cfg.predict : l.session == id ? l.cfg.predict : 0) + ",\"every\":" + String(l.cfg.everyS) + ",\"bracket\":" + String(l.cfg.bracket) + ",\"newest\":" + String(l.cfg.newest) + ",\"last88\":" + String(l.cfg.last88) +
       ",\"now\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"left\":" + String(l.leftS) + ",\"sweeps\":" + String(l.sweeps) + ",\"took\":" +
       String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(l.steps) + ",\"key\":" + String(l.key) + ",\"way\":" + String(l.way) + ",\"note\":\"" +
       l.note + "\",\"scale\":[" + jnum(l.scale[0], 2) + "," + jnum(l.scale[1], 2) + "],\"age\":[";
@@ -771,6 +832,7 @@ static void setAdaptive() {
   if (srv->hasArg("bracket")) c.bracket = srv->arg("bracket") == "1";
   if (srv->hasArg("newest")) c.newest = srv->arg("newest") == "1";
   if (srv->hasArg("last88")) c.last88 = srv->arg("last88") == "1";
+  if (srv->hasArg("predict")) c.predict = constrain(srv->arg("predict").toInt(), 0L, 255L);  // 0 = no, 1 + minutes, 255 = never stops
   const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
   const char *err = "";
   if (what == "arm" || what == "disarm") err = octdrift::adaptArm(what == "arm", c);
@@ -801,7 +863,23 @@ static void adaptiveCsv() {
     for (int o = 0; o < 2; o++)
       if (std::isnan(first[o])) first[o] = adaptive::errorOf(w.place[0], adaptive::RAW, o);
   };
+  static predict::Record &rec = inPsram<predict::Record>();
+  bool known = false;
+  look.played = [&](const predict::Record &r) { rec = r, known = true; };
   if (!octdrift::readAdapt(id, h, look)) return srv->send(404, "text/plain", "no such three-point test");
+  if (h.cfg.predict && known) {  // v3.71 it played a prediction: that has a file of its own
+    Pieces own(("predictive_playback_" + stamp(id) + ".csv").c_str(), predict::PLAY_HEAD);
+    char line[predict::PLAY_LINE];
+    bool here = true;
+    octdrift::AdaptReader each;
+    each.sweep = [&](const adaptive::Sweep &w) {
+      for (int s = 0; s < w.n && here; s++)
+        for (int o = 0; o < 2 && here; o++)
+          if (adaptive::done(w.place[s])) here = own.put(line, predict::playLine(line, sizeof line, id, h, rec, w, s, o));
+    };
+    octdrift::readAdapt(id, h, each);
+    return;
+  }
   Pieces out(("adaptive_warmup_" + stamp(id) + ".csv").c_str(), adaptive::CSV_HEAD);
   struct Refs {  // the errors of C2 and C6, of the last sweeps: a scale can be a few sweeps old
     int32_t sweep;
@@ -1697,6 +1775,9 @@ void begin(WebServer &server) {
   server.on("/adaptive.csv", adaptiveCsv);
   server.on("/adaptive_models.csv", plansCsv);
   server.on("/profile.txt", profileFile);
+  server.on("/api/warm", HTTP_GET, sendWarmModels);
+  server.on("/api/warm", HTTP_POST, setWarmModels);
+  server.on("/warm.txt", warmFile);
   server.on("/thermal.csv", thermalCsv);
   server.on("/thermal_log.csv", thermalLog);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
