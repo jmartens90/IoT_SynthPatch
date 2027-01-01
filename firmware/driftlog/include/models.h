@@ -11,6 +11,7 @@
 
 #include "adaptsim.h"
 #include "predict.h"
+#include "psram_alloc.h"
 #include "thermalmodels.h"
 #include "warmmodel.h"
 
@@ -61,6 +62,7 @@ struct Cross {
 struct Job {
   bool busy = false;
   char text[64] = "";              // what it does now, or how it ended
+  uint32_t stackFree = 0;          // v3.72.2 bytes of its stack that the last job never used. Near 0 = almost a crash
   bool failed = false;
   bool haveKinds = false;          // of the last learning: model F, for each kind of profile
   int kinds = 0, chosen[OSCS] = {};
@@ -98,7 +100,16 @@ struct WarmStored {
   bool have[3] = {};
   predict::Saved p[3];
 };
-WarmStored warmStored(int o);
+// v3.72.2 a copy of the three, in the PSRAM. They are 2.7 KB together: as a normal local variable that is a third of the
+// stack of a small task, and the cross-validation crashed on it. C++ lesson: a vector keeps its contents outside the
+// stack and cleans them up by itself. The -> makes it read like a pointer: s->have[0]
+class WarmCopy {
+  std::vector<WarmStored, PsramAllocator<WarmStored>> v{1};
+ public:
+  WarmStored *operator->() { return v.data(); }
+  const WarmStored *operator->() const { return v.data(); }
+};
+WarmCopy warmStored(int o);
 const char *warmFits(const predict::Saved &s, int o);  // "" = it belongs to what is used now
 bool warmUse(int o);
 bool warmBack(int o);

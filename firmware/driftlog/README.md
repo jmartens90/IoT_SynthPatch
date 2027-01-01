@@ -695,6 +695,8 @@ that jack plays.
     three-point test it is now dark from the start, and 30 s after you touched something. The CSVs say screen_on for a note measured with light.
   - Warm-up models of v3.71 are refused (they miss these lines): cross-validate once more.
   - v3.72.1: "Also learn from other tests" says which ones are A/B tests.
+  - v3.72.2: the cross-validation no longer restarts the module when it saves the models (its stack was too small for
+    them). The end of a predictive test had the same risk. `/api/predict` shows the free stack of the last calculation.
   - Code: `equilibrium()`, `knob()` and `Anchor::back()` in include/predict.h, `longTest()` in src/octdrift.cpp.
 
 **v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).

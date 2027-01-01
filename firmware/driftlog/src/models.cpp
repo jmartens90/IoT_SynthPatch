@@ -124,20 +124,22 @@ void forget(int o) {
   Guard lk;
   sh().stored[o].have[FRESH] = false;
 }
-WarmStored warmStored(int o) {
+WarmCopy warmStored(int o) {
+  WarmCopy c;  // (made before the lock: taking memory can be slow)
   Guard lk;
-  return sh().warm[o];
+  *c.operator->() = sh().warm[o];
+  return c;
 }
 const char *warmFits(const predict::Saved &s, int o) { return predict::fits(s, setupNow(), o, voct::swapped()); }
 bool warmUse(int o) {
-  const WarmStored s = warmStored(o);
-  if (!s.have[FRESH] || (s.have[USED] && !putWarm(o, BEFORE, s.p[USED])) || !putWarm(o, USED, s.p[FRESH])) return false;
+  WarmCopy s = warmStored(o);
+  if (!s->have[FRESH] || (s->have[USED] && !putWarm(o, BEFORE, s->p[USED])) || !putWarm(o, USED, s->p[FRESH])) return false;
   warmForget(o);
   return true;
 }
 bool warmBack(int o) {
-  const WarmStored s = warmStored(o);
-  return s.have[BEFORE] && s.have[USED] && putWarm(o, USED, s.p[BEFORE]) && putWarm(o, BEFORE, s.p[USED]);
+  WarmCopy s = warmStored(o);
+  return s->have[BEFORE] && s->have[USED] && putWarm(o, USED, s->p[BEFORE]) && putWarm(o, BEFORE, s->p[USED]);
 }
 void warmForget(int o) {
   drop(warmPath(o, FRESH));
@@ -145,27 +147,27 @@ void warmForget(int o) {
   sh().warm[o].have[FRESH] = false;
 }
 bool warmName(int o, int slot, const char *name) {
-  WarmStored s = warmStored(o);
-  if (!s.have[slot]) return false;
-  predict::nameIt(s.p[slot], name), predict::seal(s.p[slot]);
-  return putWarm(o, slot, s.p[slot]);
+  WarmCopy s = warmStored(o);
+  if (!s->have[slot]) return false;
+  predict::nameIt(s->p[slot], name), predict::seal(s->p[slot]);
+  return putWarm(o, slot, s->p[slot]);
 }
 const char *warmToPlay(const abtest::Setup &now, predict::Saved p[OSCS]) {
   for (int o = 0; o < OSCS; o++) {
-    const WarmStored s = warmStored(o);
+    WarmCopy s = warmStored(o);
     int got = -1;
     for (int slot : {FRESH, USED})
-      if (got < 0 && s.have[slot] && !*predict::fits(s.p[slot], now, o, voct::swapped())) got = slot;
-    if (got < 0) return s.have[FRESH] || s.have[USED] ? "The warm-up model is of another table, trim or jack" : "No warm-up model yet: do a cross-validation";
-    p[o] = s.p[got];
+      if (got < 0 && s->have[slot] && !*predict::fits(s->p[slot], now, o, voct::swapped())) got = slot;
+    if (got < 0) return s->have[FRESH] || s->have[USED] ? "The warm-up model is of another table, trim or jack" : "No warm-up model yet: do a cross-validation";
+    p[o] = s->p[got];
   }
   return "";
 }
 void warmPlayed(int o, const predict::Saved &played, uint32_t session, uint8_t stopMin, const predict::Check &c) {
-  const WarmStored s = warmStored(o);
+  WarmCopy s = warmStored(o);
   for (int slot = 0; slot < 3; slot++) {
-    if (!s.have[slot] || predict::idOf(s.p[slot]) != predict::idOf(played)) continue;
-    predict::Saved p = s.p[slot];
+    if (!s->have[slot] || predict::idOf(s->p[slot]) != predict::idOf(played)) continue;
+    predict::Saved &p = s->p[slot];
     p.played = session, p.playedMin = stopMin, p.real = c, predict::seal(p);
     putWarm(o, slot, p);
   }
@@ -624,10 +626,10 @@ static bool __attribute__((noinline)) keepFresh(Crosser &c) {
     predict::seal(s);
     if (const char *why = predict::check(s); *why) return say("VCO %d: the model is %s", o + 1, why), false;
     // Learned the same thing again? Then its name and its real test stay
-    const WarmStored old = warmStored(o);
+    const WarmCopy old = warmStored(o);
     for (int slot : {USED, FRESH})
-      if (old.have[slot] && predict::idOf(old.p[slot]) == predict::idOf(s)) {
-        memcpy(s.name, old.p[slot].name, sizeof s.name), s.played = old.p[slot].played, s.playedMin = old.p[slot].playedMin, s.real = old.p[slot].real;
+      if (old->have[slot] && predict::idOf(old->p[slot]) == predict::idOf(s)) {
+        memcpy(s.name, old->p[slot].name, sizeof s.name), s.played = old->p[slot].played, s.playedMin = old->p[slot].playedMin, s.real = old->p[slot].real;
         predict::seal(s);
       }
     if (!putWarm(o, FRESH, s)) return say("The model can't be saved"), false;
@@ -808,7 +810,7 @@ static void task(void *) {
   if (longestMs > 1000) stall::note("models, without a pause", longestMs, false);
   {
     Guard lk;
-    sh().job.busy = false, sh().job.failed = !ok;
+    sh().job.busy = false, sh().job.failed = !ok, sh().job.stackFree = uxTaskGetStackHighWaterMark(nullptr);
   }
   reading = false;
   vTaskDelete(nullptr);
@@ -828,7 +830,7 @@ static const char *go(const std::function<void(Work &)> &fill) {
     if (work->learn) j.haveKinds = false;
     strcpy(j.text, "Starting");
   }
-  if (xTaskCreatePinnedToCore(task, "models", 7168, nullptr, 1, nullptr, 0) == pdPASS) return "";
+  if (xTaskCreatePinnedToCore(task, "models", 9216, nullptr, 1, nullptr, 0) == pdPASS) return "";
   work->~Work();
   free(work), work = nullptr, reading = false;
   Guard lk;

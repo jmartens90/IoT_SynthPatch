@@ -617,7 +617,7 @@ static void sendPredict() {
   const models::Job k = models::job();
   String j;
   j.reserve(7000);
-  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"stop\":" + String(q) + ",\"adp\":[";
+  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"stack\":" + String(k.stackFree) + ",\"stop\":" + String(q) + ",\"adp\":[";
   bool first = true;
   for (uint32_t s : octdrift::adaptSessions()) j += (first ? "" : ",") + String(s), first = false;
   j += "],\"other\":[", first = true;
@@ -700,15 +700,15 @@ static void sendWarmModels() {
   }
   j += "],\"osc\":[";
   for (int o = 0; o < 2; o++) {
-    const models::WarmStored st = models::warmStored(o);
+    const models::WarmCopy st = models::warmStored(o);
     j += o ? ",[" : "[";
     for (int i = 0; i < 3; i++) {
       if (i) j += ",";
-      if (!st.have[i]) {
+      if (!st->have[i]) {
         j += "null";
         continue;
       }
-      const predict::Saved &s = st.p[i];
+      const predict::Saved &s = st->p[i];
       const char *why = models::warmFits(s, o);
       const predict::Sure sure = predict::sure(s, why, c.filteredC, NAN);
       j += "{\"id\":\"" + String(predict::idOf(s).c_str()) + "\",\"name\":\"" + s.name + "\",\"kind\":\"" + predict::KIND_NAME[s.m.kind] + "\",\"why\":\"" + why + "\",\"tests\":" +
@@ -739,10 +739,10 @@ static void setWarmModels() {
 }
 static void warmFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
   const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
-  const models::WarmStored s = models::warmStored(o);
-  if (!s.have[i]) return srv->send(404, "text/plain", "no such model");
-  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(predict::idOf(s.p[i]).c_str()) + ".txt\"");
-  srv->send(200, "text/plain", predict::toText(s.p[i]).c_str());
+  const models::WarmCopy s = models::warmStored(o);
+  if (!s->have[i]) return srv->send(404, "text/plain", "no such model");
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(predict::idOf(s->p[i]).c_str()) + ".txt\"");
+  srv->send(200, "text/plain", predict::toText(s->p[i]).c_str());
 }
 
 // v3.64 the three-point test (adaptive.h) and what other plans would have done (adaptsim.h). One part of the test per
