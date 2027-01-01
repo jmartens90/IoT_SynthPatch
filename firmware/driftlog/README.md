@@ -683,6 +683,21 @@ that jack plays.
   - Code: include/vref.h (the rules, tested by tools/test_vref.cpp), src/vref.cpp (the jacks), `TunerPage` in src/ui.cpp,
     `/api/tuner` in src/webpatch.cpp.
 
+**v3.70:** predicting the warm-up, and an honest check of that (calculated only: what you play does not change).
+  - An oscillator that was without power is cold inside: too low, and its octaves are too wide. How cold? The first C2, C4 and C6 tell it: the error per
+    octave is the thermometer. Not C4 alone, because that also moves with the tuning knob. Nothing about your oscillators is built in, it is all learned.
+  - Kinds of warm-up: none, one exponential, two (fast and slow), two that also depend on how cold it was, a learned curve with 15 points, and two with a
+    slow reaction to the temperature. The simplest one that is almost as good as the best one wins.
+  - *Cross-validate* (Tools > Predict the warm-up): every test is once kept apart. The others choose the kind and teach it, then it predicts the one that it
+    never saw, when measuring stops after the first notes, 5, 10, 15, 30, 45, 60 minutes or never. "Current" may use a thermal profile that did see the test, so
+    that one can look a bit too good, never the prediction.
+  - Choose an A/B test with it: that teaches how the pitch follows the room. During a warm-up the sensor gets warmer too, and then nobody can tell them apart.
+    An A/B test with another table is fine for this. After a watchdog restart a test goes on as one start; after a power cut in the middle only the first part counts.
+  - The five three-point tests of 1 January and three A/B tests, every test predicted by the others (VCO 1 / VCO 2, notes within 5 ct): only the first three notes 77 / 73 %,
+    after 10 minutes 96 / 96 %, after 15 minutes 98 / 99 %, after 30 minutes 100 / 100 %. The correction of now, frozen after 10 minutes: 36 / 36 %.
+  - Code: include/predict.h (tested by tools/test_predict.cpp), `doCross` in src/models.cpp, `/api/predict`, `/predict.csv`. tools/crossval.cpp does the same on the PC
+    with the files you downloaded.
+
 **v3.69:** no more restarts while it calculates, and a better idea of how long the power was off.
   - The restart of 1 January: the watchdog stopped the *models* task, which calculates on core 0 next to the WiFi. Most likely cause: while it read a long drift
     test it only used `yield()`. That never lets the idle task run, and without that one for 5 seconds the watchdog restarts the module. Now

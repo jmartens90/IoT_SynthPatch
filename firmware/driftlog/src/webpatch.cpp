@@ -563,6 +563,16 @@ static void sendModels() {
   }
   srv->send(200, "application/json", j + "]}");
 }
+static std::vector<uint32_t> numbers(const String &list) {  // with a comma between them
+  std::vector<uint32_t> v;
+  for (int at = 0; at < (int)list.length();) {
+    int end = list.indexOf(',', at);
+    if (end < 0) end = list.length();
+    if (const uint32_t x = strtoul(list.substring(at, end).c_str(), nullptr, 10)) v.push_back(x);
+    at = end + 1;
+  }
+  return v;
+}
 // do = compare (session, fresh=1: with the new profiles) | learn (train = numbers with a comma between, check) | stop
 //      use | back | forget (osc = 1, 2). Or name=.. and the text of a profile as the body
 static void setModels() {
@@ -576,15 +586,7 @@ static void setModels() {
   } else if (what == "compare") {
     err = models::compare(num(srv->arg("session")), srv->arg("fresh") == "1");
   } else if (what == "learn") {
-    std::vector<uint32_t> train;
-    const String list = srv->arg("train");
-    for (int at = 0; at < (int)list.length();) {
-      int end = list.indexOf(',', at);
-      if (end < 0) end = list.length();
-      if (const uint32_t v = num(list.substring(at, end))) train.push_back(v);
-      at = end + 1;
-    }
-    err = models::learn(train, num(srv->arg("check")));
+    err = models::learn(numbers(srv->arg("train")), num(srv->arg("check")));
   } else if (what == "stop") {
     models::cancel();
   } else if (o == 0 || o == 1) {
@@ -607,6 +609,69 @@ static void modelsCsv() {
     return out->put(s, n);
   });
   if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
+}
+// v3.70 the cross-validation (predict.h). GET: how far it is and the result. stop = which moment (0 = only the first C2 C4 C6,
+// 7 = never), so the answer stays small. POST: do=go (tests = numbers with a comma between) | stop
+static void sendPredict() {
+  const int q = constrain(srv->arg("stop").toInt(), 0L, (long)predict::STOPS - 1);
+  const models::Job k = models::job();
+  String j;
+  j.reserve(7000);
+  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"stop\":" + String(q) + ",\"adp\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::adaptSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"other\":[", first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  auto names = [&](const char *key, const char *const *n, int count) {
+    j += String("],\"") + key + "\":[";
+    for (int i = 0; i < count; i++) j += String(i ? ",\"" : "\"") + n[i] + "\"";
+  };
+  names("stops", predict::STOP_NAME, predict::STOPS), names("kinds", predict::KIND_NAME, predict::KINDS), names("ways", predict::WAY_NAME, predict::CHECKS);
+  j += "]";
+  models::crossed([&](const models::Cross &x) {
+    if (!x.n) return;
+    auto cells = [&](const models::Cell (&c)[2][predict::STOPS][predict::CHECKS]) {
+      for (int o = 0; o < 2; o++)
+        for (int w = 0; w < predict::CHECKS; w++) j += (w ? "," : o ? "],[" : "[[") + cellJson(c[o][q][w]);
+      j += "]]";
+    };
+    j += ",\"tests\":[";
+    for (int i = 0; i < x.n; i++) {
+      const auto &t = x.one[i];
+      const uint32_t off = t.boot.offS();
+      j += String(i ? "," : "") + "{\"id\":" + String(t.session) + ",\"left\":\"" + t.left + "\",\"scored\":" + String((int)t.scored) + ",\"warm\":" + String((int)t.warm) +
+           ",\"restarts\":" + String(t.interrupted) + ",\"cut\":" + String((int)t.cut) + ",\"pitch\":" + String((int)t.pitchOnly) + ",\"off\":" + (t.warm && off != startup::UNKNOWN_S ? String(off) : String("null")) +
+           ",\"x\":[" + jnum(t.x[0], 1) + "," + jnum(t.x[1], 1) + "],\"kind\":[" + String(t.kind[0]) + "," + String(t.kind[1]) + "]";
+      if (t.scored) j += ",\"notes\":", cells(x.notes[i]), j += ",\"keys\":", cells(x.keys[i]);
+      j += "}";
+    }
+    j += "],\"all\":", cells(x.notes[models::Cross::ALL]), j += ",\"allkeys\":", cells(x.keys[models::Cross::ALL]);
+    j += ",\"per\":[";  // together, for every stop: RMS and % within 5 ct, predicted
+    for (int o = 0; o < 2; o++)
+      for (int s = 0; s < predict::STOPS; s++) j += (s ? "," : o ? "],[" : "[") + cellJson(x.notes[models::Cross::ALL][o][s][predict::PREDICTED]);
+    j += "]],\"cost\":[";
+    for (int o = 0; o < 2; o++)
+      for (int i = 0; i < predict::KINDS; i++) j += (i ? "," : o ? "],[" : "[") + jnum(x.cost[o][i], 2);
+    j += "]],\"perc\":[" + jnum(x.perC[0], 1) + "," + jnum(x.perC[1], 1) + "],\"percfrom\":[" + String(x.perCFrom[0]) + "," + String(x.perCFrom[1]);
+    j += "],\"best\":[" + String(x.best[0]) + "," + String(x.best[1]) + "]";
+  });
+  srv->send(200, "application/json", j + "}");
+}
+static void setPredict() {
+  if (srv->arg("do") == "stop") models::cancel();
+  else if (const char *err = models::cross(numbers(srv->arg("tests"))); *err) return srv->send(409, "text/plain", err);
+  sendPredict();
+}
+static void predictCsv() {
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;
+  models::crossCsv([&](const char *s, int n) {
+    if (!out) out.reset(new Pieces("cross_validation.csv", predict::csvHead().c_str()));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", "Do a cross-validation first");
 }
 static void profileFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
   const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
@@ -1624,6 +1689,9 @@ void begin(WebServer &server) {
   server.on("/api/models", HTTP_GET, sendModels);
   server.on("/api/models", HTTP_POST, setModels);
   server.on("/models.csv", modelsCsv);
+  server.on("/api/predict", HTTP_GET, sendPredict);
+  server.on("/api/predict", HTTP_POST, setPredict);
+  server.on("/predict.csv", predictCsv);
   server.on("/api/adaptive", HTTP_GET, sendAdaptive);
   server.on("/api/adaptive", HTTP_POST, setAdaptive);
   server.on("/adaptive.csv", adaptiveCsv);

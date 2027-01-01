@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "adaptsim.h"
+#include "predict.h"
 #include "thermalmodels.h"
 
 namespace models {
@@ -31,6 +32,31 @@ struct Plans {  // v3.64 of one three-point test: what other plans would have do
   Cell cell[OSCS][adaptive::PERIODS][adaptsim::PLANS];
   adaptive::Table measured;              // and what was really measured
 };
+// v3.70 the cross-validation (predict.h): every test is once kept apart, and predicted by what the others teach
+struct Cross {
+  static constexpr int ALL = predict::SESSIONS;  // all tests together
+  int n = 0;                                     // 0 = there is none
+  struct One {
+    uint32_t session = 0;
+    const char *left = "";      // why it did not count. "" = it did
+    bool scored = false;        // it is a three-point test: it was predicted too. The others were only learned from
+    bool warm = false;          // it has the warm-up in it
+    uint8_t interrupted = 0;    // restarts of the firmware in the middle
+    bool pitchOnly = false;     // another table: only how C4 follows the temperature was used
+    bool cut = false;           // the power was off in the middle: only the part before that counts
+    startup::Info boot;
+    bool own[OSCS] = {};        // a thermal profile fitted: that is used for "now"
+    uint8_t kind[OSCS] = {};    // chosen without this test
+    float x[OSCS] = {NAN, NAN}; // the first octave error
+  } one[predict::SESSIONS];
+  Cell notes[predict::SESSIONS + 1][OSCS][predict::STOPS][predict::CHECKS];
+  Cell keys[predict::SESSIONS + 1][OSCS][predict::STOPS][predict::CHECKS];  // the 88 at the end
+  float perC[OSCS] = {NAN, NAN};     // ct per degree of the room that was used. NAN = not known
+  uint8_t perCFrom[OSCS] = {};       // 0 = only guessed from the warm-ups, 1 = from tests that were warm, 2 = the thermal profile
+  float cost[OSCS][predict::KINDS];  // every kind on the tests that it did not see, RMS
+  uint8_t best[OSCS] = {};           // the simplest good one, with all tests
+  predict::Model model[predict::SESSIONS][OSCS];  // what predicted this test: for the CSV
+};
 struct Job {
   bool busy = false;
   char text[64] = "";              // what it does now, or how it ended
@@ -50,6 +76,9 @@ void begin();  // after the SD card
 const char *compare(uint32_t session, bool fresh);
 const char *learn(const std::vector<uint32_t> &train, uint32_t check);
 const char *plan(uint32_t session);  // v3.64 calculates the plans
+const char *cross(const std::vector<uint32_t> &tests);  // v3.70
+void crossed(const std::function<void(const Cross &)> &fn);
+bool crossCsv(const std::function<bool(const char *, int)> &fn);  // every note of every test
 void plans(const std::function<void(const Plans &)> &fn);
 bool planCsv(uint32_t session, const std::function<bool(const char *, int)> &fn);
 void cancel();

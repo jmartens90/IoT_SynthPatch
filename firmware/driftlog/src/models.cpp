@@ -22,6 +22,7 @@ struct Shared {
   Table table;
   Stored stored[OSCS];
   Plans plans;
+  Cross cross;
 };
 static Shared &sh() {
   static Shared &s = inPsram<Shared>();
@@ -310,7 +311,7 @@ struct Work {
   Table table;
   uint32_t check = 0, train[8] = {};
   int trains = 0;
-  bool fresh = false, learn = false, plans = false;
+  bool fresh = false, learn = false, plans = false, cross = false;
 };
 
 static void say(const char *fmt, ...) {
@@ -508,10 +509,184 @@ static bool doPlans(Work &w) {
   return ok && !stopIt;
 }
 
+// v3.70 the cross-validation. First every test becomes a short Track. Then, for every test: choose and learn with the
+// others, and replay this one with that. It is read twice, and nothing that it says goes into the learning for itself
+struct Crosser {
+  predict::Track track[predict::SESSIONS];
+  predict::Collector collect;
+  predict::Predictor predictor;
+  predict::Replay replay[OSCS];
+  adaptive::Head head;
+  Cross out;
+  Profile prof[OSCS];
+  struct Sums {
+    adaptive::Tally t[predict::STOPS][predict::CHECKS];
+  } notes[2][OSCS], keys[2][OSCS];  // of this test, and of all
+};
+static void startReplay(Crosser &c, int i) {
+  for (int o = 0; o < OSCS; o++) {
+    c.out.one[i].own[o] = profileFor(c.head.base.setup, o, false, c.prof[o]);
+    static predict::Model now[OSCS];
+    now[o] = predict::nowOf(c.prof[o], c.out.one[i].own[o], c.head.base.setup.cal.osc[o]);
+    c.replay[o].begin(&c.head, o, &c.out.model[i][o], &now[o], c.out.one[i].warm);
+  }
+}
+static int marksOf(uint32_t id, adaptive::Head &h) {  // restarts of the firmware in the middle of a three-point test
+  uint32_t boot = 0;
+  int n = -1;
+  octdrift::AdaptReader r;
+  r.enough = rest;
+  r.mark = [&](const warmup::Mark &m) {
+    if (m.bootId != boot) boot = m.bootId, n++;
+  };
+  return octdrift::readAdapt(id, h, r) ? std::max(0, n) : 0;
+}
+static bool crossWith(Work &w, Crosser &c) {
+  Cross &x = c.out;
+  const auto three = octdrift::adaptSessions();
+  auto isThree = [&](uint32_t id) { return std::find(three.begin(), three.end(), id) != three.end(); };
+  x.n = w.trains;
+  // The newest three-point test says which table and trim count
+  uint32_t lead = 0, sum = 0;
+  float trim[OSCS] = {};
+  for (int i = 0; i < x.n; i++)
+    if (isThree(w.train[i])) lead = std::max(lead, w.train[i]);
+  if (!lead) return say("Choose three-point tests (the Adaptive VCO card)"), false;
+  c.head.base.magic = 0;
+  octdrift::AdaptReader look;
+  look.enough = [] { return true; };
+  if (!octdrift::readAdapt(lead, c.head, look)) return say("A test can't be read"), false;
+  sum = c.head.base.setup.cal.sum;
+  for (int o = 0; o < OSCS; o++) trim[o] = c.head.base.setup.trim[o];
+  const float refC = c.head.base.setup.cal.osc[0].refTemp;
+
+  // 1. reading
+  const predict::Track *list[predict::SESSIONS];
+  int from[predict::SESSIONS], n = 0, scored = 0;
+  for (int i = 0; i < x.n; i++) {
+    Cross::One &one = x.one[i];
+    predict::Track &t = c.track[i];
+    one.session = w.train[i], t.clear(), t.session = one.session;
+    bool other = false, begun = false;
+    Feed to;
+    to.begin = [&] {
+      const abtest::Setup &s = w.test.setup;
+      other = s.cal.sum != sum;
+      for (int o = 0; o < OSCS; o++) other |= std::fabs(s.trim[o] - trim[o]) > 0.005f;
+      c.collect.begin(&t, other);
+    };
+    to.power = [&] { one.cut = true, c.collect.power(); };
+    to.temp = [](double, float) {};
+    to.row = [&](const Row &r, const Where &at) {
+      if (!begun) begun = true, one.boot = w.test.boot, t.warm = w.test.boot.powerOn && std::isfinite(r.onS) && r.onS < 600, one.warm = t.warm;
+      c.collect.row(r, at.rawC);
+    };
+    char what[24];
+    snprintf(what, sizeof what, "Reading test %d of %d", i + 1, x.n);
+    to.sweep = [&](int k) { progress(what, k); };
+    if (!readTest(one.session, w.test, to)) return say("A test can't be read"), false;
+    if (stopIt) return false;
+    one.scored = isThree(one.session);
+    one.cut |= c.collect.over();
+    if (one.scored) one.interrupted = (uint8_t)std::min(99, marksOf(one.session, c.head));
+    for (int o = 0; o < OSCS; o++) one.x[o] = t.x[o];
+    if (other && (t.warm || isThree(one.session))) one.left = "another table or scale trim";
+    else if (t.n[0] < 10 || t.n[1] < 10) one.left = "too few good notes";
+    one.pitchOnly = other;
+    if (*one.left) one.scored = false;
+    else list[n] = &t, from[n++] = i, scored += one.scored;
+  }
+  if (scored < 2) return say("It needs two three-point tests that fit together"), false;
+
+  // 2. learning
+  using Fit = predict::Fitter<bool (*)()>;
+  void *mem = heap_caps_malloc(sizeof(Fit), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!mem) return say("Not enough memory now. Load a small patch first"), false;
+  Fit *fit = new (mem) Fit(list, n, rest);
+  bool ok = true;
+  for (int o = 0; o < OSCS && ok; o++) {
+    say("VCO %d: comparing the kinds of warm-up", o + 1);
+    float cost[predict::SESSIONS + 1][predict::KINDS];
+    float &perC = x.perC[o] = fit->perDegree(o);
+    x.perCFrom[o] = std::isfinite(perC);
+    if (!x.perCFrom[o]) {  // the profile in use, if it did not learn from one of these tests
+      Profile p;
+      bool may = profileFor(c.head.base.setup, o, false, p);
+      for (int i = 0; i < x.n; i++) may = may && !sawTest(p, w.train[i]);
+      if (may) perC = p.pitchCt, x.perCFrom[o] = 2;
+    }
+    ok = predict::costs(*fit, list, n, o, refC, perC, cost, c.predictor, rest);
+    for (int k = 0; k < predict::KINDS; k++) x.cost[o][k] = cost[n][k];
+    x.best[o] = (uint8_t)predict::simplest(cost[n]);
+    for (int i = 0; i < n && ok; i++) {
+      Cross::One &one = x.one[from[i]];
+      one.kind[o] = (uint8_t)predict::simplest(cost[i]);
+      if (one.scored) ok = fit->fit(x.model[from[i]][o], one.kind[o], o, ((1u << n) - 1) & ~(1u << i), refC, x.perC[o]);
+    }
+  }
+  free(mem);
+  if (stopIt) return false;
+  if (!ok) return say("These tests teach too little: add one"), false;
+
+  // 3. and now each one with the model that never saw it
+  memset((void *)c.notes, 0, sizeof c.notes), memset((void *)c.keys, 0, sizeof c.keys);
+  for (int i = 0; i <= x.n; i++) {
+    const bool all = i == x.n;
+    if (!all && !x.one[i].scored) continue;
+    if (!all) {
+      memset((void *)&c.notes[0], 0, sizeof c.notes[0]), memset((void *)&c.keys[0], 0, sizeof c.keys[0]);
+      octdrift::AdaptReader r;
+      r.enough = rest;
+      bool first = true;
+      int k = 0;
+      r.sweep = [&](const adaptive::Sweep &s) {
+        if (stopIt) return;
+        if (first) startReplay(c, i), first = false;
+        for (int o = 0; o < OSCS; o++)
+          c.replay[o].sweep(s, [&](int, const adaptive::Place &, const predict::Errors &e) {
+            for (int a = 0; a < 2; a++)
+              for (int q = 0; q < predict::STOPS; q++) {
+                // (every way gets the same notes, or the numbers can't be compared)
+                if (!e.after[q] || !std::isfinite(e.e[q][0] + e.e[q][1] + e.e[q][2])) continue;
+                for (int z = 0; z < predict::CHECKS; z++) (s.last ? c.keys : c.notes)[a][o].t[q][z].add(e.e[q][z]);
+              }
+            rest();
+          });
+        char what[24];
+        snprintf(what, sizeof what, "Predicting test %d", i + 1);
+        progress(what, ++k);
+      };
+      if (!octdrift::readAdapt(x.one[i].session, c.head, r)) return say("A test can't be read"), false;
+      if (stopIt) return false;
+    }
+    for (int o = 0; o < OSCS; o++)
+      for (int q = 0; q < predict::STOPS; q++)
+        for (int z = 0; z < predict::CHECKS; z++) {
+          auto cell = [](const adaptive::Tally &y) { return Cell{y.n, y.rms(), y.p95(), y.n ? y.max : NAN, y.within(2)}; };
+          const int at = all ? Cross::ALL : i;
+          x.notes[at][o][q][z] = cell(c.notes[all][o].t[q][z]), x.keys[at][o][q][z] = cell(c.keys[all][o].t[q][z]);
+        }
+    rest();
+  }
+  if (stopIt) return false;
+  Guard lk;
+  sh().cross = x;
+  return true;
+}
+static bool doCross(Work &w) {
+  void *mem = heap_caps_malloc(sizeof(Crosser), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!mem) return say("Not enough memory now. Load a small patch first"), false;
+  Crosser *c = new (mem) Crosser();
+  const bool ok = crossWith(w, *c);
+  c->~Crosser();
+  free(mem);
+  return ok;
+}
+
 static void task(void *) {
   Work &w = *work;
   sliceMs = millis(), longestMs = 0;
-  const bool ok = w.plans ? doPlans(w) : w.learn ? doLearn(w) : doCompare(w);
+  const bool ok = w.cross ? doCross(w) : w.plans ? doPlans(w) : w.learn ? doLearn(w) : doCompare(w);
   if (stopIt) say(forTest ? "Stopped, because a test began" : "Stopped");
   else if (ok) say("%s", w.learn ? "Learned. Look at the table before you use it" : "Ready");
   w.~Work();
@@ -563,6 +738,64 @@ const char *learn(const std::vector<uint32_t> &train, uint32_t check) {
 }
 const char *plan(uint32_t session) {
   return go([&](Work &w) { w.check = session, w.plans = true; });
+}
+const char *cross(const std::vector<uint32_t> &tests) {
+  if (tests.size() < 2) return "Choose at least two three-point tests";
+  if ((int)tests.size() > predict::SESSIONS) return "At most 8 tests in one go";
+  for (size_t i = 0; i < tests.size(); i++)
+    for (size_t j = 0; j < i; j++)
+      if (tests[i] == tests[j]) return "Every test only once";
+  return go([&](Work &w) {
+    w.cross = true;
+    for (uint32_t s : tests) w.train[w.trains++] = s;
+  });
+}
+void crossed(const std::function<void(const Cross &)> &fn) {
+  Guard lk;
+  fn(sh().cross);
+}
+bool crossCsv(const std::function<bool(const char *, int)> &fn) {
+  if (reading) return false;
+  reading = true, stopIt = false;
+  struct Csv {
+    predict::Replay replay[OSCS];
+    adaptive::Head head;
+    Profile prof[OSCS];
+    predict::Model now[OSCS];
+    Cross x;
+  };
+  static Csv &c = inPsram<Csv>();
+  {
+    Guard lk;
+    c.x = sh().cross;
+  }
+  char line[predict::CSV_LINE];
+  bool any = false;
+  for (int i = 0; i < c.x.n && !stopIt; i++) {
+    const Cross::One &one = c.x.one[i];
+    if (!one.scored) continue;
+    octdrift::AdaptReader r;
+    r.enough = [] { return (bool)stopIt; };
+    bool first = true;
+    r.sweep = [&](const adaptive::Sweep &w) {
+      for (int o = 0; o < OSCS && !stopIt; o++) {
+        if (first) {
+          const bool own = profileFor(c.head.base.setup, o, false, c.prof[o]) && one.own[o];
+          c.now[o] = predict::nowOf(c.prof[o], own, c.head.base.setup.cal.osc[o]);
+          c.replay[o].begin(&c.head, o, &c.x.model[i][o], &c.now[o], one.warm);
+        }
+        c.replay[o].sweep(w, [&](int s, const adaptive::Place &, const predict::Errors &e) {
+          any = true;
+          if (!stopIt && !fn(line, predict::csvLine(line, sizeof line, one.session, w, s, o, e, predict::KIND_NAME[one.kind[o]], c.replay[o].x()))) stopIt = true;
+        });
+      }
+      first = false;
+      delay(1);
+    };
+    octdrift::readAdapt(one.session, c.head, r);
+  }
+  reading = false;
+  return any;
 }
 void plans(const std::function<void(const Plans &)> &fn) {
   Guard lk;
