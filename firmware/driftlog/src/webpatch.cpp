@@ -624,6 +624,9 @@ static void sendPredict() {
   for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
   for (const auto &s : octdrift::sessions())
     if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  j += "],\"ab\":[", first = true;  // (which of those are A/B tests: the page says it behind the date)
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
   auto names = [&](const char *key, const char *const *n, int count) {
     j += String("],\"") + key + "\":[";
     for (int i = 0; i < count; i++) j += String(i ? ",\"" : "\"") + n[i] + "\"";

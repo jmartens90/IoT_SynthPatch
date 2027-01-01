@@ -694,6 +694,7 @@ that jack plays.
   - The jump of about 4 ct after 5 minutes in the recordings is the screen of the module going off. During a drift, A/B, warm-up or
     three-point test it is now dark from the start, and 30 s after you touched something. The CSVs say screen_on for a note measured with light.
   - Warm-up models of v3.71 are refused (they miss these lines): cross-validate once more.
+  - v3.72.1: "Also learn from other tests" says which ones are A/B tests.
   - Code: `equilibrium()`, `knob()` and `Anchor::back()` in include/predict.h, `longTest()` in src/octdrift.cpp.
 
 **v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).
