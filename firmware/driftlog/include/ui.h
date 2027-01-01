@@ -184,6 +184,9 @@ class UiHost {
   virtual std::string btCode() { return ""; }
   virtual std::string btState() { return "off"; }
   virtual void restartModule() {}
+  // v3.69 Prepare for shutdown: "" = asked, it takes a moment. shutdownS = seconds left to switch the power off, 0 = no
+  virtual std::string prepareOff() { return ""; }
+  virtual int shutdownS() { return 0; }
   virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
   // v3.20 patches: saved ones first, then the presets; load = asked now, done a moment later
   struct PatchEntry {

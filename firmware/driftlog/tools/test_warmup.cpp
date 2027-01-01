@@ -1,5 +1,6 @@
 // PC test for the warm-up test: g++ -std=c++17 -Iinclude tools/test_warmup.cpp && ./a.out
 // Two oscillators of real sound that were just switched on.
+#include "bootlog.h"
 #include "warmup.h"
 
 #include <cstdlib>
@@ -120,6 +121,30 @@ int main() {
   CHECK(startup::kind(s) == State::Unknown);
   CHECK(startup::now(s, 10, 0) == State::Unknown && startup::now(s, 600, 0) == State::WarmingUp && startup::now(s, 5000, 0.01f) == State::Stable);
   CHECK(startup::now(s, 5000, 0.1f) == State::Heating && startup::now(s, 5000, -0.1f) == State::Cooling && startup::now(s, 5000, NAN) == State::Unknown);
+  // v3.69 how sure is the time without power? Old tests keep their number
+  startup::Info u;
+  u.powerOn = 1, u.prevUnix = 1000000, u.onUnix = 1000000 + 676;
+  CHECK(u.offS() == 676 && u.offMostS() == 676 && u.offLeastS() == 376);
+  u.from = (uint8_t)startup::From::Card, u.gapS = 61, u.onUnix = 1000000 + 40;  // really 10 s, and the card was 30 s old
+  CHECK(u.offLeastS() == 0 && u.offMostS() == 40 && u.offS() == 20);
+  u.onUnix = 1000000 + 1830;  // really 1802 s
+  CHECK(u.offLeastS() <= 1802 && u.offMostS() >= 1802 && u.offMostS() - u.offLeastS() == 61 && startup::kind(u) == State::ColdStart);
+  u.offByHand(600);
+  CHECK(u.offS() == 600 && u.offLeastS() == 600 && u.offMostS() == 600 && startup::kind(u) == State::WarmRestart);
+  u.from = (uint8_t)startup::From::Lost;
+  CHECK(u.offS() == startup::UNKNOWN_S && startup::kind(u) == State::Unknown);
+  // Only the firmware restarted (also by a watchdog): the temperature at the power on is still known, and it is no cold start
+  startup::Info again;
+  again.bootId = 8, again.sinceOnMs = 60000, u.tempC = 16.1f;
+  startup::keepFrom(again, u);
+  CHECK(again.tempC == 16.1f && again.bootId == 8 && again.sinceOnMs == 60000 && again.offS() == 0 && startup::kind(again) == State::WarmRestart);
+  // The list of starts
+  bootlog::Entry e;
+  e.bootId = 41, e.reason = 6, e.haveBefore = 1, e.depth = 1, e.bt[0] = 0x4037c5ba;
+  strcpy(e.before.job, "Comparing, round 5"), strcpy(e.task, "models"), strcpy(e.build, "de01ae36fdc");
+  const std::string said = bootlog::text(e);
+  CHECK(said.find("start 41: watchdog (a task kept core 0 busy)") == 0 && said.find("busy with: Comparing, round 5") != std::string::npos);
+  CHECK(said.find("task models, build de01ae36fdc: 0x4037c5ba") != std::string::npos);
   Config c;
   c.durationS = 1, c.intervalS = 0;
   CHECK(checked(c).durationS == 300 && checked(c).intervalS == 10);

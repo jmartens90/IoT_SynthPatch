@@ -44,9 +44,11 @@ const char *warmStart(const warmup::Config &c);
 const char *warmArm(bool on, const warmup::Config &c);
 warmup::Live warmLive();
 std::vector<uint32_t> warmSessions();  // oldest first
+// All readers: nothing filled in = only the head is read. enough() = true: stop reading, the rest is not needed (v3.69)
 struct WarmReader {
   std::function<void(const warmup::Sweep &)> sweep;
   std::function<void(const warmup::Mark &)> mark;
+  std::function<bool()> enough;
 };
 bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to);
 // v3.64 the three-point test (adaptive.h), in the same way. Files: /multi/<start>.adp. One of the two can be armed
@@ -58,6 +60,7 @@ std::vector<uint32_t> adaptSessions();
 struct AdaptReader {
   std::function<void(const adaptive::Sweep &)> sweep;
   std::function<void(const warmup::Mark &)> mark;
+  std::function<bool()> enough;
 };
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to);
 bool active();  // tuning or running: the jacks are not free
@@ -77,6 +80,7 @@ struct AbReader {
   std::function<void(const abtest::Sweep &)> sweep;
   std::function<void(const abtest::Check &)> check;
   std::function<void(const abtest::Mark &)> mark;
+  std::function<bool()> enough;
 };
 bool readAb(uint32_t session, abtest::Head &head, const AbReader &to);
 abtest::Live abLive();

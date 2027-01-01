@@ -130,11 +130,13 @@ std::vector<Session> sessions() {
   return known;
 }
 
+static bool onlyHead() { return true; }
 // One file, on the card or the flash: a head and then records that each begin with their own magic number.
 // size(magic) = how long such a record is (0 = there is no such record), take(buf) gets every whole one.
 // Between two records the screen gets its turn.
 static bool walk(bool sd, const String &path, void *head, size_t headSize, uint32_t headMagic, uint8_t *buf,
-                 const std::function<size_t(uint32_t)> &sizeOf, const std::function<void()> &take) {
+                 const std::function<size_t(uint32_t)> &sizeOf, const std::function<void()> &take,
+                 const std::function<bool()> &enough = {}) {
   File f;
   bool ok;
   size_t at = headSize, size = 0;
@@ -146,7 +148,7 @@ static bool walk(bool sd, const String &path, void *head, size_t headSize, uint3
     if (ok) size = f.size();
   }
   int lost = 0;
-  while (ok && at + 12 <= size && lost < 64) {
+  while (ok && at + 12 <= size && lost < 64 && !(enough && enough())) {
     size_t n = 0;
     {
       CardLock lk(sd);
@@ -167,7 +169,9 @@ static bool walk(bool sd, const String &path, void *head, size_t headSize, uint3
       lost++;
       bool found = false;
       uint8_t part[64];
-      for (at++; at + 4 <= size && !found;) {
+      at++;
+      for (int k = 1; at + 4 <= size && !found; k++) {
+        if (k % 32 == 0) voct::breathe();
         CardLock lk(sd);
         if (!f.seek(at)) break;
         const int got = f.read(part, sizeof part);
@@ -221,8 +225,9 @@ bool readAb(uint32_t session, abtest::Head &head, const AbReader &to) {
     if (w[0].magic == abtest::MARK && to.mark) to.mark(*(const abtest::Mark *)buf);
   };
   const String path = pathOf(session, Kind::Ab);
-  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, abtest::HEAD, buf, size, take);
-  if (walk(false, path, &head, sizeof head, abtest::HEAD, buf, size, take)) ok = true;
+  const std::function<bool()> enough = to.sweep || to.check || to.mark ? to.enough : onlyHead;
+  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, abtest::HEAD, buf, size, take, enough);
+  if (walk(false, path, &head, sizeof head, abtest::HEAD, buf, size, take, enough)) ok = true;
   return ok;
 }
 
@@ -679,8 +684,9 @@ bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to) {
     if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
   };
   const String path = warmPath(session, true);
-  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, adaptive::HEAD, buf, size, take);
-  if (walk(false, path, &head, sizeof head, adaptive::HEAD, buf, size, take)) ok = true;
+  const std::function<bool()> enough = to.sweep || to.mark ? to.enough : onlyHead;
+  bool ok = datalog::sdPresent() && walk(true, path, &head, sizeof head, adaptive::HEAD, buf, size, take, enough);
+  if (walk(false, path, &head, sizeof head, adaptive::HEAD, buf, size, take, enough)) ok = true;
   return ok;
 }
 bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to) {
@@ -691,8 +697,9 @@ bool readWarm(uint32_t session, warmup::Head &head, const WarmReader &to) {
     if (w[0].magic == warmup::SWEEP && to.sweep) to.sweep(w[0]);
     if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
   };
-  bool ok = datalog::sdPresent() && walk(true, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take);
-  if (walk(false, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take)) ok = true;
+  const std::function<bool()> enough = to.sweep || to.mark ? to.enough : onlyHead;
+  bool ok = datalog::sdPresent() && walk(true, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take, enough);
+  if (walk(false, warmPath(session, false), &head, sizeof head, warmup::HEAD, buf, size, take, enough)) ok = true;
   return ok;
 }
 static void showWarm(const warmup::Sweep &w) {

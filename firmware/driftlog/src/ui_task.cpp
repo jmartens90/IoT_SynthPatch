@@ -25,6 +25,7 @@
 #include "st7789.h"
 #include "tuner.h"
 #include "ui.h"
+#include "thermstate.h"
 #include "voct.h"
 #include "vref_jacks.h"
 #include "psram_alloc.h"
@@ -289,6 +290,8 @@ class FirmwareHost : public UiHost {
   void setBtWanted(bool on) override { blelink::setWanted(on); }
   std::string btCode() override { return blelink::code(); }
   std::string btState() override { return blelink::stateName(); }
+  std::string prepareOff() override { return thermstate::prepare(); }
+  int shutdownS() override { return thermstate::preparedS(); }
   void restartModule() override {
     datalog::flush();
     ESP.restart();

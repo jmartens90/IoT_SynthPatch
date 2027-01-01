@@ -485,11 +485,13 @@ class Learner {  // both oscillators, some tests one after the other. About 35 K
   }
   bool cold() const { return cold_ > 0; }  // without a cold start nothing can be said about warming up
   // The numbers of this kind that fit best. old = what was known before (for a test in which the temperature stood still)
-  Profile result(const Profile &old, int o, Kind kind) const {
+  // rest() gets called now and then: the task can let others work there. True = stop, the answer is not wanted any more
+  template <typename R>
+  Profile result(const Profile &old, int o, Kind kind, R rest) const {
     Profile p = old;
     double best = 1e30;
     const bool warm = kind == LAG_WARM && cold();
-    for (int i = 0; i < (kind == PLAIN ? 1 : PAIRS); i++) {
+    for (int i = 0; i < (kind == PLAIN ? 1 : PAIRS) && !rest(); i++) {
       const Fit a = solve(pitch_[o], i, warm, old.pitchCt, 0.01), b = solve(scale_[o], i, warm, old.scaleCt, 0.05);
       const double cost = a.cost + NOTES_SQ * b.cost;
       if (cost >= best - 1e-6) continue;  // (equal: the shortest times)
@@ -500,6 +502,9 @@ class Learner {  // both oscillators, some tests one after the other. About 35 K
     p.minC = lo_, p.maxC = hi_, p.sessions = tests_, p.coldStarts = cold_;
     p.rms = p.p95 = p.max = p.within5 = NAN, p.checkedOn = 0, p.valid = 0;
     return p;
+  }
+  Profile result(const Profile &old, int o, Kind kind) const {
+    return result(old, o, kind, [] { return false; });
   }
 
  private:

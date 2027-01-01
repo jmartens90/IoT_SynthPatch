@@ -1,6 +1,8 @@
 // What the module remembers about its own warmth (v3.62), for the warm-up test and the models after it:
 //   - the time since power on. It goes on through a restart of the firmware, because then the oscillators stay on
-//   - the last temperature before the power went off, saved every 5 minutes, and only while no sample plays
+//   - the last temperature before the power went off, saved every 5 minutes, and only while nothing plays
+//   - v3.69 the last second on the SD card (at most a minute old), which is a better "last sign of life"
+//   - v3.69 what it was doing, for the list of starts (bootlog.h)
 //   - the temperature of every second, on the SD card: /temp/<boot>-<day>.tmp, 0.2 MB per day. With it another
 //     calculation can be tried later, without doing the whole test again
 #pragma once
@@ -9,11 +11,21 @@
 #include <functional>
 #include <vector>
 
+#include "bootlog.h"
 #include "startup.h"
 
 namespace thermstate {
 void early();  // first thing in setup(): how long is the power on?
 void begin();  // after the SD card
+// Saves everything now, and writes nothing for startup::PREPARED_S: then the power can go off. "" = ok. The control task
+// does it a moment later: preparedS() = how many seconds are left, 0 = not (any more)
+const char *prepare();
+int preparedS();
+void job(const char *what);                 // a long calculation begins ("" = ends): if the module crashes, this is known
+std::string starts();                       // the list of starts, newest first
+// The real time without power before a test, when you know it better. The test itself doesn't change. s < 0 = forget it
+bool setOff(uint32_t session, int32_t s);
+int32_t offOf(uint32_t session);            // -1 = nothing filled in
 uint32_t sinceOnMs();
 startup::Info info();                       // of this start
 startup::State now(float rate);             // at this moment

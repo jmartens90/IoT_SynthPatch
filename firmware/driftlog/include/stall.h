@@ -32,13 +32,14 @@ class Heart {
   Heart(const char *name, uint32_t limitMs) : name_(name), limit_(limitMs) {}
   void beat() {
     const uint32_t now = millis();
-    if (last_ && now - last_ > limit_) note(name_, now - last_, true);
-    last_ = now | 1;  // never 0: that means "not started"
+    if (started_ && now - last_ > limit_) note(name_, now - last_, true);
+    last_ = now, started_ = true;  // (until v3.69 this was now | 1: one too far, so two beats in one ms gave 4294967295)
   }
 
  private:
   const char *name_;
   uint32_t limit_, last_ = 0;
+  bool started_ = false;
 };
 
 inline String text() {

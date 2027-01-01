@@ -113,6 +113,28 @@ std::string import(const char *text) {
   return put(p.output, FRESH, p) ? "" : "Could not save it";
 }
 
+// ---------------------------------------------------------------- letting the others work
+// v3.69: this task runs on core 0, next to the WiFi. Below it is only the idle task, and that one must run now and then,
+// or the watchdog restarts the module. So nothing here may calculate for long: every loop calls rest(), and after
+// SLICE_MS of work that really sleeps for a moment. Before, only the end of a sweep did, and reading a long test did not.
+// True = stop: somebody cancelled it, or a test wants to begin (measuring is more important).
+static constexpr uint32_t SLICE_MS = 10;
+struct Work;
+static Work *work = nullptr;  // of the task, nullptr = it doesn't run (a download uses the same readers)
+static uint32_t sliceMs = 0, longestMs = 0;
+static volatile bool forTest = false;
+static bool rest() {
+  if (!work) return stopIt;
+  const uint32_t ran = millis() - sliceMs;
+  if (ran >= SLICE_MS) {
+    longestMs = std::max(longestMs, ran);
+    vTaskDelay(1);
+    sliceMs = millis();
+    if (octdrift::active() && !stopIt) forTest = stopIt = true;
+  }
+  return stopIt;
+}
+
 // ---------------------------------------------------------------- reading a test, from the first note to the last
 struct Test {
   uint32_t session = 0;
@@ -128,7 +150,7 @@ struct Feed {
 };
 static void places(const abtest::Place *p, int n, const std::function<int(int)> &keyOf, const std::function<bool(int)> &counts, double base, double on,
                    Where w, const Feed &to) {
-  for (int s = 0; s < n && !stopIt; s++) {
+  for (int s = 0; s < n && !rest(); s++) {
     if (!abtest::done(p[s])) continue;
     const bool compFirst = p[s].flags & abtest::flag::COMP_FIRST;
     auto temp = [&](int way) {
@@ -139,6 +161,7 @@ static void places(const abtest::Place *p, int n, const std::function<int(int)> 
     for (int o = 0; o < OSCS; o++) {
       const Row r = rowOf(p[s], keyOf(s), o, base, on, counts(s));
       Where q = w;
+      if (rest()) return;
       if (w.unix) q.unix = w.unix + p[s].p[abtest::RAW][o].atMs / 1000;
       q.rawC = p[s].rawC100[abtest::RAW] == INT16_MIN ? NAN : p[s].rawC100[abtest::RAW] / 100.0f;
       q.saturated = (p[s].p[0][o].flags | p[s].p[1][o].flags) & keydrift::flag::CLIPPED;
@@ -147,18 +170,25 @@ static void places(const abtest::Place *p, int n, const std::function<int(int)> 
     if (!compFirst) temp(abtest::COMP);
   }
 }
+static void byHand(Test &t) {  // v3.69: you filled in the real time without power
+  const int32_t s = thermstate::offOf(t.session);
+  if (s >= 0) t.boot.offByHand(s);
+}
 static bool readWarm(uint32_t id, Test &t, const Feed &to) {
   static auto &h = inPsram<warmup::Head>();  // (one reader at a time, see `reading`)
   uint32_t onUnix = 0;
-  octdrift::WarmReader look;
+  octdrift::WarmReader look;  // (only until the clock is known)
+  look.enough = [&] { return onUnix || rest(); };
   look.mark = [&](const warmup::Mark &m) {
     if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
   };
   if (!octdrift::readWarm(id, h, look)) return false;
   t.session = id, t.setup = h.setup, t.boot = h.start, t.boot.onUnix = onUnix;
+  byHand(t);
   to.begin();
   int n = 0;
   octdrift::WarmReader r;
+  r.enough = rest;
   r.sweep = [&](const warmup::Sweep &w) {
     if (stopIt) return;
     Where at;
@@ -172,6 +202,7 @@ static bool readWarm(uint32_t id, Test &t, const Feed &to) {
 static uint32_t onUnixOf(uint32_t id, adaptive::Head &h) {  // when the power was switched on. 0 = never known
   uint32_t onUnix = 0;
   octdrift::AdaptReader look;
+  look.enough = [&] { return onUnix || rest(); };
   look.mark = [&](const warmup::Mark &m) {
     if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
   };
@@ -184,15 +215,18 @@ static bool readAdp(uint32_t id, Test &t, const Feed &to) {  // v3.64 (without t
   const uint32_t onUnix = onUnixOf(id, h);
   if (h.base.magic != adaptive::HEAD) return false;
   t.session = id, t.setup = h.base.setup, t.boot = h.base.start, t.boot.onUnix = onUnix;
+  byHand(t);
   to.begin();
   int n = 0;
   octdrift::AdaptReader r;
+  r.enough = rest;
   r.sweep = [&](const adaptive::Sweep &w) {
     if (stopIt || w.last) return;
     Where at;
     at.session = id, at.sweep = w.id;
     for (int i = 0; i < w.n; i++) {
       const adaptive::Place &p = w.place[i];
+      if (rest()) return;
       if (!adaptive::done(p)) continue;
       const bool known = p.rawC100 != INT16_MIN;
       if (known) to.temp((w.sinceOnMs + p.p[adaptive::RAW][0].atMs) / 1000.0, p.rawC100 / 100.0f);
@@ -229,6 +263,7 @@ static bool readAb(uint32_t id, Test &t, const Feed &to) {
   };
   int n = 0;
   octdrift::AbReader r;
+  r.enough = rest;
   r.sweep = [&](const abtest::Sweep &w) {
     if (stopIt) return;
     Where at;
@@ -277,7 +312,6 @@ struct Work {
   int trains = 0;
   bool fresh = false, learn = false, plans = false;
 };
-static Work *work = nullptr;
 
 static void say(const char *fmt, ...) {
   char b[sizeof Job::text];
@@ -285,13 +319,14 @@ static void say(const char *fmt, ...) {
   va_start(a, fmt);
   vsnprintf(b, sizeof b, fmt, a);
   va_end(a);
+  thermstate::job(b);  // (in the list of starts, if it goes wrong here)
   Guard lk;
   strcpy(sh().job.text, b);
 }
 static Cell cellOf(const Score &s) { return {s.n, s.rms(), s.p95(), s.max, s.within5()}; }
-static void pause(const char *what, int n) {  // the idle task must run now and then, or the watchdog restarts the module
+static void progress(const char *what, int n) {
   if (n % 5 == 0) say("%s, round %d", what, n);
-  vTaskDelay(1);
+  rest();
 }
 
 static bool doCompare(Work &w) {
@@ -318,15 +353,16 @@ static bool doCompare(Work &w) {
     const double d = x.err[SIMULATED] - x.err[CURRENT];
     if (std::isfinite(d)) sq[r.o] += d * d, n[r.o]++;
   };
-  to.sweep = [](int k) { pause("Comparing", k); };
+  to.sweep = [](int k) { progress("Comparing", k); };
   if (!readTest(w.check, w.test, to)) return say("That test can't be read"), false;
   if (stopIt) return false;
   t.session = w.check, t.fresh = w.fresh;
   for (int o = 0; o < OSCS; o++) {
     t.check[o] = n[o] ? std::sqrt(sq[o] / n[o]) : NAN;
     for (int p = 0; p < PARTS; p++)
-      for (int m = 0; m < MODELS; m++) t.cell[o][p][m] = cellOf(w.score[o][p][m]);
+      for (int m = 0; m < MODELS; m++) t.cell[o][p][m] = cellOf(w.score[o][p][m]), rest();
   }
+  if (stopIt) return false;
   Guard lk;
   sh().table = t;
   return true;
@@ -349,7 +385,7 @@ static bool doLearn(Work &w) {
   to.temp = [&](double at, float c) { w.learner.temp(at, c); };
   to.row = [&](const Row &r, const Where &) { w.learner.row(r); };
   char what[24];
-  to.sweep = [&](int k) { pause(what, k); };
+  to.sweep = [&](int k) { progress(what, k); };
   for (nth = 0; nth < w.trains; nth++) {
     snprintf(what, sizeof what, "Learning, test %d of %d", nth + 1, w.trains);
     if (!readTest(w.train[nth], w.test, to)) return say("A test can't be read"), false;
@@ -365,7 +401,7 @@ static bool doLearn(Work &w) {
     for (int o = 0; o < OSCS; o++) {
       Profile old;
       profileFor(s, o, false, old);
-      for (int k = 0; k < kinds; k++) w.prof[o][k] = w.learner.result(old, o, (Kind)k), w.score[o][0][k].clear();
+      for (int k = 0; k < kinds; k++) w.prof[o][k] = w.learner.result(old, o, (Kind)k, rest), w.score[o][0][k].clear();
     }
     to.power();
   };
@@ -379,12 +415,12 @@ static bool doLearn(Work &w) {
   };
   to.row = [&](const Row &r, const Where &) {
     coldCheck |= r.onS < 900 && startup::kind(w.test.boot) != startup::State::WarmRestart;
-    for (int k = 0; k < kinds; k++) {
+    for (int k = 0; k < kinds && !rest(); k++) {
       const Out x = w.eval[r.o][k].row(r);
       if (r.counts && r.pair()) w.score[r.o][0][k].add(x.err[PLAYBACK]);
     }
   };
-  to.sweep = [](int k) { pause("Checking", k); };
+  to.sweep = [](int k) { progress("Checking", k); };
   if (!readTest(w.check, w.test, to)) return say("The test for the check can't be read"), false;
   if (stopIt) return false;
   if (mixed) return say("These tests used other tables or trims: choose equal ones"), false;
@@ -441,16 +477,16 @@ static bool doPlans(Work &w) {
   all->clear();
   int n = 0;
   octdrift::AdaptReader r;
+  r.enough = rest;
   r.sweep = [&](const adaptive::Sweep &x) {
     if (stopIt) return;
     seen.add(x, adaptive::originS(p.h));
-    for (auto &s : p.sim) s.sweep(x, all, [](const adaptive::Place &, const adaptsim::Errors &) {});
-    pause("Calculating", ++n);
+    for (auto &s : p.sim) s.sweep(x, all, [](const adaptive::Place &, const adaptsim::Errors &) { rest(); });
+    progress("Calculating", ++n);
   };
   const bool ok = p.begin(w.check) && octdrift::readAdapt(w.check, p.h, r);
   if (ok && !stopIt) {
-    Guard lk;
-    Plans &t = sh().plans;
+    static Plans &t = inPsram<Plans>();  // first everything here: nobody may wait for the lock while this calculates
     t.session = w.check, t.measured = seen;
     for (int o = 0; o < OSCS; o++) {
       t.own[o] = p.own[o], t.warm[o] = p.warm[o];
@@ -459,7 +495,12 @@ static bool doPlans(Work &w) {
         for (int k = 0; k < adaptsim::PLANS; k++) {
           const adaptive::Tally &c = all->cell[o][a][k];
           t.cell[o][a][k] = {c.n, c.rms(), c.p95(), c.n ? c.max : NAN, c.within(2)};
+          rest();
         }
+    }
+    if (!stopIt) {
+      Guard lk;
+      sh().plans = t;
     }
   }
   free(all);
@@ -469,12 +510,15 @@ static bool doPlans(Work &w) {
 
 static void task(void *) {
   Work &w = *work;
+  sliceMs = millis(), longestMs = 0;
   const bool ok = w.plans ? doPlans(w) : w.learn ? doLearn(w) : doCompare(w);
-  if (stopIt) say("Stopped");
+  if (stopIt) say(forTest ? "Stopped, because a test began" : "Stopped");
   else if (ok) say("%s", w.learn ? "Learned. Look at the table before you use it" : "Ready");
   w.~Work();
   free(work);
   work = nullptr;
+  thermstate::job("");
+  if (longestMs > 1000) stall::note("models, without a pause", longestMs, false);
   {
     Guard lk;
     sh().job.busy = false, sh().job.failed = !ok;
@@ -484,11 +528,12 @@ static void task(void *) {
 }
 static const char *go(const std::function<void(Work &)> &fill) {
   if (reading) return "It is still calculating";
+  if (octdrift::active()) return "A test is using the oscillators now. Calculate when it has finished";
   void *mem = heap_caps_malloc(sizeof(Work), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // about 270 KB, only while it works
   if (!mem) return "Not enough memory now. Load a small patch first";
   work = new (mem) Work();
   fill(*work);
-  reading = true, stopIt = false;
+  reading = true, stopIt = forTest = false;
   {
     Guard lk;
     Job &j = sh().job;
@@ -529,6 +574,7 @@ bool planCsv(uint32_t session, const std::function<bool(const char *, int)> &fn)
   Planner &p = planner();
   char line[adaptsim::CSV_LINE];
   octdrift::AdaptReader r;
+  r.enough = [] { return (bool)stopIt; };
   r.sweep = [&](const adaptive::Sweep &w) {
     for (int o = 0; o < OSCS && !stopIt; o++) {
       const std::string id = p.own[o] ? idOf(p.prof[o]) : "none";

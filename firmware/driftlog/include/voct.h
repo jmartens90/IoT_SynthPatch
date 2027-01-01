@@ -50,7 +50,9 @@ inline bool flashQuiet() { return audioQuietMs() > 2000 && musicQuietMs() > 2000
 // Reading the flash pauses the cores too, only shorter. A long read (a day of the log) calls this
 // after every KB, so that the sound can be refilled in between.
 inline void breathe() {
-  if (flashQuiet()) yield();
+  // v3.69: on core 0 always a real pause. yield() only lets tasks of the same priority in, never the idle task, and when
+  // that one gets no turn for 5 s the watchdog restarts the module. Reading a long drift test did exactly that.
+  if (flashQuiet() && xPortGetCoreID() == 1) yield();
   else delay(1);
 }
 // To find who is to blame: put a Busy on the stack around slow work. When a refill comes too

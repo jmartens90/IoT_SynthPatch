@@ -3759,6 +3759,39 @@ class WifiPage : public MenuPage {
   }
 };
 
+// ---------------------------------------------------------------- Prepare for shutdown (v3.69)
+// The module remembers how warm it was and when, every few minutes. This does it now, so after the next power on it
+// knows how long the oscillators really had to cool down.
+class ShutdownPage : public MenuPage {
+ public:
+  explicit ShutdownPage(Ui &ui) : MenuPage("Shutdown"), host_(ui.host()) {
+    add(std::make_unique<Action>("Prepare for shutdown", [this](Ui &) { why_ = host_.prepareOff(); }));
+  }
+  void enter(Ui &ui) override {
+    why_.clear();
+    MenuPage::enter(ui);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    if (const int left = host_.shutdownS()) {
+      c.text(6, y + 2, "Saved. Switch the power off now", col::GOOD);
+      c.text(6, y + 20, "(" + std::to_string(left) + " s left)", col::TEXT);
+    } else if (!why_.empty()) {
+      c.text(6, y + 2, why_, col::BAD);
+    } else {
+      c.text(6, y + 2, "Saves the log, the temperature", col::DIM);
+      c.text(6, y + 20, "and the time before you unplug.", col::DIM);
+    }
+    c.hline(0, y + 40, Canvas::W, col::LINE);
+    return 43;
+  }
+
+ private:
+  UiHost &host_;
+  std::string why_;
+};
+
 // ---------------------------------------------------------------- Bluetooth (v3.50)
 class BluetoothPage : public MenuPage {
  public:
@@ -3954,6 +3987,7 @@ void Ui::build() {
   system.add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
   system.add(std::make_unique<Link>("Bluetooth", make(std::make_unique<BluetoothPage>(*this))));
   system.add(std::make_unique<Link>("QR code (phone / web)", qr));
+  system.add(std::make_unique<Link>("Shutdown", make(std::make_unique<ShutdownPage>(*this))));
   system.add(std::make_unique<Link>("Info", info));
 
   {  // the patch bank on the home screen

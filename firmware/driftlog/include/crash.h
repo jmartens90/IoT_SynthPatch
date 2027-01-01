@@ -5,6 +5,7 @@
 // until now nobody looked at it. The module has no USB port, so it has to come out over WiFi:
 //   /api/crash      a short report in text
 //   /api/crash.bin  the whole dump (for espcoredump.py)
+//   /api/boots      every start and its reason (bootlog.h, v3.69)
 // The addresses only mean something together with the firmware.elf of the build that crashed:
 //   xtensa-esp32s3-elf-addr2line -pfiaC -e firmware.elf <addresses>
 #pragma once
@@ -17,6 +18,7 @@
 #include <memory>
 
 #include "stall.h"
+#include "thermstate.h"
 
 namespace crash {
 
@@ -58,6 +60,7 @@ inline void addRoutes(WebServer &server) {
     if (s->exc_bt_info.corrupted) t += " (corrupted)";
     srv->send(200, "text/plain", t + "\n" + stall::text());
   });
+  server.on("/api/boots", HTTP_GET, [] { srv->send(200, "text/plain", thermstate::starts().c_str()); });  // v3.69 bootlog.h
   server.on("/api/crash.bin", HTTP_GET, [] {
     size_t addr = 0, size = 0;
     const esp_partition_t *p =

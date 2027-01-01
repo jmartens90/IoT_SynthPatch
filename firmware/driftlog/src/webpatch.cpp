@@ -361,6 +361,11 @@ static String thermalJson() {
   return j + "}}";
 }
 // v3.62 the warm-up test (warmup.h) and how warm the module thinks it is
+// The time without power before a start: [most likely, at least, at most, where it comes from], or null
+static String offJson(const startup::Info &i) {
+  if (i.offMostS() == startup::UNKNOWN_S) return "null";
+  return "[" + String(i.offS()) + "," + String(i.offLeastS()) + "," + String(i.offMostS()) + ",\"" + (i.powerOn ? startup::name(startup::From(i.from)) : "the power stayed on") + "\"]";
+}
 static String warmJson() {
   const warmup::Live l = octdrift::warmLive();
   const startup::Info i = thermstate::info();
@@ -379,6 +384,13 @@ static String warmJson() {
   bool first = true;
   for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
   return j + "]}";
+}
+// v3.69 "Prepare for shutdown": saves the temperature and the time now, and then writes nothing for 30 s
+static void prepareOff() {
+  const char *err = thermstate::prepare();
+  if (*err) return srv->send(409, "text/plain", err);
+  for (int i = 0; i < 100 && !thermstate::preparedS(); i++) delay(20);  // the control task does it
+  srv->send(thermstate::preparedS() ? 200 : 500, "text/plain", thermstate::preparedS() ? String(thermstate::preparedS()) : String("Could not save it"));
 }
 static void sendWarm() { srv->send(200, "application/json", warmJson()); }
 static void setWarm() {  // do = arm | disarm | start (minutes, interval = s) | stop | delete (session)
@@ -616,9 +628,30 @@ static void sendAdaptive() {
   const auto all = octdrift::adaptSessions();
   if (!id) id = l.session ? l.session : all.empty() ? 0 : all.back();
   const uint32_t on = thermstate::sinceOnMs();
+  // How long was the power off before this test? The file is only opened when another test is chosen
+  static uint32_t headOf = 0;
+  static adaptive::Head &head = inPsram<adaptive::Head>();
+  static startup::Info start;
+  if (id && id != headOf) {
+    headOf = 0;
+    uint32_t onUnix = 0;
+    octdrift::AdaptReader look;  // (until the clock is known)
+    look.mark = [&](const warmup::Mark &m) {
+      if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+    };
+    look.enough = [&] { return onUnix != 0; };
+    if (octdrift::readAdapt(id, head, look)) {
+      start = head.base.start;
+      if (onUnix) start.onUnix = onUnix;
+      if (onUnix || l.session != id || !l.running) headOf = id;  // (else the clock may still come)
+    }
+  }
+  startup::Info off = start;
+  const int32_t hand = thermstate::offOf(id);
+  if (hand >= 0) off.offByHand(hand);
   String j;
   j.reserve(6000);
-  j = "{\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"last\":" + String((int)l.last) + ",\"duration\":" + String(l.cfg.durationS) +
+  j = "{\"off\":" + (id && (headOf == id || hand >= 0) ? offJson(off) : String("null")) + ",\"hand\":" + String((int)hand) + ",\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"last\":" + String((int)l.last) + ",\"duration\":" + String(l.cfg.durationS) +
       ",\"every\":" + String(l.cfg.everyS) + ",\"bracket\":" + String(l.cfg.bracket) + ",\"newest\":" + String(l.cfg.newest) + ",\"last88\":" + String(l.cfg.last88) +
       ",\"now\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"left\":" + String(l.leftS) + ",\"sweeps\":" + String(l.sweeps) + ",\"took\":" +
       String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(l.steps) + ",\"key\":" + String(l.key) + ",\"way\":" + String(l.way) + ",\"note\":\"" +
@@ -664,6 +697,7 @@ static void sendAdaptive() {
   srv->send(200, "application/json", j + "}");
 }
 // do = arm | disarm | start (minutes, every = s, bracket, newest, last88) | stop | delete (session) | plans (session) | cancel
+// v3.69: off (session, s = the real time without power before that test, in seconds. "" = forget it)
 static void setAdaptive() {
   const String what = srv->arg("do");
   adaptive::Config c = octdrift::adaptLive().cfg;
@@ -679,6 +713,7 @@ static void setAdaptive() {
   else if (what == "stop" && octdrift::adaptLive().running) octdrift::stop();  // (never another test)
   else if (what == "delete") err = octdrift::erase(id) ? "" : "That test is running, or it is gone already";
   else if (what == "plans") err = models::plan(id);
+  else if (what == "off" && id) err = thermstate::setOff(id, srv->arg("s").length() ? constrain(srv->arg("s").toInt(), 0L, 30 * 86400L) : -1) ? "" : "Could not save it";
   else if (what == "cancel") models::cancel();
   if (*err) return srv->send(409, "text/plain", err);
   delay(60);  // the control task does it: then the answer shows it
@@ -1582,6 +1617,7 @@ void begin(WebServer &server) {
   server.on("/api/thermal", HTTP_GET, sendThermal);
   server.on("/api/thermal", HTTP_POST, setThermal);
   server.on("/api/warmup", HTTP_GET, sendWarm);
+  server.on("/api/prepare", HTTP_POST, prepareOff);
   server.on("/api/warmup", HTTP_POST, setWarm);
   server.on("/warmup.csv", warmCsv);
   server.on("/temperature.csv", temperatureCsv);

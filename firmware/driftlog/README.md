@@ -682,3 +682,17 @@ that jack plays.
     loop pulling against you, use the reference.
   - Code: include/vref.h (the rules, tested by tools/test_vref.cpp), src/vref.cpp (the jacks), `TunerPage` in src/ui.cpp,
     `/api/tuner` in src/webpatch.cpp.
+
+**v3.69:** no more restarts while it calculates, and a better idea of how long the power was off.
+  - The restart of 1 January: the watchdog stopped the *models* task, which calculates on core 0 next to the WiFi. Most likely cause: while it read a long drift
+    test it only used `yield()`. That never lets the idle task run, and without that one for 5 seconds the watchdog restarts the module. Now
+    it really rests after every 10 ms of work, also while it reads, and it reads only as much as it needs. The watchdog itself is unchanged.
+  - Calculating and measuring no longer go together: *Calculate* and *Learn* are refused while a test runs, and a test that begins stops them.
+  - `/api/boots`: the last 24 to 48 starts with their reason, how long the run before it lasted, what it was calculating, and after a crash
+    the task and the addresses (include/bootlog.h). `/api/crash` no longer shows pauses of 4294967295 ms: two beats within one millisecond
+    were subtracted the wrong way round.
+  - Time without power: the last second on the SD card now counts too, so the estimate is at most a minute wide instead of five. The page shows
+    it with its limits. *Prepare for shutdown* (Menu > System > Shutdown, or the Adaptive VCO card) saves everything at once and then writes
+    nothing for 30 seconds. And for a test that is done already you can fill in the real time; the measurements and the CSV do not change.
+  - After a restart of the firmware (also by the watchdog) the temperature of the power on is still known, and it never counts as a cold start.
+  - Code: `rest()` in src/models.cpp, `breathe()` in include/voct.h, src/thermstate.cpp, include/startup.h.
