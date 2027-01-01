@@ -380,6 +380,7 @@ struct Work {
   uint32_t check = 0, train[8] = {};
   int trains = 0;
   bool fresh = false, learn = false, plans = false, cross = false;
+  int kind = -1;  // v3.72 cross: only this kind of warm-up. -1 = the best one
 };
 
 static void say(const char *fmt, ...) {
@@ -587,6 +588,7 @@ struct Crosser {
   adaptive::Head head;
   Cross out;
   Profile prof[OSCS];
+  predict::Model now[OSCS];
   predict::Saved fresh[OSCS];
   struct Sums {
     adaptive::Tally t[predict::STOPS][predict::CHECKS];
@@ -595,7 +597,7 @@ struct Crosser {
 static void startReplay(Crosser &c, int i) {
   for (int o = 0; o < OSCS; o++) {
     c.out.one[i].own[o] = profileFor(c.head.base.setup, o, false, c.prof[o]);
-    static predict::Model now[OSCS];
+    predict::Model *now = c.now;
     now[o] = predict::nowOf(c.prof[o], c.out.one[i].own[o], c.head.base.setup.cal.osc[o]);
     c.replay[o].begin(&c.head, o, &c.out.model[i][o], &now[o], c.out.one[i].warm);
   }
@@ -708,10 +710,11 @@ static bool crossWith(Work &w, Crosser &c) {
     }
     ok = predict::costs(*fit, list, n, o, refC, perC, cost, c.predictor, rest);
     for (int k = 0; k < predict::KINDS; k++) x.cost[o][k] = cost[n][k];
-    x.best[o] = (uint8_t)predict::simplest(cost[n]);
+    auto choose = [&](const float *k) { return (uint8_t)(w.kind >= 0 ? w.kind : predict::simplest(k)); };
+    x.best[o] = choose(cost[n]);
     for (int i = 0; i < n && ok; i++) {
       Cross::One &one = x.one[from[i]];
-      one.kind[o] = (uint8_t)predict::simplest(cost[i]);
+      one.kind[o] = choose(cost[i]);
       if (one.scored) ok = fit->fit(x.model[from[i]][o], one.kind[o], o, ((1u << n) - 1) & ~(1u << i), refC, x.perC[o]);
     }
   }
@@ -848,14 +851,14 @@ const char *learn(const std::vector<uint32_t> &train, uint32_t check) {
 const char *plan(uint32_t session) {
   return go([&](Work &w) { w.check = session, w.plans = true; });
 }
-const char *cross(const std::vector<uint32_t> &tests) {
+const char *cross(const std::vector<uint32_t> &tests, int kind) {
   if (tests.size() < 2) return "Choose at least two three-point tests";
   if ((int)tests.size() > predict::SESSIONS) return "At most 8 tests in one go";
   for (size_t i = 0; i < tests.size(); i++)
     for (size_t j = 0; j < i; j++)
       if (tests[i] == tests[j]) return "Every test only once";
   return go([&](Work &w) {
-    w.cross = true;
+    w.cross = true, w.kind = kind;
     for (uint32_t s : tests) w.train[w.trains++] = s;
   });
 }

@@ -59,6 +59,7 @@ struct Head {
 namespace flag {  // of a place
 constexpr uint8_t DONE = 1, ADAPTIVE_FIRST = 2, REUSED = 4, EXACT = 8, STALE = 16, NO_RAW = 32;
 constexpr uint8_t PREDICTED = 64;  // v3.71 ADAPTIVE played a prediction here, see predictedCt()
+constexpr uint8_t SCREEN = 128;    // v3.72 the module's screen was on: that moves the pitch a few ct
 }
 struct Estimate {
   float ct = NAN;      // ct per octave that CURRENT leaves. NAN = could not be measured
@@ -275,7 +276,7 @@ inline int csvLine(char *out, int size, uint32_t session, const Head &h, const S
   auto name1 = [&](bool on, const char *n) {
     if (on) l.put("%s%s", sep, n), sep = "|";
   };
-  name1(w.last, "final_88"), name1(!have, "no_scale_yet"), name1(have && (p.flags & flag::STALE), "stale_scale"), name1(!haveRef, "no_reference");
+  name1(w.last, "final_88"), name1(!have, "no_scale_yet"), name1(have && (p.flags & flag::STALE), "stale_scale"), name1(!haveRef, "no_reference"), name1(p.flags & flag::SCREEN, "screen_on");
   name1(p.flags & flag::REUSED, "adaptive_is_current"), name1(noRaw, "raw_not_measured"), name1(c.noTemp, "no_temperature"), name1(c.extrapolated, "outside_training");
   name1(c.clipped, "correction_clipped"), name1(w.flags & keydrift::flag::RESTART, "after_restart"), name1(w.flags & abtest::CUT, "sweep_interrupted");
   const char *WAY[WAYS] = {"raw_", "current_", "adaptive_"};
@@ -339,7 +340,7 @@ class Runner {
     if (!half_) {
       p.key = k;
       p.flags = (set_.opt.exact ? flag::EXACT : 0) | (w_.last && k != REF ? flag::NO_RAW : 0) | (k == REF ? flag::REUSED : 0) |
-                ((w_.last ? step_ : w_.id) % 2 && k != REF ? flag::ADAPTIVE_FIRST : 0);
+                ((w_.last ? step_ : w_.id) % 2 && k != REF ? flag::ADAPTIVE_FIRST : 0) | (now.screen ? flag::SCREEN : 0);
       p.rhC100 = std::isfinite(now.rh) ? (uint16_t)std::lround(now.rh * 100) : 0;
       p.rateMilli = std::isfinite(now.rate) ? (int16_t)std::lround(std::max(-32.0f, std::min(32.0f, now.rate)) * 1000) : INT16_MIN;
       p.rawC100 = std::isfinite(now.rawC) ? (int16_t)std::lround(now.rawC * 100) : INT16_MIN;

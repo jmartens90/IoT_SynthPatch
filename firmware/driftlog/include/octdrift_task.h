@@ -66,6 +66,7 @@ struct AdaptReader {
 };
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to);
 bool active();  // tuning or running: the jacks are not free
+bool longTest();  // v3.72 a drift, A/B, warm-up or three-point test: the screen stays dark for it
 
 struct Session {
   uint32_t id;

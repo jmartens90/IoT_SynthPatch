@@ -77,7 +77,7 @@ void begin();  // after the SD card
 const char *compare(uint32_t session, bool fresh);
 const char *learn(const std::vector<uint32_t> &train, uint32_t check);
 const char *plan(uint32_t session);  // v3.64 calculates the plans
-const char *cross(const std::vector<uint32_t> &tests);  // v3.70
+const char *cross(const std::vector<uint32_t> &tests, int kind = -1);  // v3.70. kind = only this predict::Kind, -1 = it chooses
 void crossed(const std::function<void(const Cross &)> &fn);
 bool crossCsv(const std::function<bool(const char *, int)> &fn);  // every note of every test
 void plans(const std::function<void(const Plans &)> &fn);

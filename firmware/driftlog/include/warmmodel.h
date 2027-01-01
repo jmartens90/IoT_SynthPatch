@@ -33,7 +33,7 @@ struct Saved {  // written to a file like this
   Model m;
   uint32_t sum;
 };
-constexpr uint32_t WARM_MAGIC = 0x314D5756, WARM_VERSION = 3;  // "VWM1". Thermal profiles are version 1 and 2
+constexpr uint32_t WARM_MAGIC = 0x314D5756, WARM_VERSION = 4;  // "VWM1". 3 = v3.71, without Equilibrium: learn again. Thermal profiles are version 1 and 2
 constexpr float COLD_S = 3 * 3600;  // without power for longer than this = all the way cold
 inline uint32_t fnv(const void *p, size_t n, uint32_t h = 2166136261u) {
   for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 16777619u;
@@ -57,6 +57,9 @@ inline const char *check(const Saved &s) {  // "" = fine
     for (float a : h->a)
       if (!in(a, 1e4f)) return "not possible";
   }
+  if (!in(s.m.rest, 2000)) return "not possible";
+  for (int c = 0; c < CUTS; c++)
+    if (!in(s.m.perScale[c], 1000) || !in(s.m.doubt[c], 2000)) return "not possible";
   return "";
 }
 inline const char *fits(const Saved &s, const abtest::Setup &now, int o, bool swapped) {  // "" = it does
@@ -129,6 +132,8 @@ void each(S &s, F f) {  // every number with its name. The same list for writing
   f("kind", s.m.kind), f("reference_c", s.m.refC), f("heating_s", s.m.heatS), f("cooling_s", s.m.coolS), f("own_scale", s.m.own);
   f("pitch_per_degree", s.m.pitch.perC), many("pitch_tau", s.m.pitch.tau), many("pitch_warmup", s.m.pitch.a);
   f("scale_per_degree", s.m.scale.perC), many("scale_tau", s.m.scale.tau), many("scale_warmup", s.m.scale.a);
+  f("warm_c4", s.m.rest), many("c4_per_scale", s.m.perScale), many("c4_doubt", s.m.doubt);
+  many("pitch_left", s.m.left[0]), many("scale_left", s.m.left[1]);
 }
 struct ToText {
   std::string &s;
@@ -139,6 +144,11 @@ struct ToText {
   }
   void operator()(const char *n, const uint32_t &v) const { put(n, std::to_string(v).c_str()); }
   void operator()(const char *n, const uint8_t &v) const { put(n, std::to_string(v).c_str()); }
+  void operator()(const char *n, const uint16_t (&v)[KNOTS]) const {  // a line of Equilibrium: 15 numbers, 65535 = 100 %
+    std::string all;
+    for (uint16_t x : v) all += (all.empty() ? "" : ",") + std::to_string(x);
+    put(n, all.c_str());
+  }
 };
 inline std::string toText(const Saved &s) {
   std::string t = "# The Voltage Shack, warm-up model\nwarm_version=" + std::to_string(s.version) + "\nname=" + s.name + "\n";
@@ -161,6 +171,15 @@ struct FromText {
   }
   void operator()(const char *n, uint8_t &v) const {
     if (const char *c = find(n)) v = (uint8_t)std::min(255ul, strtoul(c, nullptr, 10));
+  }
+  void operator()(const char *n, uint16_t (&v)[KNOTS]) const {
+    const char *c = find(n);
+    for (int i = 0; c && i < KNOTS; i++) {
+      char *end;
+      v[i] = (uint16_t)std::min(65535ul, strtoul(c, &end, 10));
+      if (end == c || (i < KNOTS - 1 && *end != ',')) return (void)lost++;
+      c = end + 1;
+    }
   }
 };
 inline void nameIt(Saved &s, const char *name) {  // only what is safe in a file and on a page
@@ -247,14 +266,15 @@ struct Record {
   uint32_t magic;
   Saved s[OSCS];
 };
-constexpr uint32_t RECORD = 0x33504441;  // "ADP3"
+constexpr uint32_t RECORD = 0x34504441;  // "ADP4"
+constexpr uint32_t RECORD_371 = 0x33504441, RECORD_371_SIZE = 828;  // of v3.71: skipped, its models were smaller
 static_assert(sizeof(Record) <= sizeof(adaptive::Sweep), "it is read into the same room");
 
 constexpr const char *PLAY_HEAD =
     "session_id,boot_id,firmware,calibration_id,model_id,stop_after_s,oscillator,sweep_id,step,midi,note,is_reference,all_keys_at_end,predicted,scored,"
     "raw_uptime_s,current_uptime_s,predicted_uptime_s,temp_raw_c,temp_filtered_c,raw_error_ct,current_error_ct,predicted_error_ct,"
     "measured_c4_ct,predicted_c4_ct,predicted_scale_ct_oct,first_scale_known,static_correction_ct,thermal_correction_ct,"
-    "raw_dac_code,current_dac_code,predicted_dac_code,raw_valid,current_valid,predicted_valid,saturated\n";
+    "raw_dac_code,current_dac_code,predicted_dac_code,raw_valid,current_valid,predicted_valid,saturated,screen_on\n";
 inline int playLine(char *out, int size, uint32_t session, const adaptive::Head &h, const Record &r, const adaptive::Sweep &w, int i, int o) {
   using namespace adaptive;
   const adaptive::Place &p = w.place[i];
@@ -279,7 +299,7 @@ inline int playLine(char *out, int size, uint32_t session, const adaptive::Head 
   uint8_t all = 0;
   for (int k = 0; k < WAYS; k++) k == RAW && noRaw ? l.put("%s", ",") : l.put(",%u", p.p[k][o].dac);
   for (int k = 0; k < WAYS; k++) l.put(",%d", p.p[k][o].valid()), all |= p.p[k][o].flags;
-  l.put(",%d\n", !!(all & keydrift::flag::CLIPPED));
+  l.put(",%d,%d\n", !!(all & keydrift::flag::CLIPPED), !!(p.flags & flag::SCREEN));
   return (int)(l.at - out);
 }
 constexpr int PLAY_LINE = 480;

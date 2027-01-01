@@ -658,8 +658,7 @@ static void task(void *) {
         int warn = 0;
         for (int i = 0; i < tuner::CHANNELS; i++) warn |= tuner::tuners[i].monitor().warning() << i;
         if (warn & ~warned) {
-          setScreen(true);
-          lastInputMs = now;
+          if (!octdrift::longTest()) setScreen(true), lastInputMs = now;  // (v3.72 a test needs the dark, see below)
           ui.warn(warn);
         } else if (warn != warned && !warn) {
           ui.warn(0);
@@ -677,6 +676,8 @@ static void task(void *) {
       continue;
     }
 
+    static bool touched = false;  // since power on
+    touched |= anything;
     if (!screenOn) {
       // Don't leave the tuner open in the dark: it pauses a drift loop.
       if (ui.current()->holdsJack()) ui.home();
@@ -703,7 +704,12 @@ static void task(void *) {
 
     // --- auto off
     uint16_t offMin = patch::AUTO_OFF_MIN[cfg.screen.autoOff];
-    if (offMin && now - lastInputMs > offMin * 60000UL && ui.current() != ui.tunerPage() &&
+    uint32_t offMs = offMin * 60000UL;
+    // v3.72: when this screen goes off, both oscillators jump about 4 ct (seen in six recordings). In the middle of a test that
+    // measures tenths of a ct that is the largest error there is. So a long test has the screen off from its beginning, and
+    // when you look at it only for half a minute. A test that began by itself at power on does not wait for that
+    if (octdrift::longTest()) offMs = touched ? 30000 : 2000;
+    if (offMs && now - lastInputMs > offMs && ui.current() != ui.tunerPage() &&
         !ui.current()->keepAwake()) {
       setScreen(false);
       continue;

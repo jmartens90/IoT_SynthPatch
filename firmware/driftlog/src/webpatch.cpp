@@ -611,7 +611,7 @@ static void modelsCsv() {
   if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
 }
 // v3.70 the cross-validation (predict.h). GET: how far it is and the result. stop = which moment (0 = only the first C2 C4 C6,
-// 7 = never), so the answer stays small. POST: do=go (tests = numbers with a comma between) | stop
+// 7 = never), so the answer stays small. POST: do=go (tests = numbers with a comma between, kind = always that one, -1 = it chooses) | stop
 static void sendPredict() {
   const int q = constrain(srv->arg("stop").toInt(), 0L, (long)predict::STOPS - 1);
   const models::Job k = models::job();
@@ -661,7 +661,7 @@ static void sendPredict() {
 }
 static void setPredict() {
   if (srv->arg("do") == "stop") models::cancel();
-  else if (const char *err = models::cross(numbers(srv->arg("tests"))); *err) return srv->send(409, "text/plain", err);
+  else if (const char *err = models::cross(numbers(srv->arg("tests")), srv->hasArg("kind") ? constrain(srv->arg("kind").toInt(), -1L, (long)predict::KINDS - 1) : -1); *err) return srv->send(409, "text/plain", err);
   sendPredict();
 }
 static void predictCsv() {
@@ -726,7 +726,7 @@ static void setWarmModels() {
   const int o = srv->arg("osc") == "2", slot = constrain(srv->arg("slot").toInt(), 0L, 2L);
   std::string err;
   if (octdrift::adaptLive().running) err = "A test is running: wait until it has finished";
-  else if (what == "import") err = srv->arg("plain").length() > 6000 || !predict::isWarmText(srv->arg("plain").c_str()) ? "That is no warm-up model" : models::import(srv->arg("plain").c_str());
+  else if (what == "import") err = srv->arg("plain").length() > 9000 || !predict::isWarmText(srv->arg("plain").c_str()) ? "That is no warm-up model" : models::import(srv->arg("plain").c_str());
   else if (what == "use" && !models::warmUse(o)) err = "There is no new model, or it can't be saved";
   else if (what == "back" && !models::warmBack(o)) err = "There is no model from before";
   else if (what == "forget") models::warmForget(o);

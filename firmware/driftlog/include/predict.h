@@ -14,6 +14,12 @@
 //   Double+state   the same, and the mix of fast and slow also depends on x: after a short break only the outside is cold
 //   Curve          x * a line through 15 points
 //   Combined       Double, and the oscillator also follows the temperature of the room slowly
+//   Equilibrium    (v3.72) looks at the other end: where will it stop? See below
+//
+// Equilibrium does not ask how cold it was, but how far it still has to go: the last measured C4 and octaves, minus what
+// they are when it is warm. Of that distance a part is left after u seconds, and that part is a learned line through 15
+// points. There is a line for every moment at which the measuring may have stopped. It gives the best result after ten
+// minutes, but it must know what a warm C4 is, so the tuning knob may not be turned after the learning. knob() sees that.
 //
 // Everything here is ON TOP of the correction that is used now (thermal.h: table, trim, coefficient, C4). So what
 // that one does already is never done twice. It learns from whole tests (Track), and must prove itself on a test that it
@@ -31,6 +37,7 @@ struct Point {
   float on;       // seconds since power on. In a test that began long after that it counts on from there
   float c, v;     // temperature of the sensor, and the value: ct (pitch) or ct per octave
   uint8_t scale;  // 1 = octaves, 0 = pitch
+  uint8_t pure = 0;  // octaves from C2 and C6 only, like a three-point test uses them. Other notes give a slightly different number
 };
 struct Track {
   static constexpr int ROOM = 480;
@@ -87,7 +94,7 @@ class Collector {
     const float slope = (float)((s.xy - s.x * s.y / s.k) / (s.xx - s.x * s.x / s.k)), at = (float)(s.t / s.k);
     if (std::isfinite(sensorC) && std::fabs(slope) < adaptive::MAX_SCALE) {
       if (std::isnan(t_->x[r.o])) t_->x[r.o] = slope;
-      t_->add(r.o, {at, sensorC, slope, 1});
+      t_->add(r.o, {at, sensorC, slope, 1, (uint8_t)(s.k == 2 && s.lo == -2 && s.hi == 2)});
     }
     const float ct = s.ct;
     s = Osc(), s.ct = ct, s.on = on;
@@ -112,12 +119,19 @@ class Collector {
 };
 
 // ---------------------------------------------------------------- the model of one oscillator
-enum Kind : uint8_t { TEMPERATURE, SINGLE, DOUBLE, STATE, CURVE, COMBINED, KINDS };
-constexpr const char *KIND_NAME[KINDS] = {"Temperature only", "Single", "Double", "Double by state", "Learned curve", "Combined"};
+enum Kind : uint8_t { TEMPERATURE, SINGLE, DOUBLE, STATE, CURVE, COMBINED, EQUILIBRIUM, KINDS };
+constexpr const char *KIND_NAME[KINDS] = {"Temperature only", "Single", "Double", "Double by state", "Learned curve", "Combined", "Equilibrium"};
 constexpr int KNOTS = 15, MOST = KNOTS;
 constexpr float KNOT[KNOTS] = {0, 15, 30, 60, 120, 180, 300, 450, 600, 900, 1200, 1800, 2700, 3600, 5400};
 constexpr float FORGET_S = 300;
 constexpr float GONE_S = 4 * 3600;  // the curve ends in zero here
+constexpr int CUTS = 7;  // the lines of Equilibrium: measuring stopped this long after power on
+constexpr float CUT_S[CUTS] = {0, 300, 600, 900, 1800, 2700, 3600};  // (0 = right after the first C2 C4 C6)
+inline int cutOf(double on) {  // the nearest
+  int c = 0;
+  while (c < CUTS - 1 && on > (CUT_S[c] + CUT_S[c + 1]) / 2) c++;
+  return c;
+}
 struct Half {  // of the pitch, or of the octaves
   float perC = 0;            // on top of the correction that is used now
   float tau[2] = {240, 900};
@@ -128,11 +142,30 @@ struct Model {
   float refC = 23.5f, heatS = 0, coolS = 0;
   float own = 0;             // octaves: what stays when it is warm
   Half pitch, scale;
+  // Only for Equilibrium
+  float rest = 0;                                  // C4 when it is warm, at refC
+  float perScale[CUTS] = {}, doubt[CUTS] = {};     // ct that C4 still has to go per ct of the octaves, and how well that fitted
+  uint16_t left[2][CUTS][KNOTS] = {};              // the part that is left (65535 = all), [0] pitch, [1] octaves
 };
-inline int terms(int kind) { return kind == TEMPERATURE ? 0 : kind == SINGLE ? 1 : kind == STATE ? 4 : kind == CURVE ? KNOTS : 2; }
+// A turned knob moves C4, but not the octaves. So the octaves say how far C4 should be, and the rest is the knob. Only when
+// it is too much for chance: small differences are better left alone. Before ten minutes C4 and the octaves don't go together
+// well (15 ct of difference in a real test where nobody touched anything), so there only a big turn counts
+constexpr float KNOB_CT[CUTS] = {40, 40, 10, 6, 6, 6, 6}, KNOB_DOUBT = 3;
+inline float knob(const Model &m, int cut, float awayPitch, float awayScale) {
+  const float k = awayPitch - m.perScale[cut] * awayScale;
+  return std::fabs(k) > std::max(KNOB_CT[cut], KNOB_DOUBT * m.doubt[cut]) ? k : 0;
+}
+inline float leftOver(const Model &m, bool scale, int cut, float u) {  // after the last knot it stays as it is
+  const uint16_t *y = m.left[scale][cut];
+  if (u <= 0) return y[0] / 65535.0f;
+  for (int i = 0; i < KNOTS - 1; i++)
+    if (u < KNOT[i + 1]) return (y[i] + ((float)y[i + 1] - y[i]) * (u - KNOT[i]) / (KNOT[i + 1] - KNOT[i])) / 65535.0f;
+  return y[KNOTS - 1] / 65535.0f;
+}
+inline int terms(int kind) { return kind == TEMPERATURE || kind == EQUILIBRIUM ? 0 : kind == SINGLE ? 1 : kind == STATE ? 4 : kind == CURVE ? KNOTS : 2; }
 // The shapes, at time t. out[] x a[] = the warm-up
 inline void basis(int kind, const float tau[2], float x, float t, float *out) {
-  if (kind == TEMPERATURE) return;
+  if (!terms(kind)) return;
   if (kind == CURVE) {
     for (int i = 0; i < KNOTS; i++) out[i] = 0;
     if (t >= GONE_S) return;
@@ -211,6 +244,7 @@ constexpr float LAG[4] = {0, 120, 300, 600};
 template <typename R>
 class Fitter {
  public:
+  Model trial;  // room for costs(): a model is too large for the stack of a task
   Fitter(const Track *const *t, int n, R rest) : t_(t), n_(n), rest_(rest) {}
   // Ct per degree of the room, from the tests where it was warm already (A/B). NAN = there are none, or the temperature stood still.
   // This matters a lot: during a warm-up the sensor gets warmer too, so a warm-up alone can't tell the two apart. With
@@ -219,7 +253,8 @@ class Fitter {
     uint32_t calm = 0;
     for (int i = 0; i < n_; i++) calm |= (uint32_t)!t_[i]->warm << i;
     o_ = o, use_ = calm, sure_ = false;
-    Model m;
+    Model &m = work_;
+    m = Model();
     if (!calm || !half(m, false, 0)) return NAN;
     return sums_.aa[0][0] > 0.05f && std::fabs(m.pitch.perC) < 100 ? m.pitch.perC : NAN;  // (at least 0.2 degrees of movement)
   }
@@ -228,6 +263,7 @@ class Fitter {
     sure_ = std::isfinite(priorPitch);
     if (!sure_) priorPitch = 0;
     o_ = o, use_ = use;
+    if (kind == EQUILIBRIUM) return sure_ && equilibrium(m, refC, priorPitch);  // (it can't learn ct per degree itself)
     m = Model(), m.kind = kind == COMBINED ? (uint8_t)DOUBLE : (uint8_t)kind, m.refC = refC;
     own(m);
     if (kind == TEMPERATURE || kind == CURVE) {
@@ -237,11 +273,12 @@ class Fitter {
     }
     if (kind == COMBINED) {
       m.kind = COMBINED;
-      Model best = m;
+      Model &best = best_, &q = work_;  // (not on the stack)
+      best = m;
       double least = 1e30;
       for (float h : LAG)
         for (float c : LAG) {
-          Model q = m;
+          q = m;
           q.heatS = h, q.coolS = c;
           if (rest_()) return false;
           double a, b;
@@ -257,6 +294,76 @@ class Fitter {
   }
 
  private:
+  // The value of a track at some moment: a line between two measurements. After the last one it stays
+  float valueAt(const Track &t, bool scale, double on, float perC, float refC) const {
+    double beforeOn = NAN, before = NAN;
+    for (int q = 0; q < t.n[o_]; q++) {
+      const Point &p = t.p[o_][q];
+      if (p.scale != scale || p.scale != p.pure) continue;
+      const double v = scale ? p.v : p.v - perC * (p.c - refC);
+      if (p.on >= on) return (float)(std::isnan(before) || p.on <= beforeOn ? v : before + (v - before) * (on - beforeOn) / (p.on - beforeOn));
+      beforeOn = p.on, before = v;
+    }
+    return (float)before;
+  }
+  // Where a track stood when the measuring stopped. False = it had not measured enough by then
+  struct Stood {
+    float ct = NAN, scale = NAN;
+    double onPitch = 0, onScale = 0;
+  };
+  bool stoodAt(const Track &t, int cut, float perC, float refC, Stood &s) const {
+    for (int q = 0; q < t.n[o_]; q++) {
+      const Point &p = t.p[o_][q];
+      if (std::isfinite(s.ct) && std::isfinite(s.scale) && p.on > CUT_S[cut]) break;
+      if (p.scale != p.pure) continue;
+      if (p.scale) s.scale = p.v, s.onScale = p.on;
+      else s.ct = p.v - perC * (p.c - refC), s.onPitch = p.on;
+    }
+    return std::isfinite(s.ct) && std::isfinite(s.scale);
+  }
+  bool equilibrium(Model &m, float refC, float perC) {
+    m = Model(), m.kind = EQUILIBRIUM, m.refC = refC, m.pitch.perC = perC;
+    // Where they end: the last ten C4s and the last five octave errors. Every test counts for the same
+    double sum[2] = {};
+    int tests = 0;
+    for (int i = 0; i < n_; i++) {
+      if (!has(i) || !t_[i]->warm) continue;
+      const Track &t = *t_[i];
+      double end[2] = {};
+      int n[2] = {};
+      for (int q = t.n[o_] - 1; q >= 0; q--) {
+        const Point &p = t.p[o_][q];
+        if (p.scale != p.pure) continue;
+        if (n[p.scale] < (p.scale ? 5 : 10)) end[p.scale] += p.scale ? p.v : p.v - perC * (p.c - refC), n[p.scale]++;
+      }
+      if (!n[0] || !n[1]) continue;
+      for (int k = 0; k < 2; k++) sum[k] += end[k] / n[k];
+      tests++;
+    }
+    if (tests < 2) return false;
+    m.rest = (float)(sum[0] / tests), m.own = (float)(sum[1] / tests);
+    for (int c = 0; c < CUTS; c++) {
+      double aa[2] = {}, ad[2][KNOTS] = {}, sp = 0, pp = 0;
+      int n = 0;
+      for (int i = 0; i < n_; i++) {
+        Stood s;
+        if (!has(i) || !t_[i]->warm || !stoodAt(*t_[i], c, perC, refC, s)) continue;
+        if (rest_()) return false;
+        const double away[2] = {s.ct - m.rest, s.scale - m.own}, from[2] = {s.onPitch, s.onScale};
+        for (int k = 0; k < 2; k++) {
+          aa[k] += away[k] * away[k];
+          for (int j = 0; j < KNOTS; j++) ad[k][j] += away[k] * (valueAt(*t_[i], k, from[k] + KNOT[j], perC, refC) - (k ? m.own : m.rest));
+        }
+        sp += away[1] * away[0], pp += away[0] * away[0], n++;
+      }
+      if (n < 2) return false;
+      for (int k = 0; k < 2; k++)
+        for (int j = 0; j < KNOTS; j++) m.left[k][c][j] = (uint16_t)std::lround(65535 * std::min(1.0, std::max(0.0, aa[k] > 0 ? ad[k][j] / aa[k] : 1.0)));
+      m.perScale[c] = aa[1] > 0 ? (float)(sp / aa[1]) : 0;
+      m.doubt[c] = (float)std::sqrt(std::max(0.0, pp - m.perScale[c] * sp) / (n - 1));
+    }
+    return std::isfinite(m.rest) && std::isfinite(m.own);
+  }
   bool has(int i) const { return (use_ >> i & 1) && t_[i]->n[o_] > 3; }
   // What the octaves do when it is warm: the average after an hour, or long after the power on
   void own(Model &m) {
@@ -346,6 +453,7 @@ class Fitter {
   R rest_;
   Normal sums_;
   models::Effective eff_;  // (4 KB: not on the stack of a task)
+  Model work_, best_;
 };
 
 // ---------------------------------------------------------------- predicting
@@ -380,6 +488,11 @@ class Predictor {
   float envScale() const { return env(m_->scale); }
   float warmPitch(double on) const { return warm_ && std::isfinite(x_) ? warmUp(*m_, m_->pitch, x_, (float)on) : 0; }
   float warmScale(double on) const { return warm_ && std::isfinite(x_) ? warmUp(*m_, m_->scale, x_, (float)on) : 0; }
+  // Equilibrium: how far are they from the end, if this is what was measured? NAN for the others, and when it is warm already
+  float away(bool scale, float ct, float envThen) const {
+    return warm_ && m_->kind == EQUILIBRIUM ? ct - envThen - (scale ? m_->own : m_->rest) : NAN;
+  }
+  const Model &model() const { return *m_; }
   struct Gain {  // frozen together with the last measurement
     float pitch = 1, scale = 1;
   };
@@ -403,7 +516,7 @@ class Predictor {
   float env(const Half &h) const { return std::isfinite(eff_.now()) ? h.perC * (eff_.now() - m_->refC) : 0; }
   // x belongs to the first minute. Did the measuring begin later? Then: which x would give this much by now?
   float first(double on, float e) const {
-    if (on < 150) return e;
+    if (on < 150 || m_->kind == EQUILIBRIUM) return e;
     float lo = -60, hi = 60;
     for (int i = 0; i < 24; i++) {
       const float mid = (lo + hi) / 2;
@@ -442,17 +555,29 @@ struct Anchor {
   float ct = NAN, envPitch = 0, scale = NAN, envScale = 0;
   double onPitch = 0, onScale = 0;
   Predictor::Gain gain;
-  float pitchAt(const Predictor &p, double on) const { return ct + p.envPitch() - envPitch + gain.pitch * (p.warmPitch(on) - p.warmPitch(onPitch)); }
-  float scaleAt(const Predictor &p, double on) const { return scale + p.envScale() - envScale + gain.scale * (p.warmScale(on) - p.warmScale(onScale)); }
+  float pitchAt(const Predictor &p, double on) const { return back(p, false, on) + ct + p.envPitch() - envPitch + gain.pitch * (p.warmPitch(on) - p.warmPitch(onPitch)); }
+  float scaleAt(const Predictor &p, double on) const { return back(p, true, on) + scale + p.envScale() - envScale + gain.scale * (p.warmScale(on) - p.warmScale(onScale)); }
+  // Equilibrium: how much of the distance is gone by now
+  float back(const Predictor &p, bool octaves, double on) const {
+    const float far = p.away(true, scale, envScale);
+    if (!std::isfinite(far)) return 0;
+    const int cut = cutOf(onPitch);
+    if (octaves) return far * (leftOver(p.model(), true, cut, (float)(on - onScale)) - 1);
+    float c4 = p.away(false, ct, envPitch);
+    if (!std::isfinite(c4)) return 0;
+    c4 -= knob(p.model(), cut, c4, far);
+    return c4 * (leftOver(p.model(), false, cut, (float)(on - onPitch)) - 1);
+  }
 };
 
 // ---------------------------------------------------------------- which kind? Chosen with the tests it learns from, never with the one for the check
-// How far off a model is on a track: RMS in ct over the 88 keys, when measuring stops at once and when it stops after ten minutes
+// How far off a model is on a track: RMS in ct over the 88 keys, when measuring stops at once, after five and after ten minutes
+// (v3.72 five too: the exponential kinds are good at 0 and 10 and very bad in between)
 template <typename R>
 float costOf(const Model &m, const Track &t, int o, Predictor &p, R rest) {
   double sq = 0;
   int parts = 0;
-  for (const float stop : {0.0f, 600.0f}) {
+  for (const float stop : {0.0f, 300.0f, 600.0f}) {
     p.begin(&m, t.warm);
     Anchor a;
     double e[2] = {};
@@ -466,6 +591,7 @@ float costOf(const Model &m, const Track &t, int o, Predictor &p, R rest) {
         e[q.scale] += d * d, n[q.scale]++;
         continue;
       }
+      if (q.scale != q.pure) continue;  // (a test only uses C2 and C6 for this)
       if (q.scale) p.scale(q.on, q.v), a.scale = q.v, a.onScale = q.on, a.envScale = p.envScale();
       else p.pitch(q.on, q.v), a.ct = q.v, a.onPitch = q.on, a.envPitch = p.envPitch();
       a.gain = p.gain();
@@ -493,7 +619,7 @@ bool costs(Fitter<R> &fit, const Track *const *t, int n, int o, float refC, floa
     for (int j = 0; j < h; j++)
       for (int k = 0; k < KINDS; k++) {
         const uint32_t use = ((1u << n) - 1) & ~(1u << h) & ~(1u << j);
-        Model m;
+        Model &m = fit.trial;
         if (rest()) return false;
         if (!fit.fit(m, k, o, use, refC, prior)) continue;
         auto one = [&](int held, int on) {

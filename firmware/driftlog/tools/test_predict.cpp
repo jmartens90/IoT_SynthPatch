@@ -163,7 +163,7 @@ int main() {
   float few[SESSIONS + 1][KINDS];
   CHECK(costs(fit2, t, 2, 0, 23.5f, 12, few, p, rest));
   CHECK(simplest(few[0]) == DOUBLE);
-  const float same[KINDS] = {20, 3, 1.05f, 1, 2, 0.95f};
+  const float same[KINDS] = {20, 3, 1.05f, 1, 2, 0.95f, 0.95f};
   CHECK(simplest(same) == DOUBLE);
 
   // Nothing that is measured after the stop may change the prediction: the same start, with nonsense after minute 12
@@ -250,6 +250,32 @@ int main() {
     Fitter a(one, 1, rest), b(still, 1, rest);
     printf("%.2f ct per degree\n", a.perDegree(0));
     CHECK(std::fabs(a.perDegree(0) - 12.5f) < 0.3f && std::isnan(b.perDegree(0)));
+  }
+  // v3.72 Equilibrium: the tuning stays the same, and it may not be fooled when somebody does turn the knob
+  {
+    const Night E[6] = {{21, 4, 40000, 50}, {20.5f, 3.6f, 30000, 50}, {22.5f, 2, 10, 50}, {22.8f, 2.4f, 600, 50}, {23, 2.5f, 1802, 50}, {21.5f, 3.8f, 35000, 50}};
+    std::vector<adaptive::Sweep> f[6];
+    const Track *e[6];
+    for (int i = 0; i < 6; i++) f[i] = play(E[i], 90), e[i] = trackOf(f[i], 200 + i);
+    Fitter q(e, 6, rest);
+    for (int o = 0; o < 2; o++) {
+      Model m;
+      CHECK(!q.fit(m, EQUILIBRIUM, o, 31, 23.5f, NAN));  // it must know ct per degree
+      CHECK(!q.fit(m, EQUILIBRIUM, o, 1, 23.5f, 12));    // and one test is not enough
+      CHECK(q.fit(m, EQUILIBRIUM, o, 31, 23.5f, 12 + o));
+      for (int k = 0; k < 2; k++)
+        for (int c = 0; c < CUTS; c++) CHECK(m.left[k][c][0] > 65000 && m.left[k][c][6] < 62000 && leftOver(m, k, c, 1e6f) == m.left[k][c][KNOTS - 1] / 65535.0f);
+      CHECK(std::fabs(leftOver(m, false, 2, 450 + 75) * 65535 - (m.left[0][2][7] + m.left[0][2][8]) / 2.0f) < 1);
+      const Said &s = replay(f[5], o, m, &m);
+      auto knobbed = E[5];
+      knobbed.knob = 90;
+      const Said &z = replay(play(knobbed, 90), o, m, &m);
+      printf("Equilibrium, VCO %d: stop at 10 min RMS %.2f max %.1f, 30 min %.2f. Knob turned 40 ct: %.2f and %.2f\n", o + 1, s.t[2][PREDICTED].rms(), s.t[2][PREDICTED].max,
+             s.t[4][PREDICTED].rms(), z.t[2][PREDICTED].rms(), z.t[4][PREDICTED].rms());
+      CHECK(s.t[2][PREDICTED].rms() < 2 && s.t[2][PREDICTED].within(2) > 99 && s.t[4][PREDICTED].rms() < 1.5);
+      CHECK(z.t[2][PREDICTED].rms() < 6 && z.t[4][PREDICTED].rms() < 2);
+    }
+    CHECK(cutOf(0) == 0 && cutOf(100) == 0 && cutOf(590) == 2 && cutOf(9999) == CUTS - 1);
   }
   CHECK(goal(1.9f, 4.9f, 99.5f).all() && !goal(1.9f, 5.1f, 99.5f).all());
   CHECK(rms[DOUBLE] < rms[TEMPERATURE] / 5 && rms[COMBINED] < rms[TEMPERATURE] / 5);

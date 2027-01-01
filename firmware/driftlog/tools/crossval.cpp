@@ -93,6 +93,9 @@ static bool readAb(const char *path, File &f) {
 static void line(const char *name, const adaptive::Tally &t) { printf("    %-20s RMS %6.2f  P95 %5.1f  max %5.1f  in 5 ct %5.1f%%  (%u notes)\n", name, t.rms(), t.p95(), t.max, t.within(2), (unsigned)t.n); }
 
 int main(int argc, char **argv) {
+  // --kind=6: always this kind (the numbers of predict::Kind)
+  int force = -1;
+  if (argc > 1 && !strncmp(argv[1], "--kind=", 7)) force = atoi(argv[1] + 7), argc--, argv++;
   std::vector<File *> f;
   for (int i = 1; i < argc && (int)f.size() < SESSIONS; i++) {
     File *x = new File();
@@ -128,7 +131,7 @@ int main(int argc, char **argv) {
       if (f[i]->sweeps.empty()) continue;
       Model m, now;
       now.refC = refC, now.pitch.perC = std::isfinite(perC) ? perC : 0;
-      const int kind = simplest(cost[i]);
+      const int kind = force >= 0 ? force : simplest(cost[i]);
       if (!fit.fit(m, kind, o, ((1u << n) - 1) & ~(1u << i), refC, perC)) return printf("can't learn\n"), 1;
       static adaptive::Tally one[STOPS][CHECKS];
       memset((void *)one, 0, sizeof one);

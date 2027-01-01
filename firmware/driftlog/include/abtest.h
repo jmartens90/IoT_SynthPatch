@@ -362,6 +362,7 @@ inline int markLine(char *out, int size, uint32_t session, uint32_t t, uint32_t 
 // ---- the measuring
 struct Climate {  // now
   float rawC = NAN, filteredC = NAN, rate = NAN, rh = NAN;
+  bool screen = false;  // the module's screen is on
 };
 // Four kinds of sweeps in turn: up/raw first, down/raw first, up/comp first, down/comp first
 constexpr bool compFirst(uint32_t nth) { return (nth / 2) % 2; }

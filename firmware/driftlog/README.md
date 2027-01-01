@@ -683,6 +683,19 @@ that jack plays.
   - Code: include/vref.h (the rules, tested by tools/test_vref.cpp), src/vref.cpp (the jacks), `TunerPage` in src/ui.cpp,
     `/api/tuner` in src/webpatch.cpp.
 
+**v3.72:** a seventh kind of warm-up, Equilibrium, and a dark screen during tests (what you play does not change).
+  - Equilibrium asks how far the oscillators still have to go, not how cold they were: the last C4 and octaves, minus what those are when
+    it is warm. What part of that distance is left after some time is a learned line, one for every moment at which measuring may stop.
+    On the five tests of 1 January, each predicted by the other four, measuring for 10 minutes gives 99.9 / 99.6 % of the notes within 5 ct.
+  - It knows one tuning. Turn a tuning knob by more than about 10 ct (6 ct from 15 minutes) and it sees that (the octaves don't move, C4
+    does), before 10 minutes only from 40 ct. Small turns it can't see: learn again after tuning. It also needs an A/B test, for the ct per degree.
+  - Tools > Predict the warm-up has a choice: always one kind, or let it choose per test. The choice now also looks at stopping after
+    5 minutes, where the exponential kinds are bad.
+  - The jump of about 4 ct after 5 minutes in the recordings is the screen of the module going off. During a drift, A/B, warm-up or
+    three-point test it is now dark from the start, and 30 s after you touched something. The CSVs say screen_on for a note measured with light.
+  - Warm-up models of v3.71 are refused (they miss these lines): cross-validate once more.
+  - Code: `equilibrium()`, `knob()` and `Anchor::back()` in include/predict.h, `longTest()` in src/octdrift.cpp.
+
 **v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).
   - Tools > Thermal profiles, step by step: Create (what must be right, the first tests), Improve (what is still missing), Validate (the
     new profile beside the one in use, and the real test) and Manage (use, go back, name, import, export). A cross-validation now also

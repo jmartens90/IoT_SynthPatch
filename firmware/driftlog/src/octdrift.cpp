@@ -683,7 +683,7 @@ std::vector<uint32_t> adaptSessions() { return warmFiles(true); }
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to) {
   PsramVector<adaptive::Sweep> w(1);
   uint8_t *buf = (uint8_t *)w.data();
-  auto size = [](uint32_t m) -> size_t { return m == adaptive::SWEEP ? sizeof(adaptive::Sweep) : m == predict::RECORD ? sizeof(predict::Record) : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
+  auto size = [](uint32_t m) -> size_t { return m == adaptive::SWEEP ? sizeof(adaptive::Sweep) : m == predict::RECORD ? sizeof(predict::Record) : m == predict::RECORD_371 ? predict::RECORD_371_SIZE : m == warmup::MARK ? sizeof(warmup::Mark) : 0; };
   auto take = [&] {
     if (w[0].magic == adaptive::SWEEP && w[0].n <= adaptive::PLACES && to.sweep) to.sweep(w[0]);
     if (w[0].magic == warmup::MARK && to.mark) to.mark(*(const warmup::Mark *)buf);
@@ -1157,6 +1157,7 @@ void stop() {
   ask = Ask::Stop;
 }
 bool active() { return state != State::Off; }
+bool longTest() { return state == State::Running || state == State::Warm; }
 
 Status status() {
   Guard lk;
