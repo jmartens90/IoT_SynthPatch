@@ -3860,8 +3860,8 @@ class InfoPage : public Page {
     row("log", std::to_string(l.logRecords) + " records since boot");
     row("flash", std::to_string(l.flashUsedKB) + " / " + std::to_string(l.flashTotalKB) + " KB");
     row("SD card", l.sd ? "yes, copy of the log" : "no");
-    row("temperature", l.shtOk ? fmt("%.2f C", l.tempC) : std::string("no sensor"));
-    row("humidity", l.shtOk ? fmt("%.1f %%RH", l.rh) : std::string("-"));
+    row("climate", l.shtOk ? fmt("%.2f C, ", l.tempC) + fmt("%.1f %%RH", l.rh) : std::string("no sensor"));
+    row("audio in", std::to_string(l.audioFps) + " /s, lost " + std::to_string(l.audioLost));  // should be 48000 and 0
     row("WiFi", l.wifi == UiLive::Wifi::Connected ? l.ip : std::string("not connected"));
     row("CV load", std::to_string(l.load) + " %, slowest " + std::to_string(l.tickUs) + " us");
     row("time", l.clock.empty() ? std::string("not set yet (NTP)") : l.clock);

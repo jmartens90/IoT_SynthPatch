@@ -89,6 +89,7 @@ struct UiLive {
   enum class Wifi : uint8_t { Off, Connecting, Connected } wifi = Wifi::Off;
   bool wifiPowerSave = false;
   std::string ip;
+  uint32_t audioFps = 0, audioLost = 0;  // v3.72.3 samples per second that arrive, blocks lost since the start
   int rssi = 0;
   bool hotspot = false;  // the setup hotspot (SynthPatch-Setup) is open
   std::string ssid;      // the network it is on

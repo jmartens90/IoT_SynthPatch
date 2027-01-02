@@ -392,6 +392,10 @@ static UiLive collect() {
   l.midiAgeMs = m.midiAgeMs;
   l.midiLastCh = m.midiLastCh;
   l.tickUs = m.tickUs;
+  {
+    const rxhealth::Report h = freq::health();
+    l.audioFps = (uint32_t)(h.takenFps + 0.5f), l.audioLost = h.lost + h.missed;
+  }
   l.load = m.load;
   l.bpm = m.bpm;
   l.clockExt = m.clockExt;
@@ -815,8 +819,11 @@ void requestPatch(const patch::Settings &s) {
 }
 
 Info info() {
-  return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), (uint32_t)(ESP.getPsramSize() / 1024)};
+  // getPsramSize() walks through every block of the PSRAM heap while the interrupts are blocked. So: once
+  static const uint32_t psramKB = ESP.getPsramSize() / 1024;
+  return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), psramKB};
 }
+bool isOn() { return screenOn; }
 void testPattern() { testReq = true; }
 patch::WifiMode wifiRequest() { return (patch::WifiMode)wifiReq.load(); }
 

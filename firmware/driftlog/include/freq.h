@@ -10,6 +10,7 @@
 #pragma once
 #include <Arduino.h>
 
+#include "rxhealth.h"
 #include "tonemeter.h"
 
 namespace freq {
@@ -32,6 +33,9 @@ Reading latestFast(int ch);    // same, but a new reading every 0.25 s (for the 
 Reading latestQuick(int ch);   // every 50 ms, for the pitch quantizer (needs >= ~40 Hz)
 void setFrontEndGain(float g); // analog front-end gain: 1.0 or 0.27 (jumper J25/J27)
 float frontEndGain();
+// v3.72.3 does every sample arrive? (rxhealth.h)
+rxhealth::Report health();
+uint32_t stackFree();  // bytes of its stack that the capture task never used
 
 // v3.48 the tone meter (tonemeter.h): measures one expected note very precisely, for the 88-note test.
 // toneStart() begins again around hz; tonePoints() hands over what came in since the last call.

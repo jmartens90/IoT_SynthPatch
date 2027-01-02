@@ -697,6 +697,10 @@ that jack plays.
   - v3.72.1: "Also learn from other tests" says which ones are A/B tests.
   - v3.72.2: the cross-validation no longer restarts the module when it saves the models (its stack was too small for
     them). The end of a predictive test had the same risk. `/api/predict` shows the free stack of the last calculation.
+  - v3.72.3: **3.72 to 3.72.2 lost audio samples**, so their recordings can't be used. The control task asked about 200
+    times a second if the screen was on, and that answer also counted the whole PSRAM with the interrupts blocked. The
+    interrupt of the audio input then came too late and one block in six was gone. The CV engine ran at half speed too.
+    New: a check of the audio input (include/rxhealth.h): Tools > Oscillator monitor, Menu > System > Info, `/api/capture`.
   - Code: `equilibrium()`, `knob()` and `Anchor::back()` in include/predict.h, `longTest()` in src/octdrift.cpp.
 
 **v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).

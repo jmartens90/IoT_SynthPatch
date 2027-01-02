@@ -1535,14 +1535,21 @@ function sweepCard(){return `<div class="card"><h3>Piano sweep</h3><p>Plays all 
 let MO=null,monT=0;
 function monCard(){return `<div class="card" style="grid-column:1/-1"><h3>Oscillator monitor</h3><p>Listens to both oscillators while you play or leave them on. When a pitch has been stable for 5 seconds it shows how far it is from the closest note, and how much it drifts from then on. It never changes the pitch.</p>
   <div class="row"><span class="seg" id="monOn"></span> Warn above <input id="monLim" type="number" min="0" max="50" style="width:64px" onchange="setMon('limit='+(+this.value||0))"> ct <span class="hint">0 = never. The warning also comes up on the module's screen.</span></div>
-  <div id="monOut"></div><div class="btns"><button onclick="setMon('restart=1')">Start again from 0</button><button onclick="openMon()">Open on the module</button><a href="/"><button>Drift log</button></a></div></div>`;}
+  <div id="monOut"></div><div id="capOut"></div><div class="btns"><button onclick="setMon('restart=1')">Start again from 0</button><button onclick="openMon()">Open on the module</button><a href="/"><button>Drift log</button></a></div></div>`;}
 const ctS=v=>(v>0?'+':'')+v.toFixed(1),durS=s=>s<60?s+' s':s<3600?Math.floor(s/60)+' min':s<172800?(s/3600).toFixed(1)+' hours':(s/86400).toFixed(1)+' days';
 function drawMon(){if(!MO||!$('monOn'))return;$('monOn').innerHTML=['Off','On'].map((t,k)=>`<span class="${k==+MO.on?'on':''}" onclick="setMon('on=${k}')">${t}</span>`).join('');
  if(document.activeElement!=$('monLim'))$('monLim').value=MO.limit;
  $('monOut').innerHTML=MO.on?`<table><tr class="hint"><td></td><td>note</td><td>off</td><td>drift</td><td>lowest / highest</td><td>stable for</td></tr>${MO.osc.map((m,i)=>`<tr${m.state==3?'':' class="hint"'}><td>Oscillator ${i+1}</td>`+(m.started?`<td><b>${note(m.note)}</b></td><td class="${m.warn?'bad':''}">${ctS(m.dev)} ct</td><td>${ctS(m.drift)} ct</td><td>${ctS(m.low)} / ${ctS(m.high)}</td><td>${m.state==3?durS(m.seconds):m.state==2?'waits for 5 s on one note':'no signal'}</td></tr>`:`<td colspan="5">${m.state==1?'no signal':'waits for 5 s on one note'}</td></tr>`)).join('')}</table>`:'';}
+// v3.72.3 does every sample of the audio inputs arrive? Without that no measurement is right
+function drawCap(c){const e=$('capOut');if(!e)return;const open=e.querySelector('details[open]'),n=(v,u)=>v==null?'-':Math.round(v)+(u||'');
+ e.innerHTML=`<p>Audio input: <b class="${c.good?'':'bad'}">${c.say}</b>. ${n(c.taken_fps)} of 48000 samples per second.</p><details ${open?'open':''}><summary>Details</summary><table>${[
+ ['Arrive now / lowest 2 seconds',n(c.taken_fps)+' / '+n(c.taken_low_fps)+' per second'],['Reported by the driver',n(c.made_fps)+' per second'],['Blocks thrown away / never reported',c.overflows+' / '+c.missed],
+ ['Time with loss',c.bad_windows*2+' of '+c.windows*2+' s'],['Failed / short reads',c.read_fails+' / '+c.partial_reads],['Blocks without any data',c.flat_blocks],
+ ['Between two reads, average / longest',n(c.gap_us[0])+' / '+c.gap_us[2]+' us'],['Work per block, least / average / most',c.work_us[0]+' / '+n(c.work_us[1])+' / '+c.work_us[3]+' us'],['Needs of its time',c.need_perc+' %'],
+ ['Free stack',c.stack_free+' bytes'],['PSRAM, per read',n(c.psram_ns,' ns')],['Processor',c.cpu_mhz+' MHz, power saving '+(c.power_saving?'on':'off')],['CV engine',c.engine_rounds+' rounds per second (about 950 is normal)']].map(r=>`<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('')}</table></details>`;}
 async function setMon(q){const r=await fetch('/api/monitor?'+q,{method:'POST'});if(!r.ok)return toast(await r.text());MO=await r.json();drawMon();}
 // Only while this tab is open, and slowly: every request costs WiFi traffic
-async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();OD=await (await fetch('/api/octdrift')).json();drawDrift();}catch(e){}}monT=setTimeout(monPoll,OD&&OD.th&&OD.th.q&&[1,3].includes(OD.th.q.phase)?1500:5000);}
+async function monPoll(){clearTimeout(monT);if(location.hash!='#tools')return;if(!document.hidden){try{MO=await (await fetch('/api/monitor')).json();drawMon();drawCap(await (await fetch('/api/capture')).json());OD=await (await fetch('/api/octdrift')).json();drawDrift();}catch(e){}}monT=setTimeout(monPoll,OD&&OD.th&&OD.th.q&&[1,3].includes(OD.th.q.phase)?1500:5000);}
 let monWas=[0,0];
 function monWarn(l){if(!l)return;l.forEach(([w,n,d],i)=>{if(w&&!monWas[i])toast(`Oscillator ${i+1} is out of tune: ${note(n)} ${ctS(d)} ct`);monWas[i]=w;});}
 async function openMon(){if(await post('/api/calibrate?monitor=1'))toast('Look at the module: the oscillator monitor is open on its screen');}

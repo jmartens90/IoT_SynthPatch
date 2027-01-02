@@ -40,6 +40,9 @@ struct Info {
   uint32_t psramKB;  // PSRAM size found at boot (0 = none)
 };
 Info info();
+// v3.72.3 only: is the screen on? Cheap, so the control task may ask it 200 times a second. v3.72 asked info() for it, and
+// that one counted the whole PSRAM every time, with the interrupts blocked: the audio input lost one block in six
+bool isOn();
 void testPattern();  // red, green, blue, white, black for 0.6 s each, sent straight to the display
 
 }  // namespace ui_task

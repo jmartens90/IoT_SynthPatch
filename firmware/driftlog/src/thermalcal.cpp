@@ -239,7 +239,7 @@ abtest::Climate climate(float rh) {
   c.rawC = temp.raw(ms), c.filteredC = temp.filtered(ms), c.rate = temp.rate();
   portEXIT_CRITICAL(&mux);
   if (std::isfinite(c.rawC)) c.rh = rh;
-  c.screen = ui_task::info().on;
+  c.screen = ui_task::isOn();
   return c;
 }
 float playVolts(int osc, float pitchV) {

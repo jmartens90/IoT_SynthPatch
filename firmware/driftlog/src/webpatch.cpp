@@ -53,6 +53,8 @@
 #include "storage.h"
 #include "tuner.h"
 #include "ui_task.h"
+#include "freq.h"
+#include <esp_timer.h>
 #include "voct.h"
 
 namespace webpatch {
@@ -612,6 +614,38 @@ static void modelsCsv() {
 }
 // v3.70 the cross-validation (predict.h). GET: how far it is and the result. stop = which moment (0 = only the first C2 C4 C6,
 // 7 = never), so the answer stays small. POST: do=go (tests = numbers with a comma between, kind = always that one, -1 = it chooses) | stop
+// v3.72.3 does every sample of the audio inputs arrive? (rxhealth.h)
+static void sendCapture() {
+  const rxhealth::Report r = freq::health();
+  const modengine::Live m = modengine::live();
+  uint32_t avgUs, rounds, late;
+  modengine::engineStats(avgUs, rounds, late);
+  // How slow is the PSRAM now: read one number of each cache line of 64 KB, twice what the cache can hold
+  float psramNs = NAN;
+  constexpr size_t BYTES = 64 * 1024, LINE = 32;
+  if (volatile uint32_t *p = (volatile uint32_t *)heap_caps_malloc(BYTES, MALLOC_CAP_SPIRAM)) {
+    for (size_t i = 0; i < BYTES / 4; i += LINE / 4) p[i] = i;
+    const int64_t t = esp_timer_get_time();
+    for (size_t i = 0; i < BYTES / 4; i += LINE / 4) (void)p[i];
+    psramNs = (esp_timer_get_time() - t) * 1000.0f / (BYTES / LINE);
+    heap_caps_free((void *)p);
+  }
+  String j;
+  j.reserve(900);
+  j = "{\"say\":\"" + String(rxhealth::verdict(r)) + "\",\"good\":" + String((int)(r.windows && !r.lostNow && r.madeFps >= rxhealth::LOW_FPS && r.madeFps < 48400)) + ",\"taken_fps\":" + jnum(r.takenFps, 0) +
+      ",\"taken_low_fps\":" + jnum(r.takenLow, 0) + ",\"made_fps\":" + jnum(r.madeFps, 0) + ",\"overflows\":" + String(r.lost) + ",\"overflows_now\":" + String(r.lostNow) +
+      ",\"missed\":" + String(r.missed) + ",\"first_lost_s\":" + String(r.firstLostS) + ",\"last_lost_s\":" + String(r.lastLostS) + ",\"windows\":" + String(r.windows) + ",\"bad_windows\":" + String(r.badWindows) +
+      ",\"read_fails\":" + String(r.fails) + ",\"partial_reads\":" + String(r.partial) + ",\"flat_blocks\":" + String(r.flat) + ",\"gap_us\":[" + jnum(r.gapAvgUs, 0) + "," + String(r.gapMaxUs) + "," +
+      String(r.gapTopUs) + "],\"work_us\":[" + String(r.busyLowUs) + "," + jnum(r.busyAvgUs, 0) + "," + String(r.busyMaxUs) + "," + String(r.busyTopUs) + "],\"need_perc\":" + jnum(r.needPercent(), 1) +
+      ",\"stack_free\":" + String(freq::stackFree()) + ",\"psram_ns\":" + jnum(psramNs, 0) + ",\"cpu_mhz\":" + String(getCpuFrequencyMhz()) + ",\"power_saving\":" +
+#ifdef CONFIG_PM_ENABLE
+      "1" +
+#else
+      "0" +  // (this firmware is built without it: the clock speed never changes)
+#endif
+      String(",\"engine_rounds\":") + String(rounds) + ",\"engine_late\":" + String(m.lateTicks) + ",\"uptime\":" + String(millis() / 1000) + "}";
+  srv->send(200, "application/json", j);
+}
 static void sendPredict() {
   const int q = constrain(srv->arg("stop").toInt(), 0L, (long)predict::STOPS - 1);
   const models::Job k = models::job();
@@ -1770,6 +1804,7 @@ void begin(WebServer &server) {
   server.on("/api/models", HTTP_GET, sendModels);
   server.on("/api/models", HTTP_POST, setModels);
   server.on("/models.csv", modelsCsv);
+  server.on("/api/capture", HTTP_GET, sendCapture);
   server.on("/api/predict", HTTP_GET, sendPredict);
   server.on("/api/predict", HTTP_POST, setPredict);
   server.on("/predict.csv", predictCsv);

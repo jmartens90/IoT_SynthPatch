@@ -2,6 +2,7 @@
 
 #include <Preferences.h>
 #include <driver/i2s.h>
+#include <esp_timer.h>
 
 #include <algorithm>
 
@@ -203,12 +204,27 @@ static void tonePoint(Tone &t, const tonemeter::Point &p) {
   xSemaphoreGive(mtx);
 }
 
+static QueueHandle_t events;       // the driver tells here: a block came in, or one was thrown away
+static rxhealth::Watch watch;      // capture task only
+static rxhealth::Report shown;     // the copy for the others, guarded by mtx
+static volatile uint32_t stackLeft = 0;
+
 static void captureTask(void *) {
   static int32_t buf[CHUNK * 2];
+  uint32_t windows = 0;
   for (;;) {
     size_t got = 0;
-    i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
+    const esp_err_t err = i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
+    const int64_t beganUs = esp_timer_get_time();
+    {
+      int made = 0, lost = 0;
+      i2s_event_t e;
+      while (events && xQueueReceive(events, &e, 0) == pdTRUE) made += e.type == I2S_EVENT_RX_DONE, lost += e.type == I2S_EVENT_RX_Q_OVF;
+      bool flat = frames > 1;  // a working ADC always has some noise in its lowest bits
+      for (int i = 1; i < frames && flat; i++) flat = buf[2 * i] == buf[0] && buf[2 * i + 1] == buf[1];
+      watch.block(beganUs, frames, err != ESP_OK || !got, flat, made, lost);
+    }
     if (toneAsk) toneRequests();
     // The buffers hold 43 ms. A longer pause (the flash was being written) means samples are gone. The
     // phase then jumps, so the tone meter begins again.
@@ -231,6 +247,14 @@ static void captureTask(void *) {
         sample(ch, fastCounters[ch], x);
         sample(ch, quickCounters[ch], x);
       }
+    watch.worked((uint32_t)(esp_timer_get_time() - beganUs));
+    if (watch.report().windows != windows) {  // every 2 seconds
+      windows = watch.report().windows;
+      stackLeft = uxTaskGetStackHighWaterMark(nullptr);
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      shown = watch.report();
+      xSemaphoreGive(mtx);
+    }
   }
 }
 
@@ -263,7 +287,7 @@ bool begin() {
   cfg.dma_buf_count = 8;
   cfg.dma_buf_len = CHUNK;
   cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;  // SCKI 12.288 MHz
-  if (i2s_driver_install(PORT, &cfg, 0, nullptr) != ESP_OK) return false;
+  if (i2s_driver_install(PORT, &cfg, 32, &events) != ESP_OK) return false;
   i2s_pin_config_t pins = {};
   pins.mck_io_num = PIN_I2S_MCLK;
   pins.bck_io_num = PIN_I2S_BCK;
@@ -275,6 +299,14 @@ bool begin() {
   xTaskCreatePinnedToCore(captureTask, "freq", 4096, nullptr, 5, nullptr, 0);
   return true;
 }
+
+rxhealth::Report health() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  const rxhealth::Report r = shown;
+  xSemaphoreGive(mtx);
+  return r;
+}
+uint32_t stackFree() { return stackLeft; }
 
 Reading latest(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);

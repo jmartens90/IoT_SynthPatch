@@ -395,6 +395,10 @@ static void handleStatus() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   j += ",\"heap\":" + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) + ",\"heap_min\":" + String((unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)) + ",\"wifi\":\"" + String(wifinet::diag().c_str()) + "\"" + ",\"boot_heap\":\"" + String(bootHeap.c_str()) + "\"";
   ui_task::Info si = ui_task::info();
+  {  // v3.72.3 samples per second that arrive (48000), blocks lost since the start (0). More: /api/capture
+    const rxhealth::Report h = freq::health();
+    j += ",\"audio_in\":[" + String(h.takenFps, 0) + "," + String(h.lost + h.missed) + "]";
+  }
   j += ",\"bt\":\"" + String(blelink::stateName()) + "\"";
   j += ",\"fw\":\"" + String(FW_VERSION) + "\",\"last_start\":\"" + crash::resetReason() + "\"";
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
