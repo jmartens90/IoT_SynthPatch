@@ -2,10 +2,13 @@
 
 #include <Preferences.h>
 #include <driver/i2s.h>
+#include <esp_timer.h>
 
 #include <algorithm>
 
 #include "pins.h"
+#include "psram_alloc.h"
+#include "voct.h"
 
 namespace freq {
 
@@ -44,7 +47,7 @@ struct Counter {
   bool armed = false;
   float prev = 0;
   double lastCross = -1;
-  float periods[MAXP];         // ring buffer of periods in samples
+  float *periods = nullptr;    // ring buffer of MAXP periods in samples, in the PSRAM (begin())
   int head = 0, nPer = 0;      // write position, how many valid (max MAXP)
   uint32_t inGate = 0;
   float mn = 0, mx = 0;
@@ -70,7 +73,9 @@ static void publish(int ch, const Counter &c, bool valid, float hz) {
 
 // Step 4: from the periods of this gate to one frequency. Returns 0 if they make no sense.
 static float analyse(const Counter &c) {
-  static float seq[MAXP], tmp[MAXP];  // static: too big for the task's stack
+  struct Work { float seq[MAXP], tmp[MAXP]; };
+  static Work &w = inPsram<Work>();  // too big for the task's stack, and internal RAM is scarce
+  float *const seq = w.seq, *const tmp = w.tmp;
   int n = c.nPer;
   if (n < 3) return 0;
   for (int i = 0; i < n; i++) seq[i] = c.periods[(c.head - n + i + MAXP) % MAXP];  // oldest first
@@ -200,21 +205,38 @@ static void tonePoint(Tone &t, const tonemeter::Point &p) {
   xSemaphoreGive(mtx);
 }
 
+static QueueHandle_t events;       // the driver tells here: a block came in, or one was thrown away
+static QueueHandle_t problems;     // from the capture task to the log
+static rxhealth::Watch watch;      // capture task only
+static rxhealth::Report shown;     // the copy for the others, guarded by mtx
+static volatile uint32_t stackLeft = 0;
+
 static void captureTask(void *) {
   static int32_t buf[CHUNK * 2];
+  uint32_t windows = 0;
   for (;;) {
     size_t got = 0;
-    i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
+    const esp_err_t err = i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
+    const int64_t beganUs = esp_timer_get_time();
+    bool hole;
+    {
+      int made = 0, lost = 0;
+      i2s_event_t e;
+      while (events && xQueueReceive(events, &e, 0) == pdTRUE) made += e.type == I2S_EVENT_RX_DONE, lost += e.type == I2S_EVENT_RX_Q_OVF;
+      bool flat = frames > 1;  // a working ADC always has some noise in its lowest bits
+      for (int i = 1; i < frames && flat; i++) flat = buf[2 * i] == buf[0] && buf[2 * i + 1] == buf[1];
+      hole = watch.block(beganUs, frames, err != ESP_OK || !got, flat, made, lost);
+      watch.blame(voct::blame());
+      rxhealth::Event p;
+      if (watch.event(p) && problems) xQueueSend(problems, &p, 0);
+    }
     if (toneAsk) toneRequests();
-    // The buffers hold 43 ms. A longer pause (the flash was being written) means samples are gone. The
-    // phase then jumps, so the tone meter begins again.
-    static uint32_t lastMs = 0;
-    const uint32_t ms = millis();
-    if (ms - lastMs > 38)
+    // Samples are gone (the flash was being written, mostly). The phase then jumps, so the tone meter begins again.
+    // v3.72.4 also after a short pause: one of 11 to 38 ms can lose blocks too, and nobody saw that
+    if (hole)
       for (Tone &t : tones)
         if (t.meter.on()) t.meter.start(t.meter.hz(), SAMPLE_RATE);
-    lastMs = ms;
     for (int ch = 0; ch < CHANNELS; ch++) {
       tonemeter::Point p;
       if (tones[ch].meter.on())
@@ -228,12 +250,27 @@ static void captureTask(void *) {
         sample(ch, fastCounters[ch], x);
         sample(ch, quickCounters[ch], x);
       }
+    watch.worked((uint32_t)(esp_timer_get_time() - beganUs));
+    if (watch.report().windows != windows) {  // every 2 seconds
+      windows = watch.report().windows;
+      stackLeft = uxTaskGetStackHighWaterMark(nullptr);
+      xSemaphoreTake(mtx, portMAX_DELAY);
+      shown = watch.report();
+      xSemaphoreGive(mtx);
+    }
   }
 }
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  problems = xQueueCreate(12, sizeof(rxhealth::Event));
+  // v3.59.1: six rings of 4 KB. They are written once per period, so the slower PSRAM is fine
+  struct Rings { float ring[3 * CHANNELS][MAXP]; };
+  Rings &r = inPsram<Rings>();
   for (int ch = 0; ch < CHANNELS; ch++) {
+    counters[ch].periods = r.ring[3 * ch];
+    fastCounters[ch].periods = r.ring[3 * ch + 1];
+    quickCounters[ch].periods = r.ring[3 * ch + 2];
     counters[ch].out = last;
     fastCounters[ch].out = lastFast;
     fastCounters[ch].gate = FAST_GATE;
@@ -254,7 +291,7 @@ bool begin() {
   cfg.dma_buf_count = 8;
   cfg.dma_buf_len = CHUNK;
   cfg.mclk_multiple = I2S_MCLK_MULTIPLE_256;  // SCKI 12.288 MHz
-  if (i2s_driver_install(PORT, &cfg, 0, nullptr) != ESP_OK) return false;
+  if (i2s_driver_install(PORT, &cfg, 32, &events) != ESP_OK) return false;
   i2s_pin_config_t pins = {};
   pins.mck_io_num = PIN_I2S_MCLK;
   pins.bck_io_num = PIN_I2S_BCK;
@@ -266,6 +303,16 @@ bool begin() {
   xTaskCreatePinnedToCore(captureTask, "freq", 4096, nullptr, 5, nullptr, 0);
   return true;
 }
+
+bool nextProblem(rxhealth::Event &e) { return problems && xQueueReceive(problems, &e, 0) == pdTRUE; }
+
+rxhealth::Report health() {
+  xSemaphoreTake(mtx, portMAX_DELAY);
+  const rxhealth::Report r = shown;
+  xSemaphoreGive(mtx);
+  return r;
+}
+uint32_t stackFree() { return stackLeft; }
 
 Reading latest(int ch) {
   xSemaphoreTake(mtx, portMAX_DELAY);

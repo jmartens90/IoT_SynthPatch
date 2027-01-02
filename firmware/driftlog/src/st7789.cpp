@@ -1,5 +1,9 @@
 #include "st7789.h"
 
+#include <array>
+
+#include "psram_alloc.h"
+
 #include "pins.h"
 #include "tftbus.h"
 
@@ -84,7 +88,9 @@ void St7789::setFlip(bool flip) {
 
 void St7789::push(const Canvas &c, bool all) {
   if (!started_ || !c.ok()) return;
-  static uint8_t buf[Canvas::W * STRIP * 2];  // one strip, in the byte order the ST7789 wants
+  using Strip = std::array<uint8_t, Canvas::W * STRIP * 2>;
+  static Strip &strip = inPsram<Strip>();  // one strip, in the byte order the ST7789 wants (v3.60.2 in the PSRAM)
+  uint8_t *const buf = strip.data();
   for (int s = 0; s < NSTRIPS; s++) {
     const uint16_t *p = c.pixels() + s * STRIP * Canvas::W;
     // FNV-1a hash of the strip: if it is the same as last time, the strip didn't change.
@@ -101,7 +107,7 @@ void St7789::push(const Canvas &c, bool all) {
     tftbus::spi().beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE0));
     digitalWrite(PIN_TFT_CS, LOW);
     window(0, s * STRIP, Canvas::W, STRIP);
-    data(buf, sizeof(buf));
+    data(buf, strip.size());
     digitalWrite(PIN_TFT_CS, HIGH);
     tftbus::spi().endTransaction();
     strips_++;

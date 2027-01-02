@@ -22,6 +22,21 @@ int main() {
   check(k.pos() > 47.9 && k.pos() < 48.1, "internal 120 BPM: 48 ticks in 1 s");
   check(k.count(24) == 2 || k.count(24) == 1, "two quarter notes");
 
+  {  // v3.60.1: the split position gives the same answers as the exact division, also after hours
+    TempoClock x;
+    x.setBpm(133);
+    int off = 0;
+    for (int i = 0; i < 400000; i++) {
+      x.tick(i % 7 ? 0.001f : 0.049f, i, false);
+      for (int d : {2, 3, 6, 8, 24, 96, 1536}) {
+        const double in = std::fmod(x.pos(), (double)d);
+        if (std::fabs(in - d * 0.5) > 1e-3 && x.pulse(d) != (in < d * 0.5)) off++;
+        if (x.count(d) != (uint32_t)(x.pos() / d) || std::fabs(x.phase(d) - in / d) > 3e-4 || x.phase(d) >= 1) off++;
+      }
+    }
+    check(!off && x.pos() > 150000, "pulse, count and phase after an hour");
+  }
+
   // MIDI at 140 BPM: one clock byte every 60000 / (140 * 24) = 17.857 ms
   TempoClock m;
   m.setBpm(90);

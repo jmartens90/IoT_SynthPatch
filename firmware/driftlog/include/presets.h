@@ -14,7 +14,7 @@
 //   gate:     0..7 GATE 1..8, 8 MIDI voice 1, 9 MIDI voice 2, 10 MIDI any, 11 Clock, 12 Sequencer 1, 13 Sequencer 2,
 //             14 V/oct A, 15 V/oct B (= whatever plays that jack), 72 / 73 MIDI voice 3 / 4
 //   div:      2 1/1, 5 1/2, 8 1/4, 11 1/8, 13 1/8T, 14 1/16, 15 1/16T, 16 1/32 (0 = 4 bars, 1 = 2 bars)
-//   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer, 4 Samples
+//   voct:     0 Drift hold, 1 MIDI voice 1, 2 MIDI voice 2, 3 Sequencer, 4 Nothing
 //   btn/gate func: 10 Select its CV, 11 Trigger only (all: BTN_FUNC_NAMES)   pad trig: like gate, 42..49 = CV 1..8 high
 //   shape:    0 Sine, 1 Triangle, 2 Saw, 3 Square
 // CV1, CV2, CV5, CV6 are 0..10 V; CV3, CV4, CV7, CV8 are -5..+5 V.
@@ -189,9 +189,9 @@ constexpr Style STYLES[] = {
       {"CV 5", "filter cutoff"},
       {"CV 6, 7, 8", "open"},
       {"Gates, buttons", "open"}}},
-    {"Mono + drums", "One oscillator for the notes, and the drum samples next to it.",
+    {"Mono + drums", "One oscillator for the notes, and the drum sequencer that gives gates to a drum module.",
      {{"V/oct A", "oscillator, 1V/oct"},
-      {"V/oct B", "mixer (the samples)"},
+      {"V/oct B", "open"},
       {"CV 1", "VCA (envelope)"},
       {"Gates 1-8", "triggers for drums 1-8"},
       {"CV 2 - 8", "open"},

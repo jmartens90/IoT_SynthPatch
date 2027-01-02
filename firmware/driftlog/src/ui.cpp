@@ -1,4 +1,6 @@
+#include "brand.h"
 #include "ui.h"
+#include "joins.h"
 
 #include "patchio.h"  // cleanName
 #include "presets.h"
@@ -151,9 +153,17 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
   c.clear(col::BG);
   Ui::titleBar(c, title_, l);
   int y = Ui::TITLE_H + 2;
+  if (view_) c.writeDown = &view_->texts;
   y += header(c, l, y);
+  c.writeDown = nullptr;
 
   auto v = visibleItems();
+  if (view_) {
+    view_->title = title_;
+    view_->top = Ui::TITLE_H + 2;
+    view_->height = y - view_->top;
+    for (Item *it : v) view_->lines.push_back({it->label(), it->value(), it->editable()});
+  }
   if (sel_ >= (int)v.size()) sel_ = v.empty() ? 0 : (int)v.size() - 1;
   const int rowH = 22, rows = (Canvas::H - y) / rowH;
   // Scroll so the cursor is always on screen.
@@ -175,7 +185,7 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
     int vx = Canvas::W - 10;
     if (selected && editing_) {  // the value being changed sits in a blue box
       c.fillRect(vx - vw - 6, ry + 1, vw + 12, rowH - 2, col::EDIT);
-      c.text(vx, ry + 3, val, col::BLACK, Font::Small, Align::Right);
+      c.text(vx, ry + 3, val, col::INK, Font::Small, Align::Right);
     } else {
       c.text(vx, ry + 3, val, it->valueColour(), Font::Small, Align::Right);
     }
@@ -186,6 +196,26 @@ void MenuPage::draw(Canvas &c, const UiLive &l, Ui &) {
     int h = (Canvas::H - y) * rows / (int)v.size();
     int sy = y + (Canvas::H - y - h) * top_ / std::max(1, (int)v.size() - rows);
     c.fillRect(Canvas::W - 3, sy, 3, h, col::LINE);
+  }
+}
+
+void MenuPage::drawFor(Canvas &c, const UiLive &l, Ui &ui, ToolView &v) {
+  v = ToolView{};
+  view_ = &v;
+  draw(c, l, ui);
+  view_ = nullptr;
+}
+// The app says which line by its name: the lines may have moved since it looked
+void MenuPage::use(Ui &ui, const std::string &label, int d) {
+  for (Item *it : visibleItems()) {
+    if (it->label() != label) continue;
+    if (!d) {
+      if (!it->editable()) it->press(ui);
+    } else if (it->editable()) {
+      it->change(d);
+      ui.changed();
+    }
+    return;
   }
 }
 
@@ -223,34 +253,331 @@ static std::string jackSourceName(const ExtraCfg &x) {
   switch ((JackKind)x.jackKind) {
     case JackKind::Gate: return TRIG_NAMES[x.jackSrc % TRIG_COUNT];
     case JackKind::Value: return MOD_SRC_NAMES[x.jackSrc % (int)ModSrc::COUNT];
-    case JackKind::Samples: return "samples";
+    case JackKind::Unused: return "nothing";
     case JackKind::VoctCopy: return x.jackSrc & 1 ? "copy of V/oct B" : "copy of V/oct A";
     default: return "";
   }
 }
 
+static const char *shortFunc(BtnFunc f) {
+  static const char *const N[] = {"mute", "gate", "latch", "reset", "run", "tap", "trsp", "next", "prev", "trsp", "view", "trig", "drum", "rec", "bank+", "bank-"};
+  static_assert(sizeof(N) / sizeof(N[0]) == (int)BtnFunc::COUNT, "a short name per function");
+  return N[(int)f % (int)BtnFunc::COUNT];
+}
+// The modules, jacks and drums that a trigger works on: "Envelope CV 1, Envelope CV 5"
+static std::string listeners(Settings &s, uint8_t trig) {
+  std::string r;
+  auto more = [&](const std::string &t) { r += (r.empty() ? "" : ", ") + t; };
+  for (int m = 0; m < NUM_MODULES; m++) {
+    bool yes = false;
+    for (int in : {joins::inTrig(m), joins::inB(m), joins::inRetrig(m)}) {
+      yes |= joins::first(s, in) == trig && joins::takes(s, in, trig);
+      for (const JoinCfg &j : s.join) yes |= j.to == in + 1 && j.src == trig;
+    }
+    if (!yes) continue;
+    std::string name = OUT_MODE_NAMES[(int)s.module(m).mode];
+    for (int j = 0; j < NUM_OUT; j++)
+      if (!s.extra[j].jackKind && jackModule(s.port[j].jackMod) == m) {
+        name += " CV " + std::to_string(j + 1);
+        break;
+      }
+    more(name);
+  }
+  for (int j = 0; j < NUM_OUT; j++)
+    if (s.extra[j].jackKind == (uint8_t)JackKind::Gate && s.extra[j].jackSrc == trig) more("CV " + std::to_string(j + 1));
+  return r;
+}
+// What a button or a gate input does, in words. n = 0..7
+static std::string funcText(BtnFunc f, int n) {
+  const std::string nr = std::to_string(n + 1);
+  return f == BtnFunc::DrumPad ? "Plays drum " + nr : f == BtnFunc::Mute ? "Mutes CV " + nr
+       : f == BtnFunc::Select ? "Shows CV " + nr : std::string(BTN_FUNC_NAMES[(int)f % (int)BtnFunc::COUNT]);
+}
+
+// ---------------------------------------------------------------- jacks and buttons (v3.66)
+// Back on a CV opens it with only the gate and the button that belong to that CV (v3.67), on V/oct
+// with only that jack. From Live, or from the menu, it shows the whole panel. Turn = the next one, push = change it. While you choose, nothing happens to the sound: the new
+// function starts when you push again. A press on a panel button brings the cursor to that button.
+class PanelPage : public Page {
+ public:
+  enum { CV = 0, VOCT = NUM_OUT, GATE = VOCT + 2, BUTTON = GATE + NUM_OUT, ITEMS = BUTTON + NUM_OUT };
+  std::string title() const override { return "Jacks and buttons"; }
+  void select(int k) { sel_ = k < 0 || k >= ITEMS ? 0 : k; }
+  // jack 0..7 = only GATE and button n, 8 / 9 = only V/oct A / B, -1 = all
+  void only(int jack) {
+    only_ = jack;
+    sel_ = jack < 0 ? 0 : jack < VOCT ? GATE + jack : jack;
+  }
+  int onlyJack() const { return only_; }
+  bool editing() const { return edit_; }
+  void enter(Ui &) override { edit_ = 0, first_ = true; }
+  void turn(int d, Ui &ui) override {
+    if (!edit_) {
+      if (only_ < 0) sel_ = std::min(ITEMS - 1, std::max(0, sel_ + d));
+      else if (only_ < VOCT) sel_ = (d > 0 ? BUTTON : GATE) + only_;
+      return;
+    }
+    if (edit_ == 2) {  // how far a Transpose goes
+      semis_ = std::min(24, std::max(-24, semis_ + d));
+      return;
+    }
+    const int n = sel_ < GATE ? (int)VoctFunc::COUNT : (int)BtnFunc::COUNT;
+    draft_ = ((draft_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    Settings &s = ui.settings();
+    if (sel_ < VOCT) return ui.push(ui.outputPage(cvPage(s, sel_)));  // the mode is its first line
+    if (!edit_) {
+      draft_ = sel_ < GATE ? (int)s.voct[sel_ - VOCT] : (int)cfg(s).func;
+      edit_ = 1;
+      return;
+    }
+    if (sel_ < GATE) s.voct[sel_ - VOCT] = (VoctFunc)draft_;
+    else {
+      ButtonCfg &b = cfg(s);
+      const BtnFunc f = (BtnFunc)draft_;
+      if (edit_ == 1 && (f == BtnFunc::Transpose || f == BtnFunc::TransposeLatch)) {
+        semis_ = b.semis;
+        edit_ = 2;
+        return;
+      }
+      if (edit_ == 2) b.semis = (int8_t)semis_;
+      b.func = f;
+    }
+    edit_ = 0;
+    ui.changed();
+  }
+  bool back(Ui &) override {
+    if (!edit_) return false;
+    edit_ = 0;  // cancel: nothing was changed yet
+    return true;
+  }
+
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    Settings &s = ui.settings();
+    // (not on the first frame: a button that is already on wasn't pressed just now)
+    if (!edit_ && !first_)
+      for (int n = 0; n < NUM_OUT; n++)
+        if (((l.buttons & ~was_) >> n & 1) && (only_ < 0 || only_ == n)) sel_ = BUTTON + n;
+    was_ = l.buttons, first_ = false;
+
+    c.clear(col::BG);
+    if (only_ >= 0) return drawOne(c, l, s);
+    Ui::titleBar(c, title(), l);
+    static constexpr int X = 34, W = 36, VX = 46, VW = 136, Y_CV = 32, Y_VOCT = 72, Y_GATE = 99, Y_BTN = 137;
+    c.text(2, Y_CV + 1, "CV", col::DIM), c.text(2, Y_VOCT + 1, "V/oct", col::DIM);
+    c.text(2, Y_GATE + 1, "Gate", col::DIM), c.text(2, Y_BTN + 1, "Btn", col::DIM);
+    auto frame = [&](int k, int x, int y, int w) {
+      const uint16_t fc = edit_ ? col::EDIT : col::TEXT;
+      if (sel_ == k) c.rect(x - 1, y - 1, w + 2, 20, fc), c.rect(x - 2, y - 2, w + 4, 22, fc);
+    };
+    auto cell = [&](int k, int n, int y, bool on, uint16_t colour, const std::string &f, uint16_t fc) {
+      const int x = X + n * W, w = W - 4;
+      if (on) c.fillRect(x, y, w, 18, colour);
+      else c.rect(x, y, w, 18, col::LINE);
+      frame(k, x, y, w);
+      c.text(x + w / 2, y + 1, std::to_string(n + 1), on ? col::INK : col::TEXT, Font::Small, Align::Center);
+      c.text(x + w / 2, y + 20, f.substr(0, 4), sel_ == k ? col::TEXT : fc, Font::Small, Align::Center);
+    };
+    for (int n = 0; n < NUM_OUT; n++) {
+      const bool mute = l.mutes >> n & 1;
+      cell(CV + n, n, Y_CV, false, col::ACCENT, mute ? "mute" : cvShort(s, n), mute ? col::BAD : col::DIM);
+      const BtnFunc g = s.gateFn[n].func;
+      cell(GATE + n, n, Y_GATE, l.gates >> n & 1, col::GOOD,
+           g == BtnFunc::None && listeners(s, n).empty() ? "-" : shortFunc(g), col::DIM);
+      cell(BUTTON + n, n, Y_BTN, l.buttons >> n & 1, col::EDIT, shortFunc(s.button[n].func), col::DIM);
+    }
+    for (int o = 0; o < 2; o++) {
+      const int x = VX + o * VW, w = VW - 4;
+      c.rect(x, Y_VOCT, w, 18, col::LINE);
+      frame(VOCT + o, x, Y_VOCT, w);
+      c.text(x + 5, Y_VOCT + 1, (o ? "B " : "A ") + std::string(VOCT_FUNC_NAMES[(int)s.voct[o] % (int)VoctFunc::COUNT]),
+             col::TEXT);
+    }
+
+    // below: the one you are on, in full
+    c.hline(0, 176, Canvas::W, col::LINE);
+    std::string name, what, more;
+    if (sel_ < VOCT) {
+      name = "CV " + std::to_string(sel_ + 1), what = cvText(s, sel_, more);
+    } else if (sel_ < GATE) {
+      name = sel_ == VOCT ? "V/oct A" : "V/oct B";
+      what = VOCT_FUNC_NAMES[(edit_ ? draft_ : (int)s.voct[sel_ - VOCT]) % (int)VoctFunc::COUNT];
+    } else {
+      const bool gate = sel_ < BUTTON;
+      const int n = gate ? sel_ - GATE : sel_ - BUTTON;
+      name = (gate ? "Gate " : "Button ") + std::to_string(n + 1);
+      what = funcText(edit_ ? (BtnFunc)draft_ : cfg(s).func, n);
+      const std::string to = listeners(s, gate ? n : TRIG_BTN1 + n);
+      more = to.empty() ? "triggers nothing" : "triggers " + to;
+    }
+    if (edit_ == 2) more = semisText();
+    c.text(4, 182, name + ": ", col::TEXT);
+    c.text(4 + ((int)name.size() + 2) * 8, 182, what, edit_ == 1 ? col::EDIT : col::TEXT);
+    c.text(4, 200, more.substr(0, 39), edit_ == 2 ? col::EDIT : col::DIM);
+    c.text(4, 221, edit_ ? "push = keep   back = cancel" : sel_ < VOCT ? "push = its settings" : "push = change", col::DIM);
+  }
+
+ private:
+  // One CV: its gate and its button, each in a block that lights up while it is on
+  void drawOne(Canvas &c, const UiLive &l, Settings &s) {
+    const bool voct = only_ >= VOCT;
+    const std::string nr = std::to_string(only_ + 1);
+    Ui::titleBar(c, voct ? (only_ == VOCT ? "V/oct A" : "V/oct B") : "CV " + nr, l);
+    auto block = [&](int k, int y, bool on, uint16_t colour, const std::string &name, const std::string &what, const std::string &more) {
+      const bool mine = sel_ == k;
+      c.rect(6, y, Canvas::W - 12, 78, mine ? edit_ ? col::EDIT : col::TEXT : col::LINE);
+      if (mine) c.rect(7, y + 1, Canvas::W - 14, 76, edit_ ? col::EDIT : col::TEXT);
+      if (on) c.fillRect(14, y + 8, 80, 20, colour);
+      c.text(20, y + 10, name, on ? col::INK : col::DIM);
+      c.text(20, y + 33, what, mine && edit_ == 1 ? col::EDIT : col::TEXT);
+      c.text(20, y + 54, more.substr(0, 35), mine && edit_ == 2 ? col::EDIT : col::DIM);
+    };
+    if (voct) {
+      const int f = edit_ ? draft_ : (int)s.voct[only_ - VOCT];
+      block(only_, 36, false, col::GOOD, "plays", VOCT_FUNC_NAMES[f % (int)VoctFunc::COUNT], "");
+    } else
+      for (int b = 0; b < 2; b++) {
+        const int k = (b ? BUTTON : GATE) + only_;
+        const ButtonCfg &g = b ? s.button[only_] : s.gateFn[only_];
+        const bool mine = sel_ == k;
+        const std::string to = listeners(s, b ? TRIG_BTN1 + only_ : only_);
+        block(k, b ? 122 : 36, (b ? l.buttons : l.gates) >> only_ & 1, b ? col::EDIT : col::GOOD, (b ? "Button " : "Gate ") + nr,
+              funcText(mine && edit_ ? (BtnFunc)draft_ : g.func, only_),
+              mine && edit_ == 2 ? semisText() : to.empty() ? "triggers nothing" : "triggers " + to);
+      }
+    c.text(8, 214, edit_ ? "push = keep   back = cancel" : "push = change", col::DIM);
+  }
+  std::string semisText() const {
+    return "how far: " + std::string(semis_ > 0 ? "+" : "") + std::to_string(semis_) + " semitones";
+  }
+  int only_ = -1;
+  ButtonCfg &cfg(Settings &s) const { return sel_ < BUTTON ? s.gateFn[sel_ - GATE] : s.button[sel_ - BUTTON]; }
+  // The module that a CV jack plays (-1 = none), and the settings page that goes with the jack
+  static int moduleOn(const Settings &s, int jack) {
+    return s.extra[jack].jackKind ? -1 : jackModule(s.port[jack].jackMod);
+  }
+  static int cvPage(const Settings &s, int jack) {
+    const int m = moduleOn(s, jack);
+    return m < 0 ? jack : m;
+  }
+  static std::string cvShort(const Settings &s, int jack) {
+    const ExtraCfg &x = s.extra[jack];
+    for (int d = 0; d < NUM_PADS; d++)
+      if (drumJack(s, d) == jack) return "dr" + std::to_string(d + 1);
+    if (x.jackKind) return (JackKind)x.jackKind == JackKind::Gate ? "gate" : (JackKind)x.jackKind == JackKind::Unused ? "-" : "val";
+    const int m = moduleOn(s, jack);
+    return m < 0 || s.module(m).mode == OutMode::Off ? "-" : OUT_MODE_SHORT[(int)s.module(m).mode];
+  }
+  static std::string cvText(Settings &s, int jack, std::string &more) {
+    if (s.extra[jack].jackKind) return jackSourceName(s.extra[jack]);
+    const int m = moduleOn(s, jack);
+    if (m < 0) return "nothing";
+    const OutCfg &o = s.module(m);
+    if (m != jack) more = "from module " + std::to_string(m + 1);
+    if (usesTrigger(o.mode)) more += (more.empty() ? "" : ", ") + std::string("started by ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
+    return OUT_MODE_NAMES[(int)o.mode];
+  }
+  int sel_ = 0;
+  int edit_ = 0;       // 0 = no, 1 = choosing the function, 2 = the interval of a Transpose
+  int draft_ = 0, semis_ = 12;
+  uint8_t was_ = 0;    // the buttons in the last frame
+  bool first_ = true;
+};
+
+// ---------------------------------------------------------------- the drum grid (v3.65, a page of its own since v3.67)
+// Menu > Sequencers > Drum grid. A row per drum, a column per step. Turn = step, push = a hit on or
+// off, hold = the next drum. The jacks and the recording are on the next line of that menu.
+class DrumGridPage : public Page {
+ public:
+  std::string title() const override { return "Drum grid"; }
+  void turn(int d, Ui &ui) override {
+    const int n = drumLen(ui);
+    step_ = ((step_ + d) % n + n) % n;
+  }
+  void press(Ui &ui) override {
+    Settings &s = ui.settings();
+    if (step_ >= drumLen(ui)) step_ = 0;
+    uint8_t &b = patHits(s, pattern(s))[lane_][step_ >> 3];
+    b ^= 1 << (step_ & 7);
+    if (b >> (step_ & 7) & 1) s.drum.on = 1;  // the first hit starts the drum sequencer
+    ui.changed();
+  }
+  bool longPress(Ui &) override {
+    lane_ = (lane_ + 1) % NUM_PADS;
+    return true;
+  }
+  void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    Settings &s = ui.settings();
+    playing_ = l.drumStep >= 0 ? l.drumPat : -1;
+    c.clear(col::BG);
+    const int p = pattern(s), len = patSteps(s, p) < 1 ? 1 : patSteps(s, p);
+    const auto &hit = patHits(s, p);
+    if (step_ >= len) step_ = 0;  // another pattern, and a shorter one
+    // 16 steps fit on the screen: the ones around the cursor
+    const int first = step_ / 16 * 16;
+    std::string head = "DRUMS  pattern " + std::to_string(p + 1);
+    if (len > 16) head += "  steps " + std::to_string(first + 1) + "-" + std::to_string(std::min(len, first + 16));
+    c.text(8, 22, head, col::TEXT);
+    const char *state = !s.drum.on ? "off" : l.clockRunning ? "plays" : "stopped";
+    c.text(Canvas::W - 8, 22, state, s.drum.on && l.clockRunning ? col::GOOD : col::DIM, Font::Small, Align::Right);
+    const int x0 = 44, y0 = 42, w = 17, h = 18;
+    for (int d = 0; d < NUM_PADS; d++) {
+      const int y = y0 + d * h, jack = drumJack(s, d);
+      const bool on = l.drumOut >> d & 1, mine = d == lane_;
+      if (on) c.fillRect(4, y, 36, h - 2, col::ACCENT);
+      c.text(8, y, std::to_string(d + 1), on ? col::INK : mine ? col::ACCENT : col::TEXT);
+      if (jack >= 0) c.text(20, y, ">" + std::to_string(jack + 1), on ? col::INK : col::DIM);
+      for (int k = 0; k < 16 && first + k < len; k++) {
+        const int at = first + k, x = x0 + k * w;
+        const bool x1 = hit[d][at >> 3] >> (at & 7) & 1, now = at == l.drumStep;
+        if (x1) c.fillRect(x, y, w - 3, h - 3, now ? col::ACCENT : col::TEXT);
+        else c.fillRect(x, y, w - 3, h - 3, now ? col::LINE : k % 4 ? col::PANEL : col::LINE);
+        if (mine && at == step_) c.rect(x - 1, y - 1, w - 1, h - 1, col::EDIT), c.rect(x - 2, y - 2, w + 1, h + 1, col::EDIT);
+      }
+    }
+    c.text(8, 190, "drum " + std::to_string(lane_ + 1) + "  step " + std::to_string(step_ + 1), col::EDIT);
+    if (l.rec) c.text(Canvas::W - 8, 190, recText(l), col::BAD, Font::Small, Align::Right);
+    bool out = false;
+    for (int d = 0; d < NUM_PADS; d++) out |= drumJack(s, d) >= 0 || !listeners(s, TRIG_DSEQ1 + d).empty();
+    c.text(8, 208, out ? "push = on / off   hold = next drum" : "no CV jacks yet: see the Drums menu", out ? col::DIM : col::WARN);
+  }
+
+ private:
+  int lane_ = 0, step_ = 0;  // the drum and the step that the encoder is on
+  int playing_ = -1;          // the pattern that plays, -1 = it stands still
+  int pattern(const Settings &s) const { return playing_ >= 0 ? playing_ : s.bank.pattern; }
+  int drumLen(Ui &ui) const {
+    const int n = patSteps(ui.settings(), pattern(ui.settings()));
+    return n < 1 ? 1 : n > DRUM_STEPS ? DRUM_STEPS : n;
+  }
+};
+
 class HomePage : public Page {
  public:
   static constexpr int BANK = NUM_OUT + 2;  // v3.29: the patch bank, after the 8 CV outs and 2 V/oct outs
-  static constexpr int ITEMS = BANK + 1;
-  std::string title() const override { return "SYNTHPATCH"; }
+  static constexpr int LIVE = BANK + 1;      // v3.65: what the gates and buttons do now
+  static constexpr int ITEMS = BANK + 2;
+  std::string title() const override { return BRAND_NAME; }
   void turn(int d, Ui &ui) override {
     if (edit_) {  // editing the picture: the encoder changes the highlighted part
-      editTurn(d, ui.settings().out[mod_]);
+      editTurn(d, ui.settings().module(mod_));
       ui.changed();  // heard straight away (saved to flash a few seconds after the last turn)
       return;
     }
-    sel_ += d;
-    sel_ = sel_ < 0 ? 0 : (sel_ > ITEMS - 1 ? ITEMS - 1 : sel_);
+    // From left to right: Live, CV 1..8, V/oct A and B, patches. It stops at both ends (v3.67)
+    const int p = std::min(ITEMS - 1, std::max(0, place() + d));
+    sel_ = p ? p - 1 : LIVE;
   }
   void press(Ui &ui) override {
     if (sel_ == BANK) return ui.push(ui.bankPage());
+    if (sel_ == LIVE) return openPanel(ui);
     if (sel_ < NUM_OUT) {
       // Envelope / LFO: push = edit the picture. Every push moves on to the next part
       // (attack -> decay -> sustain -> release -> done). Back = cancel. Other modes: settings.
       const int m = module(ui);
       if (m < 0) return ui.push(ui.outputPage(sel_));  // nothing plugged in: choose something there
-      OutCfg &o = ui.settings().out[m];
+      OutCfg &o = ui.settings().module(m);
       int parts = editParts(o);
       if (!parts) {
         ui.push(ui.outputPage(m));
@@ -268,12 +595,12 @@ class HomePage : public Page {
     // V/oct: short push = its settings (what it plays decides which page)
     VoctFunc f = ui.settings().voct[sel_ - NUM_OUT];
     ui.push(f == VoctFunc::Drift ? ui.driftPage() : voctSeq(f, sel_ - NUM_OUT) ? ui.seqPage()
-            : f == VoctFunc::Samples ? ui.samplesPage()
             : voctModule(f) >= 0     ? ui.outputPage(voctModule(f)) : ui.midiPage());
   }
   // V/oct: long push = recenter. Measure the note that sounds now once and shift this jack so
   // it sits exactly on the nearest semitone (also under MIDI / the sequencer).
   bool longPress(Ui &ui) override {
+    if (sel_ == LIVE) return false;
     if (sel_ == BANK) {  // v3.43
       ui.push(ui.savePage());
       return true;
@@ -284,7 +611,6 @@ class HomePage : public Page {
       ui.push(ui.outputPage(m < 0 ? sel_ : m));
       return true;
     }
-    if (ui.settings().voct[sel_ - NUM_OUT] == patch::VoctFunc::Samples) return false;  // no pitch
     msg_ = ui.host().voctRecenter(sel_ - NUM_OUT) ? "recentered" : "no signal: can't measure";
     msgFrames_ = 50;  // ~2 s
     return true;
@@ -293,16 +619,20 @@ class HomePage : public Page {
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
 
     c.clear(col::BG);
-    // Position dots along the top: which of the 11 you are looking at.
+    // Position dots along the top: which page you are looking at.
     if (noteFrames_ > 0) {  // the patch that was just opened
       noteFrames_--;
       c.text(8, 4, note_, col::ACCENT, Font::Small);
     } else
-      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == sel_ ? 4 : 2, k == sel_ ? col::ACCENT : col::LINE);
+      for (int k = 0; k < ITEMS; k++) c.fillCircle(12 + k * 14, 12, k == place() ? 4 : 2, k == place() ? col::ACCENT : col::LINE);
     if (l.rec || l.noteRec) c.text(Canvas::W - 8, 4, recText(l), col::BAD, Font::Small, Align::Right);  // instead of the time
     else if (!l.clock.empty()) c.text(Canvas::W - 8, 4, l.clock, col::DIM, Font::Small, Align::Right);
 
-    if (sel_ < NUM_OUT) drawCv(c, l, ui.settings(), module(ui));
+    rec_ = l.rec, noteRec_ = l.noteRec;
+    if (sel_ < NUM_OUT) {
+      drawCv(c, l, ui.settings(), module(ui));
+      lights(c, l);
+    } else if (sel_ == LIVE) drawLive(c, l, ui.settings());
     else if (sel_ == BANK) {
       std::string a = ui.host().patchActive();
       c.text(10, 30, "PATCHES", col::TEXT, Font::Big);
@@ -314,15 +644,15 @@ class HomePage : public Page {
     else {
       int o = sel_ - NUM_OUT;
       drawVoct(c, l, ui.settings(), o);
+      lights(c, l);
       // The recenter offset, and how to set it
       float off = l.drift[o].offsetV * 1200.0f;
-      if (ui.settings().voct[o] != patch::VoctFunc::Samples)  // samples have no pitch to recenter
-        c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"),
-               col::DIM, Font::Small);
+      c.text(10, 205, std::fabs(off) >= 0.05f ? fmt("offset %+.1f ct", off) : std::string("hold push = recenter"), col::DIM,
+             Font::Small);
     }
     if (msgFrames_ > 0) {
       msgFrames_--;
-      c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
+      if (sel_ < BANK) c.text(Canvas::W - 10, 205, msg_, col::ACCENT, Font::Small, Align::Right);
     }
   }
 
@@ -331,16 +661,19 @@ class HomePage : public Page {
     note_ = note;
     noteFrames_ = note.empty() ? 0 : 50;  // ~2 s
     edit_ = 0;
+    if (sel_ == LIVE && note.empty()) return;  // v3.66: a button (no note), and Live shows the buttons: stay there
     sel_ = cv < 0 ? 0 : cv > NUM_OUT - 1 ? NUM_OUT - 1 : cv;
   }
   // Back while editing = cancel: the output goes back to how it was before the first push.
-  // v3.43: else it opens the settings of this CV; back on that page returns here.
   bool back(Ui &ui) override {
     if (!edit_) {
-      if (sel_ != BANK) ui.push(ui.recordPage());  // v3.44: record what you play
+      // While something records, Back is still about that. Else (v3.67): the gate and the button of this CV
+      if (rec_) ui.host().drumRecord();
+      else if (noteRec_) ui.push(ui.recordPage());
+      else if (sel_ != BANK) openPanel(ui);
       return true;
     }
-    ui.settings().out[mod_] = backup_;
+    ui.settings().module(mod_) = backup_;
     ui.changed();
     edit_ = 0;
     msg_ = "cancelled";
@@ -349,16 +682,77 @@ class HomePage : public Page {
   }
 
  private:
+  bool rec_ = false, noteRec_ = false;  // the drums / a sequencer record now
+  int place() const { return sel_ == LIVE ? 0 : sel_ + 1; }  // counted from the left
+  // On CV n: only GATE n and button n. On a V/oct jack: only that one. On Live: all of them, and it
+  // starts at the gate or button that came last.
+  void openPanel(Ui &ui) {
+    auto *p = static_cast<PanelPage *>(ui.panelPage());
+    p->only(sel_ < BANK ? sel_ : -1);
+    if (sel_ == LIVE && last_ >= 0) p->select(PanelPage::GATE + last_);
+    ui.push(p);
+  }
   // The module that the selected jack plays, -1 = nothing. v3.28.2: normally that is module n on
   // jack n, but a cable on the web page can change it, and this page then still showed (and
   // edited) module n while another one came out of the jack.
   int module(Ui &ui) const {
     if (ui.settings().extra[sel_].jackKind) return -1;  // v3.38: a source straight to the jack
-    const uint8_t m = ui.settings().port[sel_].jackMod;
-    return m < NUM_OUT ? m : -1;
+    return jackModule(ui.settings().port[sel_].jackMod);
   }
   std::string note_;
   int noteFrames_ = 0;
+  // ---- v3.65 live: the panel as it is now. CV n, GATE n and button n are one column
+  uint8_t gatesWas_ = 0, buttonsWas_ = 0;
+  int last_ = -1;  // what came last: 0..7 a gate, 8..15 a button
+  void drawLive(Canvas &c, const UiLive &l, Settings &s) {
+    for (int n = 0; n < NUM_OUT; n++) {
+      if ((l.gates & ~gatesWas_) >> n & 1) last_ = n;
+      if ((l.buttons & ~buttonsWas_) >> n & 1) last_ = 8 + n;
+    }
+    gatesWas_ = l.gates, buttonsWas_ = l.buttons;
+    const int w = Canvas::W / 8;
+    c.text(4, 22, "CV out", col::DIM);
+    c.text(4, 80, "Gate in", col::DIM);
+    c.text(4, 138, "Buttons", col::DIM);
+    auto cell = [&](int n, int y, bool on, uint16_t colour, const char *f) {
+      const int x = n * w + 2;
+      if (on) c.fillRect(x, y, w - 4, 20, colour);
+      else c.rect(x, y, w - 4, 20, col::LINE);
+      c.text(x + (w - 4) / 2, y + 2, std::to_string(n + 1), on ? col::INK : col::TEXT, Font::Small, Align::Center);
+      if (f) c.text(x + (w - 4) / 2, y + 21, std::string(f).substr(0, 4), on ? colour : col::DIM, Font::Small, Align::Center);
+    };
+    for (int n = 0; n < NUM_OUT; n++) {
+      // the voltage as a bar, from 0 V up or down
+      const int x = n * w + 2, y = 40, h = 36;
+      const float lo = outMin(n), hi = outMax(n);
+      auto yOf = [&](float v) { return y + h - 2 - (int)((std::min(hi, std::max(lo, v)) - lo) / (hi - lo) * (h - 3)); };
+      const int a = yOf(0), b = yOf(l.cv[n]);
+      c.rect(x, y, w - 4, h, col::LINE);
+      c.fillRect(x + 2, std::min(a, b), w - 8, std::abs(a - b) + 1, l.mutes >> n & 1 ? col::DIM : col::ACCENT);
+      const BtnFunc g = s.gateFn[n].func;
+      cell(n, 97, l.gates >> n & 1, col::GOOD, g == BtnFunc::None && listeners(s, n).empty() ? "-" : shortFunc(g));
+      cell(n, 155, l.buttons >> n & 1, col::EDIT, shortFunc(s.button[n].func));
+    }
+    if (last_ < 0) {
+      c.text(4, 204, "press a button to see what it does", col::DIM);
+      c.text(4, 222, "push = change what they do", col::DIM);
+      return;
+    }
+    const bool isGate = last_ < 8;
+    const int n = last_ & 7;
+    const BtnFunc f = isGate ? s.gateFn[n].func : s.button[n].func;
+    c.text(4, 204, (isGate ? "Gate " : "Button ") + std::to_string(n + 1) + ": " + funcText(f, n), col::TEXT);
+    const std::string to = listeners(s, isGate ? n : TRIG_BTN1 + n);
+    c.text(4, 222, to.empty() ? std::string("push = change what they do") : ("triggers " + to).substr(0, 39), to.empty() ? col::DIM : col::ACCENT);
+  }
+  // On the pages of the outputs: gate 1..8 above button 1..8, as two rows of small lights at the bottom
+  static void lights(Canvas &c, const UiLive &l) {
+    for (int n = 0; n < NUM_OUT; n++) {
+      const int x = n * (Canvas::W / 8) + 4;
+      c.fillRect(x, 228, 32, 4, l.gates >> n & 1 ? col::GOOD : col::PANEL);
+      c.fillRect(x, 234, 32, 4, l.buttons >> n & 1 ? col::EDIT : col::PANEL);
+    }
+  }
   // ---- the picture editor
   // Envelope: 1 attack, 2 decay, 3 sustain, 4 release. LFO: 1 rate (note length when synced),
   // 2 depth, 3 shape. 0 = this mode has nothing to edit in the picture.
@@ -398,8 +792,8 @@ class HomePage : public Page {
   void drawCv(Canvas &c, const UiLive &l, const patch::Settings &s, int m) {
     static const OutCfg nothing = [] { OutCfg o; o.mode = OutMode::Off; return o; }();
     const int i = sel_;
-    const OutCfg &o = m < 0 ? nothing : s.out[m];
-    const RhythmCfg &r = s.rhythm[m < 0 ? i : m];
+    const OutCfg &o = m < 0 ? nothing : s.module(m);
+    const RhythmCfg &r = s.rhythmOf(m < 0 ? i : m);
     const uint8_t jo = s.port[i].jackOut;
     if (!edit_ && (m != i || jo)) {
       static const char *OUTS[] = {"", " inverted", " EOR", " EOC"};
@@ -412,6 +806,7 @@ class HomePage : public Page {
     c.text(Canvas::W - 10, 30, muted ? std::string("MUTE") : std::string(OUT_MODE_NAMES[(int)o.mode]),
            muted ? col::BAD : mc, Font::Small, Align::Right);
     const int x0 = 12, y0 = 66, w = Canvas::W - 24, h = 92;  // the picture
+    static constexpr int CURVE = 3;  // how thick the wave or envelope is, in pixels (v3.56.1)
     c.rect(x0 - 2, y0 - 2, w + 4, h + 4, col::LINE);
     bool trig = m >= 0 && (l.trig >> m) & 1;
     const float v = l.cv[i];
@@ -432,10 +827,7 @@ class HomePage : public Page {
           default: s = ph < 0.5f ? 1 : -1; break;
         }
         int y = yOf(std::min(hi, std::max(lo, mid + o.offset + o.depth * s)));
-        if (py >= 0) {
-          c.line(x0 + x - 1, py, x0 + x, y, wc);
-          if (edit_ >= 2) c.line(x0 + x - 1, py + 1, x0 + x, y + 1, wc);  // twice as thick while edited
-        }
+        if (py >= 0) c.line(x0 + x - 1, py, x0 + x, y, wc, edit_ >= 2 ? CURVE + 1 : CURVE);
         py = y;
       }
       // The number: its rate, or the value being edited
@@ -468,16 +860,12 @@ class HomePage : public Page {
       auto seg = [&](int part, int ax, int ay, int bx, int by) {
         bool on = edit_ == part;
         uint16_t sc = edit_ == 0 ? mc : on ? col::ACCENT : col::LINE;
-        c.line(ax, ay, bx, by, sc);
-        if (on) {
-          c.line(ax, ay - 1, bx, by - 1, sc);
-          c.line(ax + 1, ay, bx + 1, by, sc);
-        }
+        c.line(ax, ay, bx, by, sc, on ? CURVE + 1 : CURVE);
       };
       seg(1, x0, yOf(0), xa, yOf(peak));
       // v3.43: the natural curve in 8 short lines, fast first and then slower
       auto fall = [&](int part, int ax, int ay, int bx, int by) {
-        if (!s.envCurve[m < 0 ? i : m]) return seg(part, ax, ay, bx, by);
+        if (!s.curveOf(m < 0 ? i : m)) return seg(part, ax, ay, bx, by);
         int px = ax, py = ay;
         for (int k = 1; k <= 8; k++) {
           const int nx = ax + (bx - ax) * k / 8, ny = k == 8 ? by : by + (int)((ay - by) * std::exp(-0.575f * k));
@@ -537,7 +925,7 @@ class HomePage : public Page {
       dot(c, x0 + 8, 184, on ? 1 : 0);
       std::string ins = std::string("A: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       if (op <= rhythm::Op::Nor) ins += std::string("  B: ") + TRIG_NAMES[r.inB % TRIG_COUNT];
-      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_OUT + 1) + fmt(" > %.1f V", r.level);
+      if (op == rhythm::Op::Compare) ins = std::string("module ") + std::to_string(r.inB % NUM_MODULES + 1) + fmt(" > %.1f V", r.level);
       if (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv) ins += fmt("  %.0f%%", r.chance * 100);
       c.text(x0 + 24, 166, on ? "high" : "low", on ? col::ACCENT : col::TEXT, Font::Big);
       c.text(x0, 210, ins, col::DIM);
@@ -552,11 +940,11 @@ class HomePage : public Page {
       if (o.mode == OutMode::Clock) sub = std::string("every ") + DIV_NAMES[o.div < DIV_COUNT ? o.div : DIV_DEFAULT];
       else if (o.mode == OutMode::MidiPitch) sub = "MIDI voice " + std::to_string(std::max(0, voiceOfTrig(o.trigger)) + 1) + ", 1 V/oct";
       else if (o.mode == OutMode::Quantizer) {
-        const ExtraCfg &x = s.extra[m];
+        const ExtraCfg &x = s.extraOf(m);
         sub = std::string("notes of ") + (x.qscale ? std::string(scale::KEY_NAMES[x.qkey % 12]) + " " + scale::SCALE_NAMES[(x.qscale - 1) % scale::COUNT]
                                                    : std::string("the patch's scale"));
       } else if (o.mode == OutMode::Wobble) {
-        sub = std::string(wobble::TYPE_NAMES[s.extra[m].wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
+        sub = std::string(wobble::TYPE_NAMES[s.extraOf(m).wobble % (int)wobble::Type::COUNT]) + fmt("  %.0f ct", o.depth * 1200) + fmt("  %.2f Hz", o.rate);
       } else if (usesTrigger(o.mode)) sub = std::string("gate: ") + TRIG_NAMES[o.trigger % TRIG_COUNT];
       else if (o.mode == OutMode::SeqPitch) sub = "sequencer note, 1 V/oct";
       if (!sub.empty()) {
@@ -583,25 +971,12 @@ class HomePage : public Page {
       c.text(Canvas::W / 2, 160, "step " + std::to_string(l.seqStep + 1), col::DIM, Font::Small, Align::Center);
       return;
     }
-    if (s.voct[o] == VoctFunc::Samples) {  // v3.23: the pads on this jack, lit while they sound
-      c.text(Canvas::W - 10, 40, "SAMPLES", col::LFO, Font::Small, Align::Right);
-      int row = 0;
-      for (int p = 0; p < NUM_PADS; p++) {
-        const SampleCfg &pc = s.pads[p];
-        const bool dist = s.dist.on && s.dist.pads >> p & 1;  // v3.39: then the out of the distortion counts
-        if (!pc.file[0] || !(padOutMask(dist ? s.dist.out : pc.out) >> o & 1)) continue;
-        bool on = l.padsOn >> p & 1;
-        int y = 74 + row++ * 16;
-        dot(c, 18, y + 7, on ? 1 : 0, col::ACCENT);
-        c.text(32, y, pc.file, on ? col::ACCENT : col::TEXT);
-        c.text(Canvas::W - 10, y, std::string(TRIG_NAMES[pc.trigger % TRIG_COUNT]).substr(0, 14), col::DIM, Font::Small,
-               Align::Right);
-      }
-      if (!row) c.text(Canvas::W / 2, 110, "no samples yet: push", col::DIM, Font::Small, Align::Center);
+    if (s.voct[o] == VoctFunc::Nothing) {
+      c.text(Canvas::W / 2, 110, "nothing", col::DIM, Font::Big, Align::Center);
       return;
     }
     if (const int m = voctModule(s.voct[o]); m >= 0) {  // v3.38
-      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.out[m].mode], modeColour(s.out[m].mode), Font::Small, Align::Right);
+      c.text(Canvas::W - 10, 40, OUT_MODE_NAMES[(int)s.module(m).mode], modeColour(s.module(m).mode), Font::Small, Align::Right);
       c.text(Canvas::W / 2, 110, volts(l.voctV[o]), col::TEXT, Font::Big, Align::Center);
       c.text(Canvas::W / 2, 160, "module " + std::to_string(m + 1), col::DIM, Font::Small, Align::Center);
       return;
@@ -646,15 +1021,24 @@ class HomePage : public Page {
 
 // ---------------------------------------------------------------- one CV output
 // A menu page with a live "scope" of the output above the settings.
+// "Module 1" .. "Module 16": the names of the cables' ends, without the word CV
+static const std::vector<std::string> &moduleNames() {
+  static const std::vector<std::string> v = [] {
+    std::vector<std::string> n;
+    for (int i = 1; i <= NUM_MODULES; i++) n.push_back("Module " + std::to_string(i));
+    return n;
+  }();
+  return v;
+}
 class OutputPage : public MenuPage {
  public:
   // "CV 3" while jack 3 plays this module, else "Module 3": another jack may play it (v3.28.2)
   std::string title() const override {
-    return (jackMod_ == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
+    return (i_ < NUM_OUT && jackModule(jackMod_) == i_ ? "CV" : "Module ") + std::to_string(i_ + 1);
   }
-  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().port[i].jackMod) {
+  OutputPage(Ui &ui, int i) : MenuPage("CV" + std::to_string(i + 1)), i_(i), jackMod_(ui.settings().ports(i).jackMod) {
     Settings &s = ui.settings();
-    OutCfg *o = &s.out[i];  // the lambdas below keep this pointer; the Settings live forever
+    OutCfg *o = &s.module(i);  // the lambdas below keep this pointer; the Settings live forever
     auto is = [o](std::initializer_list<OutMode> ms) {
       return [o, ms = std::vector<OutMode>(ms)]() {
         for (OutMode m : ms)
@@ -666,10 +1050,10 @@ class OutputPage : public MenuPage {
     std::vector<std::string> modes = names(OUT_MODE_NAMES);
     modes.erase(modes.begin() + (int)OutMode::Lfo);  // the old free LFO (patch.h): line 1 is LfoGated, and so on
     add(std::make_unique<Choice>("Mode", modes, [o] { return std::max(0, (int)o->mode - 1); },
-                                 [o, jk = &s.port[i], i](int line) {
+                                 [o, jk = &s.ports(i), i](int line) {
                                    const int v = line ? line + 1 : 0;
                                    // switched on here = you want it on this jack: plug it in again
-                                   if (o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
+                                   if (i < NUM_OUT && o->mode == OutMode::Off && v && jk->jackMod == JACK_NOTHING) jk->jackMod = (uint8_t)i;
                                    // a quantizer follows its input, until you choose a trigger
                                    if ((OutMode)v == OutMode::Quantizer && o->mode != OutMode::Quantizer) o->trigger = TRIG_NONE;
                                    if ((OutMode)v == OutMode::Wobble && o->mode != OutMode::Wobble) {
@@ -677,7 +1061,7 @@ class OutputPage : public MenuPage {
                                    }
                                    changeMode(*o, i, (OutMode)v);
                                  }));
-    ExtraCfg *x = &s.extra[i];  // v3.38
+    ExtraCfg *x = &s.extraOf(i);  // v3.38
     add(std::make_unique<Choice>("Colour", names(noise::TYPE_NAMES), [x] { return (int)x->noise; },
                                  [x](int v) { x->noise = (uint8_t)v; }))->showIf(is({OutMode::Noise}));
     auto wob = is({OutMode::Wobble});  // v3.40
@@ -696,7 +1080,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Key", names(scale::KEY_NAMES), [x] { return (int)x->qkey; },
                                  [x](int v) { x->qkey = (uint8_t)v; }))->showIf([quant, x] { return quant() && x->qscale; });
     // v3.36.1 a logic module: its type and its two inputs right at the top
-    RhythmCfg *r = &s.rhythm[i];
+    RhythmCfg *r = &s.rhythmOf(i);
     auto logicOp = [o, r](std::initializer_list<rhythm::Op> without) {  // shown for every type except these
       return [o, r, w = std::vector<rhythm::Op>(without)] {
         return o->mode == OutMode::Logic && std::find(w.begin(), w.end(), (rhythm::Op)r->op) == w.end();
@@ -770,7 +1154,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Number>("Ratchet", [r] { return (float)r->ratchet; },
                                  [r](float v) { r->ratchet = (uint8_t)v; }, 1, 4, 1, S::Linear, "x", 0))->showIf(rh);
     auto cmp = [o, r] { return o->mode == OutMode::Logic && r->op == (uint8_t)rhythm::Op::Compare; };
-    add(std::make_unique<Choice>("Compare module", names(MODULE_NAMES), [r] { return (int)(r->inB % NUM_OUT); },
+    add(std::make_unique<Choice>("Compare module", moduleNames(), [r] { return (int)(r->inB % NUM_MODULES); },
                                  [r](int v) { r->inB = (uint8_t)v; }))->showIf(cmp);
     add(std::make_unique<Number>("Above", [r] { return r->level; }, [r](float v) { r->level = v; }, -5, 10, 0.1f,
                                  S::Linear, "V", 1))->showIf(cmp);
@@ -782,9 +1166,9 @@ class OutputPage : public MenuPage {
                  (o->mode == OutMode::Logic && (op == rhythm::Op::Bernoulli || op == rhythm::Op::BernoulliInv));
         });
     // v3.14 ports (all of them can also be patched on the web page's Patch cables tab)
-    PortCfg *pc = &s.port[i];
-    ExtraCfg *zx = &s.extra[i];  // v3.42.1
-    uint8_t *cu = &s.envCurve[i];  // v3.43
+    PortCfg *pc = &s.ports(i);
+    ExtraCfg *zx = &s.extraOf(i);  // v3.42.1
+    uint8_t *cu = &s.curveOf(i);  // v3.43
     add(std::make_unique<Choice>("Decay curve", std::vector<std::string>{"straight", "natural"}, [cu] { return (int)*cu; },
                                  [cu](int v) { *cu = (uint8_t)v; }))->showIf(env);
     add(std::make_unique<Choice>("New trigger", std::vector<std::string>{"goes on", "starts at 0"},
@@ -803,6 +1187,7 @@ class OutputPage : public MenuPage {
     add(std::make_unique<Choice>("Output gives", std::vector<std::string>{"Main", "Inverted"},
                                  [x] { return x->output == 1 ? 1 : 0; }, [x](int v) { x->output = (uint8_t)v; }))
         ->showIf([o] { return outputChoices(o->mode) == 0b0011; });
+    if (i >= NUM_OUT) return;  // v3.60: modules 9..16 have no jack of their own
     // The jack plays a module, or a source without a module in between
     add(std::make_unique<Choice>("Jack plays a", names(JACK_KIND_NAMES), [x] { return (int)x->jackKind; },
                                  [x](int v) {
@@ -1130,8 +1515,8 @@ class SeqPage : public MenuPage {
   Settings *set_;
 };
 
-// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Back on the home screen
-// opens it. The recording goes on when you leave the page.
+// v3.44 record what you play on the MIDI keyboard into a bank (noterec.h). Menu > Sequencers >
+// Record MIDI (until v3.65 also Back on the home screen). The recording goes on when you leave the page.
 class RecordPage : public MenuPage {
  public:
   explicit RecordPage(Ui &ui) : MenuPage("Record"), s_(&ui.settings()) {
@@ -1245,11 +1630,12 @@ class Seq2Page : public MenuPage {
   Settings *set_;
 };
 
-// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. Single steps are
-// easier to click on the web page (Rack > Drum sequencer).
+// v3.25 the drum sequencer (drumseq.h): the grid at the top, and recording. The steps are
+// on the drum grid (DrumGridPage) and on the web page.
 class DrumPage : public MenuPage {
  public:
-  explicit DrumPage(Ui &ui) : MenuPage("Drum sequencer") {
+  using Make = std::function<Page *(std::unique_ptr<Page>)>;  // gives a page to the Ui, which keeps it
+  DrumPage(Ui &ui, const Make &make) : MenuPage("Drum sequencer") {
     Settings *s = &ui.settings();
     DrumSeqCfg *d = &s->drum;
     DrumBankCfg *b = &s->bank;
@@ -1272,21 +1658,29 @@ class DrumPage : public MenuPage {
                                  [s, b](float v) { patSteps(*s, b->pattern) = (uint8_t)v; }, 1, DRUM_STEPS, 1, Number::Scale::Linear, "", 0));
     add(std::make_unique<Choice>("Step length", names(DIV_NAMES), [d] { return (int)d->div; },
                                  [d](int v) { d->div = (uint8_t)v; }));
-    add(std::make_unique<Choice>("Plays the pads", std::vector<std::string>{"No", "Yes"}, [d] { return (int)d->pads; },
-                                 [d](int v) { d->pads = (uint8_t)v; }));
     add(std::make_unique<Action>("Clear the pattern", [s, b](Ui &u) {
       for (auto &lane : patHits(*s, b->pattern))
         for (auto &x : lane) x = 0;
       u.changed();
     }));
+    // v3.65 where the drums go: a CV jack as a gate. Modules can listen to them too ("Drum seq 1" ...)
+    auto outs = std::make_unique<MenuPage>("Drum outputs"), ins = std::make_unique<MenuPage>("Drum inputs");
+    std::vector<std::string> jacks = {"None"};
+    for (int j = 1; j <= NUM_OUT; j++) jacks.push_back("CV " + std::to_string(j));
+    for (int k = 0; k < NUM_PADS; k++)
+      outs->add(std::make_unique<Choice>("Drum " + std::to_string(k + 1), jacks, [s, k] { return drumJack(*s, k) + 1; },
+                                         [s, k](int v) { setDrumJack(*s, k, v - 1); }));
     auto trig = [&](const std::string &name, uint8_t *v) {  // v3.26 the inputs
-      add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
+      ins->add(std::make_unique<Choice>(name, names(TRIG_NAMES), [v] { return (int)*v; }, [v](int x) { *v = (uint8_t)x; }));
     };
     trig("Next pattern in", &b->next);
     trig("Prev. pattern in", &b->prev);
-    add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
-                                 [b](int v) { b->muteMode = (uint8_t)v; }));
+    for (int k = 0; k < NUM_PADS; k++) trig("Record " + std::to_string(k + 1) + " from", &s->pads[k].trigger);
+    ins->add(std::make_unique<Choice>("Mute inputs", names(MUTE_MODE_NAMES), [b] { return (int)b->muteMode; },
+                                      [b](int v) { b->muteMode = (uint8_t)v; }));
     for (int k = 0; k < NUM_PADS; k++) trig("Mute " + std::to_string(k + 1) + " in", &b->mute[k]);
+    add(std::make_unique<Link>("Outputs", make(std::move(outs))));
+    add(std::make_unique<Link>("Inputs", make(std::move(ins))));
   }
 
  protected:
@@ -2047,9 +2441,11 @@ class MonitorPage : public MenuPage {
 // The 24-hour test of octdrift.h. This page only shows it and starts or stops it: the test itself runs
 // in the control task, so you can leave this page and the screen may go off.
 // v3.49.1: the test with six notes and the one with all 88 keys each have their own page (keys = the second).
+// v3.59: and the thermal validation (ab): the 88 keys raw and compensated.
 class OctDriftPage : public MenuPage {
  public:
-  OctDriftPage(Ui &ui, bool keys) : MenuPage(keys ? "88-key drift" : "Multi-octave drift"), ui_(ui), keys_(keys) {
+  OctDriftPage(Ui &ui, bool keys, bool ab = false)
+      : MenuPage(ab ? "Thermal A/B test" : keys ? "88-key drift" : "Multi-octave drift"), ui_(ui), keys_(keys), ab_(ab) {
     using octdrift::State;
     add(std::make_unique<Action>("Tune both to C4 at 0 V", [this](Ui &u) { msg_ = u.host().octTune(); }))
         ->showIf([this] { return st_.state == State::Off; });
@@ -2066,6 +2462,12 @@ class OctDriftPage : public MenuPage {
     add(std::make_unique<Number>("Settle", [this] { return (float)cfg_.settleMs; },
                                  [this](float v) { cfg_.settleMs = (uint32_t)std::lround(v / 250) * 250; }, 250, 5000, 250,
                                  Number::Scale::Linear, "ms per note", 0))->showIf([this] { return st_.state != State::Running; });
+    if (ab_) {
+      add(std::make_unique<Choice>("Calculation", std::vector<std::string>{"plain formula", "exact", "in turns"}, [this] { return ui_.host().thermalCalc(); },
+                                   [this](int v) { ui_.host().setThermalCalc(v); }))->showIf([this] { return st_.state != State::Running; });
+      add(std::make_unique<Choice>("Correct while playing", std::vector<std::string>{"off", "on"}, [this] { return ui_.host().thermalPlay() ? 1 : 0; },
+                                   [this](int v) { ui_.host().setThermalPlay(v == 1); }))->showIf([this] { return st_.state == State::Off; });
+    }
     // At the end of the list and behind a question: one wrong push would end a day of measuring
     add(std::make_unique<Choice>("Stop", std::vector<std::string>{"no", "yes, stop"}, [] { return 0; }, [this](int v) {
       if (v == 1) ui_.host().octStop();
@@ -2074,7 +2476,7 @@ class OctDriftPage : public MenuPage {
   void enter(Ui &ui) override {
     MenuPage::enter(ui);
     st_ = ui.host().octStatus();
-    cfg_ = st_.cfg.keys == keys_ ? st_.cfg : octdrift::Plan::standard(keys_);
+    cfg_ = mine() ? st_.cfg : octdrift::Plan::standard(keys_, ab_);
     msg_.clear();
   }
 
@@ -2113,22 +2515,51 @@ class OctDriftPage : public MenuPage {
       }
       return end(c, note, ry, y);
     } else {
-      const bool mine = s.cfg.keys == keys_ && s.done;  // the last test was one of this kind
-      row(mine ? "Last test" : "Not running", mine ? std::to_string(s.done) + " sweeps" : "", col::DIM);
+      const bool have = mine() && s.done;  // the last test was one of this kind
+      row(have ? "Last test" : "Not running", have ? std::to_string(s.done) + " sweeps" : "", col::DIM);
     }
-    if (s.cfg.keys && (s.state == State::Running || (keys_ && s.done))) {
+    if (s.cfg.ab && (s.state == State::Running || (ab_ && s.done))) {
+      abTable(c, s, ry);
+    } else if (s.cfg.keys && !s.cfg.ab && (s.state == State::Running || (keys_ && !ab_ && s.done))) {
       keyTable(c, s, ry);
     } else if (s.have && (!keys_ || s.state == State::Running)) {
       table(c, s, ry);
     } else if (s.state == State::Off) {
-      row(keys_ ? "A0 to C8 on both oscillators, with raw" : "C2 to C7 on both oscillators, with raw", "", col::DIM);
-      row("voltages. V/oct to the VCOs, their", "", col::DIM);
+      row(ab_ ? "Every key twice: raw, and corrected for" : keys_ ? "A0 to C8 on both oscillators, with raw" : "C2 to C7 on both oscillators, with raw", "", col::DIM);
+      row(ab_ ? "temperature. V/oct to the VCOs, their" : "voltages. V/oct to the VCOs, their", "", col::DIM);
       row("sound to IN L and R. SW3 at -5..+5 V.", "", col::DIM);
     }
     return end(c, note, ry, y);
   }
 
  private:
+  bool mine() const { return st_.cfg.keys == keys_ && st_.cfg.ab == ab_; }
+  // The thermal validation: how far off without and with the correction, in the last sweep
+  void abTable(Canvas &c, const octdrift::Status &s, int &ry) const {
+    const abtest::Live l = ui_.host().abLive();
+    ry += 3;
+    auto line = [&](const char *name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(200, ry, a, colour, Font::Small, Align::Right);
+      c.text(300, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](bool have, float v, const char *f = "%.2f") { return !have || std::isnan(v) ? std::string("--") : fmt(f, v); };
+    if (!std::isnan(l.filteredC)) {
+      c.text(8, ry, fmt("%+.2f C vs table", l.filteredC - l.refTemp), l.beyond ? col::ACCENT : col::DIM);
+      c.text(Canvas::W - 8, ry, l.beyond ? "outside range" : thermal::trend(l.rate), l.beyond ? col::ACCENT : col::DIM, Font::Small, Align::Right);
+      ry += 16;
+    }
+    line("cents", "VCO1", "VCO2", col::DIM);
+    line("Raw RMS", num(l.haveSweep, l.rawRms[0]), num(l.haveSweep, l.rawRms[1]), col::TEXT);
+    line("Corrected RMS", num(l.haveSweep, l.compRms[0]), num(l.haveSweep, l.compRms[1]), col::TEXT);
+    line("95 % within", num(l.haveSweep, l.p95[0]), num(l.haveSweep, l.p95[1]), col::TEXT);
+    line("Largest error", num(l.haveSweep, l.max[0]), num(l.haveSweep, l.max[1]), col::TEXT);
+    line("Better by", num(l.haveSweep, l.better[0], "%.1f %%"), num(l.haveSweep, l.better[1], "%.1f %%"), col::TEXT);
+    const std::string took = s.tookS ? "1 sweep = " + clock(s.tookS) + ", " : "";
+    c.text(8, ry, took + fmt("%.1f MB", s.fileKb / 1024.0f) + (s.sd ? " on SD" : " on flash") + (s.missed ? ", " + std::to_string(s.missed) + " missed" : ""), col::DIM);
+    ry += 16;
+  }
   static std::string clock(uint32_t v) {
     char b[16];
     snprintf(b, sizeof b, "%02u:%02u", (unsigned)(v / 60), (unsigned)(v % 60));
@@ -2213,8 +2644,262 @@ class OctDriftPage : public MenuPage {
   Ui &ui_;
   octdrift::Status st_;
   octdrift::Plan cfg_;
-  const bool keys_;
+  const bool keys_, ab_;
   int view_ = 0;
+  std::string msg_;
+};
+
+// ---------------------------------------------------------------- Quick Cal and scale trim (v3.61)
+// Somebody turned the SCALE screw? This measures what is left, and the trim takes it off (quickcal.h). The
+// numbers can also be turned by hand: you hear it at once when "Correct while playing" is on.
+class QuickPage : public MenuPage {
+ public:
+  explicit QuickPage(Ui &ui) : MenuPage("Quick Cal"), ui_(ui) {
+    using thermal::Adjust;
+    add(std::make_unique<Action>("Measure (45 s)", [this](Ui &u) { msg_ = u.host().quickStart(); }))->showIf([this] { return !l_.busy(); });
+    add(std::make_unique<Action>("Use the suggestion", [this](Ui &u) { msg_ = u.host().quickApply(); }))->showIf([this] { return l_.canApply(); });
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.busy(); });
+    auto idle = [this] { return !l_.busy(); };
+    add(std::make_unique<Choice>("Correct while playing", std::vector<std::string>{"off", "on"}, [this] { return ui_.host().thermalPlay() ? 1 : 0; },
+                                 [this](int v) { ui_.host().setThermalPlay(v == 1); }))->showIf(idle);
+    add(std::make_unique<Choice>("Oscillator", std::vector<std::string>{"VCO 1", "VCO 2"}, [this] { return osc_; }, [this](int v) { osc_ = v; }))->showIf(idle);
+    auto trim = [this] { return slope().trim; };
+    auto setTrim = [this](float v) { change([&](Adjust &a) { a.trim[osc_] = v; }); };
+    add(std::make_unique<Number>("Scale trim", trim, setTrim, -thermal::MAX_TRIM, thermal::MAX_TRIM, 0.5f, Number::Scale::Linear, "ct/oct", 2))->showIf(idle);
+    add(std::make_unique<Number>("Scale trim, fine", trim, setTrim, -thermal::MAX_TRIM, thermal::MAX_TRIM, 0.01f, Number::Scale::Linear, "ct/oct", 2))->showIf(idle);
+    add(std::make_unique<Number>("Pitch offset", [this] { return offset_[osc_]; }, [this](float v) { ui_.host().voctSetOffset(osc_, offset_[osc_] = v); }, -100, 100,
+                                 0.1f, Number::Scale::Linear, "ct", 1))->showIf(idle);
+    add(std::make_unique<Number>("Per degree", [this] { return slope().scale; }, [this](float v) { change([&](Adjust &a) { a.coef[osc_] = v; }); },
+                                 -thermal::MAX_COEF, thermal::MAX_COEF, 0.01f, Number::Scale::Linear, "ct/oct/C", 2))->showIf(idle);
+    add(std::make_unique<Number>("Table made at", [this] { return slope().refTemp; }, [this](float v) { change([&](Adjust &a) { a.refTemp[osc_] = v; }); },
+                                 thermal::MIN_REF, thermal::MAX_REF, 0.1f, Number::Scale::Linear, "C", 1))->showIf(idle);
+    add(std::make_unique<Action>("Undo the last change", [](Ui &u) { u.host().undoAdjust(); }))->showIf([this] { return !l_.busy() && ui_.host().canUndoAdjust(); });
+    add(std::make_unique<Action>("Trim back to 0", [this](Ui &) { change([&](Adjust &a) { a.trim[osc_] = 0; }, "trim reset"); }))->showIf(idle);
+    add(std::make_unique<Action>("Temperature as in table", [this](Ui &) {
+      change([&](Adjust &a) { a.coef[osc_] = a.refTemp[osc_] = NAN; }, "temperature numbers reset");
+    }))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().quickLive();
+    msg_.clear();
+  }
+  bool keepAwake() const override { return l_.busy(); }
+
+ protected:
+  int header(Canvas &c, const UiLive &live, int y) override {
+    using quickcal::Phase;
+    l_ = ui_.host().quickLive();
+    for (int o = 0; o < 2; o++) offset_[o] = live.drift[o].offsetV * 1200;
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](double v, const char *f = "%+.2f") { return std::isnan(v) ? std::string("--") : std::fabs(v) < 0.005 ? std::string("0.00") : fmt(f, (float)v); };
+    if (l_.busy()) {
+      msg_.clear();
+      const int all = quickcal::PASSES * quickcal::STEPS;
+      c.text(8, ry, std::string(l_.phase == Phase::Verifying ? "Checking the new trim: " : "Measuring: ") + noteName(l_.key), col::TEXT);
+      c.text(312, ry, std::to_string(l_.done + 1) + " / " + std::to_string(all), col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, 304 * l_.done / all, 6, col::ACCENT);
+      ry += 12;
+    }
+    if (!l_.busy()) line("cents", "VCO1", "VCO2", col::DIM);
+    const thermal::Slope s[2] = {ui_.host().thermalSlope(0), ui_.host().thermalSlope(1)};
+    if (l_.phase == Phase::Suggest || l_.phase == Phase::Verified || l_.phase == Phase::Failed) {
+      const bool check = l_.phase == Phase::Verified;
+      line("Off per octave", num(l_.now[0].slope), num(l_.now[1].slope), col::TEXT);
+      line("Trim, now", num(s[0].trim), num(s[1].trim), col::TEXT);
+      if (check) line("RMS before", num(l_.before[0], "%.2f"), num(l_.before[1], "%.2f"), col::TEXT);
+      else line("Trim, suggested", num(l_.now[0].suggested), num(l_.now[1].suggested), col::ACCENT);
+      line(check ? "RMS promised" : "RMS now", num(check ? l_.predicted[0] : l_.now[0].rms, "%.2f"), num(check ? l_.predicted[1] : l_.now[1].rms, "%.2f"), col::TEXT);
+      line(check ? "RMS measured" : "RMS with that", num(check ? l_.now[0].rms : l_.now[0].predicted, "%.2f"),
+           num(check ? l_.now[1].rms : l_.now[1].predicted, "%.2f"), check ? col::ACCENT : col::TEXT);
+      for (int o = 0; o < 2; o++) {
+        const quickcal::Verdict v = l_.now[o].verdict;
+        if (v == quickcal::Verdict::None || v == quickcal::Verdict::Good || v == quickcal::Verdict::Adjust) continue;
+        c.text(8, ry, ("VCO" + std::to_string(o + 1) + ": " + quickcal::text(v)).substr(0, 38), col::WARN);
+        ry += 16;
+      }
+    } else if (!l_.busy()) {
+      line("Trim per octave", num(s[0].trim), num(s[1].trim), col::TEXT);
+      line("Gives at C2", num(s[0].trim * -2), num(s[1].trim * -2), col::TEXT);
+      line("Gives at C6", num(s[0].trim * 2), num(s[1].trim * 2), col::TEXT);
+      line("Gives at C8", num(s[0].trim * 4), num(s[1].trim * 4), col::TEXT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  thermal::Slope slope() const { return ui_.host().thermalSlope(osc_); }
+  template <typename F>
+  void change(F f, const char *why = "by hand") {
+    thermal::Adjust a = ui_.host().thermalAdjust();
+    f(a);
+    ui_.host().setThermalAdjust(a, why);
+  }
+  Ui &ui_;
+  quickcal::Live l_;
+  float offset_[2] = {0, 0};
+  int osc_ = 0;
+  std::string msg_;
+};
+
+// ---------------------------------------------------------------- the warm-up test (v3.62, warmup.h)
+class WarmupPage : public MenuPage {
+ public:
+  explicit WarmupPage(Ui &ui) : MenuPage("Warm-up test"), ui_(ui) {
+    auto idle = [this] { return !l_.running; };
+    add(std::make_unique<Action>("Arm for next power on", [this](Ui &u) { msg_ = u.host().warmArm(true, cfg_); }))->showIf([this] { return !l_.running && !l_.armed; });
+    add(std::make_unique<Action>("Disarm", [this](Ui &u) { msg_ = u.host().warmArm(false, cfg_); }))->showIf([this] { return !l_.running && l_.armed; });
+    add(std::make_unique<Action>("Start now", [this](Ui &u) { msg_ = u.host().warmStart(cfg_); }))->showIf(idle);
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.running; });
+    add(std::make_unique<Number>("Duration", [this] { return cfg_.durationS / 60.0f; }, [this](float v) { cfg_.durationS = (uint32_t)(v * 60), keep(); }, 5, 1440, 5,
+                                 Number::Scale::Linear, "min", 0))->showIf(idle);
+    add(std::make_unique<Number>("One round every", [this] { return (float)cfg_.intervalS; }, [this](float v) { cfg_.intervalS = (uint32_t)v, keep(); }, 10, 3600, 10,
+                                 Number::Scale::Linear, "s", 0))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().warmLive();
+    cfg_ = l_.cfg;
+    msg_.clear();
+  }
+  bool keepAwake() const override { return false; }  // it takes an hour
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    l_ = ui_.host().warmLive();
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](double v, const char *f = "%+.2f") { return std::isnan(v) ? std::string("--") : fmt(f, (float)v); };
+    if (l_.running) {
+      msg_.clear();
+      const int all = std::max<int>(1, l_.cfg.durationS), at = std::min<int>(all, l_.elapsedS);
+      c.text(8, ry, std::to_string(at / 60) + " of " + std::to_string(all / 60) + " min", col::TEXT);
+      c.text(312, ry, l_.step < 0 ? std::string("waits") : noteName(l_.key), col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, (int)(304LL * at / all), 6, col::ACCENT);
+      ry += 12;
+    } else {
+      c.text(8, ry, l_.armed ? "Armed: switch the power off now" : "The first hour after power on", l_.armed ? col::ACCENT : col::TEXT);
+      ry += 17;
+    }
+    if (l_.have) {
+      line("cents", "VCO1", "VCO2", col::DIM);
+      line("C4, start", num(l_.first[0]), num(l_.first[1]), col::TEXT);
+      line(l_.running ? "C4, now" : "C4, end", num(l_.c4[0]), num(l_.c4[1]), col::TEXT);
+      line("Per octave", num(l_.scale[0]), num(l_.scale[1]), col::TEXT);
+      line("Corrected, RMS", num(l_.rms[0], "%.2f"), num(l_.rms[1], "%.2f"), col::ACCENT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), note == "Finished" ? col::TEXT : col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  void keep() {  // armed already? Then the new numbers count too
+    if (l_.armed) msg_ = ui_.host().warmArm(true, cfg_);
+  }
+  Ui &ui_;
+  warmup::Live l_;
+  warmup::Config cfg_;
+  std::string msg_;
+};
+
+// v3.64 the three-point test (adaptive.h)
+class AdaptivePage : public MenuPage {
+ public:
+  explicit AdaptivePage(Ui &ui) : MenuPage("Adaptive VCO test"), ui_(ui) {
+    auto idle = [this] { return !l_.running; };
+    add(std::make_unique<Action>("Arm for next power on", [this](Ui &u) { msg_ = u.host().adaptArm(true, cfg_); }))->showIf([this] { return !l_.running && !l_.armed; });
+    add(std::make_unique<Action>("Disarm", [this](Ui &u) { msg_ = u.host().adaptArm(false, cfg_); }))->showIf([this] { return !l_.running && l_.armed; });
+    add(std::make_unique<Action>("Start now", [this](Ui &u) { msg_ = u.host().adaptStart(cfg_); }))->showIf(idle);
+    add(std::make_unique<Action>("Stop", [](Ui &u) { u.host().octStop(); }))->showIf([this] { return l_.running; });
+    add(std::make_unique<Number>("Duration", [this] { return cfg_.durationS / 60.0f; }, [this](float v) { cfg_.durationS = (uint32_t)(v * 60), keep(); }, 5, 1440, 5,
+                                 Number::Scale::Linear, "min", 0))->showIf(idle);
+    add(std::make_unique<Choice>("88 keys at the end", std::vector<std::string>{"No", "Yes"}, [this] { return (int)cfg_.last88; },
+                                 [this](int v) { cfg_.last88 = v, keep(); }))->showIf(idle);
+    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"Adaptive", "Predicted", "Predicted after 5", "Predicted after 10", "10 min + C4 at 15", "10 min + C4 at 20", "Predicted after 15", "Predicted after 30"},
+                                 [this] {
+                                   int i = 0;
+                                   while (i < 7 && playsOf(i) != cfg_.predict) i++;
+                                   return playsOf(i) == cfg_.predict ? i : 0;
+                                 },
+                                 [this](int v) { cfg_.predict = playsOf(v), keep(); }))->showIf(idle);
+  }
+  void enter(Ui &ui) override {
+    MenuPage::enter(ui);
+    l_ = ui.host().adaptLive();
+    cfg_ = l_.cfg;
+    msg_.clear();
+  }
+  bool keepAwake() const override { return false; }  // it takes more than an hour
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    l_ = ui_.host().adaptLive();
+    int ry = y + 2;
+    auto line = [&](const std::string &name, const std::string &a, const std::string &b, uint16_t colour) {
+      c.text(8, ry, name, col::DIM);
+      c.text(220, ry, a, colour, Font::Small, Align::Right);
+      c.text(312, ry, b, colour, Font::Small, Align::Right);
+      ry += 16;
+    };
+    auto num = [](float v, const char *f = "%.2f") { return std::isnan(v) ? std::string("--") : fmt(f, v); };
+    if (l_.running) {
+      msg_.clear();
+      const int at = l_.elapsedS, all = std::max<int>(1, at + l_.leftS);
+      c.text(8, ry, l_.last ? "All keys, " + std::to_string(l_.step + 1) + " of " + std::to_string(l_.steps) : std::to_string(at / 60) + " of " + std::to_string(all / 60) + " min", col::TEXT);
+      const char *WAY[] = {" raw", " current", l_.cfg.predict ? " predicted" : " adaptive"};
+      c.text(312, ry, l_.step < 0 ? std::string("waits") : noteName(l_.key) + WAY[l_.way], col::TEXT, Font::Small, Align::Right);
+      ry += 18;
+      c.rect(8, ry, 304, 6, col::LINE);
+      c.fillRect(8, ry, (int)(304LL * at / all), 6, col::ACCENT);
+      ry += 12;
+    } else {
+      c.text(8, ry, l_.armed ? "Armed: switch the power off now" : "Corrects with C2, C4 and C6", l_.armed ? col::ACCENT : col::TEXT);
+      ry += 17;
+    }
+    if (l_.have) {
+      line("Error, RMS ct", "VCO1", "VCO2", col::DIM);
+      if (!l_.last) line("Raw", num(l_.rms[0][0]), num(l_.rms[1][0]), col::TEXT);
+      line("Current", num(l_.rms[0][1]), num(l_.rms[1][1]), col::TEXT);
+      line(l_.cfg.predict ? "Predicted" : "Adaptive", num(l_.rms[0][2]), num(l_.rms[1][2]), col::ACCENT);
+      line("Per octave", num(l_.scale[0], "%+.2f"), num(l_.scale[1], "%+.2f"), col::TEXT);
+    }
+    const std::string note = !msg_.empty() ? msg_ : l_.note;
+    if (!note.empty()) c.text(8, ry, note.substr(0, 38), note == "Finished" ? col::TEXT : col::WARN), ry += 17;
+    c.hline(0, ry + 2, Canvas::W, col::LINE);
+    return ry + 5 - y;
+  }
+
+ private:
+  static uint8_t playsOf(int i) {  // adaptive::Config::predict: 1 + minutes of measuring
+    static constexpr uint8_t P[] = {0, 1, 6, 11, adaptive::AGAIN_15, adaptive::AGAIN_20, 16, 31};
+    return P[i];
+  }
+  void keep() {  // armed already? Then the new numbers count too
+    if (l_.armed) msg_ = ui_.host().adaptArm(true, cfg_);
+  }
+  Ui &ui_;
+  adaptive::Live l_;
+  adaptive::Config cfg_;
   std::string msg_;
 };
 
@@ -2318,114 +3003,203 @@ class DriftPage : public MenuPage {
 };
 
 // ---------------------------------------------------------------- tuner
-// Pick a note (or Auto), play the oscillator into IN L or IN R, turn its knob until the
-// meter is in the middle and the box turns green.
+// Turn the knob of the oscillator until the meter is in the middle and the box turns green.
+//
+// v3.68: it only listens, the patch plays on. Or it gives the oscillator a voltage you can trust: "V/oct" chooses the
+// jack(s), "Volts" 0 V or whole octaves from it. The meter then shows how far the oscillator is from the note that
+// belongs to that voltage. Leaving the page lets go (vref.h).
 class TunerPage : public Page {
  public:
-  std::string title() const override { return std::string("Tuner  ") + (input_ ? "IN R (J28)" : "IN L (J26)"); }
+  std::string title() const override { return "Tuner"; }
+  bool holdsJack() const override { return true; }  // the screen goes off: this page closes
+  bool keepAwake() const override { return mask_; }
 
-  void enter(Ui &ui) override {
-    good_ = 0;
-    ui.host().tunerOpen(input_);
+  void enter(Ui &) override {
+    good_[0] = good_[1] = 0;
+    field_ = 0;
+    edit_ = false;
+    said_.clear();
   }
-  bool holdsJack() const override { return true; }
   void leave(Ui &ui) override {
     ui.host().tunerLeds(-1);
-    // Tuned to the note? Then the drift loop holds exactly that note from now on.
-    ui.host().tunerClose(input_, inTune() ? lastTargetHz_ : 0);
+    ui.host().refLeave();
+    mask_ = 0;
   }
-  void turn(int d, Ui &) override {
-    target_ += d;  // -1 = Auto, 0..11 = C..B
-    target_ = target_ < -1 ? -1 : (target_ > 11 ? 11 : target_);
-    good_ = 0;
+  void turn(int d, Ui &ui) override {
+    auto lim = [](int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; };
+    said_.clear();
+    if (!edit_) {
+      field_ = lim(field_ + d, 0, mask_ ? 1 : 2);
+    } else if (field_ == 0) {
+      pick_ = lim(pick_ + d, 0, 3);  // only counts after the push: turning past A must not move that oscillator
+    } else if (field_ == 2) {
+      input_ = lim(input_ + d, 0, 1);
+      good_[input_] = 0;
+    } else if (mask_) {
+      const int v = lim(volts_ + d, vref::lowest(ui.host().bipolar()), vref::MAX_V);
+      if (v != volts_) set(ui, mask_, v);
+    } else {
+      target_ = lim(target_ + d, -1, 11);  // -1 = Auto, 0..11 = C..B
+      good_[0] = good_[1] = 0;
+    }
   }
-  void press(Ui &ui) override {  // switch input L <-> R
-    leave(ui);
-    input_ ^= 1;
-    enter(ui);
+  void press(Ui &ui) override {
+    said_.clear();
+    edit_ = !edit_;
+    if (field_) return;
+    if (edit_) pick_ = mask_;
+    else if (pick_ != mask_) set(ui, pick_, mask_ ? volts_ : 0);
+  }
+  bool back(Ui &) override {  // first out of the field, then out of the page
+    const bool was = edit_;
+    edit_ = false;
+    return was;
   }
 
   void draw(Canvas &c, const UiLive &l, Ui &ui) override {
+    see(ui.host().refState());  // also when the web page or a test changed it
     c.clear(col::BG);
     Ui::titleBar(c, title(), l);
-    const UiLive::Input &in = l.in[input_];
-    static const char *nn[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 
-    // Target choice on the left
-    c.text(16, 44, target_ < 0 ? "Auto" : nn[target_], col::ACCENT, Font::Big);
+    static const char *OUT[4] = {"Listen", "A", "B", "A + B"};
+    const int shown = edit_ && field_ == 0 ? pick_ : mask_;
+    chip(c, 0, 8, 132, "V/oct", OUT[shown]);
+    chip(c, 1, 146, 92, mask_ ? "Volts" : "Note", mask_ ? volts_ ? fmt("%+.0f", (double)volts_) : std::string("0") : target_ < 0 ? "Auto" : NAMES[target_]);
+    if (!mask_) chip(c, 2, 244, 68, "In", input_ ? "R" : "L");
 
-    if (!in.valid) {
-      c.text(Canvas::W / 2 + 40, 50, "no signal", col::DIM, Font::Big, Align::Center);
-      good_ = 0;
-      ui.host().tunerLeds(0);
-      return;
-    }
-
-    // Which note are we nearest to? midi = 69 + 12 * log2(f / 440)
-    double midi = 69.0 + 12.0 * std::log2(in.hz / 440.0);
-    int note;
-    if (target_ < 0) {
-      note = (int)std::lround(midi);
-    } else {  // the target note's octave that is nearest to what we hear
-      double oct = std::round((midi - target_) / 12.0);
-      note = target_ + 12 * (int)oct;
-    }
-    double targetHz = 440.0 * std::pow(2.0, (note - 69) / 12.0);
-    double cents = 1200.0 * std::log2(in.hz / targetHz);
-    lastTargetHz_ = (float)targetHz;
-
-    // Count good readings in a row (a new reading arrives every 0.25 s)
-    if (in.seq != lastSeq_) {
-      lastSeq_ = in.seq;
-      good_ = std::fabs(cents) < 3.0 ? good_ + 1 : 0;
-    }
-
-    c.text(200, 44, noteName(note), col::TEXT, Font::Big, Align::Center);
-
-    // Meter: -50 .. +50 cents
-    const int mx = 20, mw = Canvas::W - 40, my = 130, mh = 26, mid = mx + mw / 2;
-    c.fillRect(mx, my, mw, mh, col::PANEL);
-    c.fillRect(mid - mw * 3 / 100, my, mw * 6 / 100 + 1, mh, rgb(20, 70, 40));  // +-3 cents zone
-    for (int t : {-50, -25, -10, 0, 10, 25, 50}) {
-      int x = mid + t * mw / 100;
-      c.vline(x, my + mh, t == 0 ? 8 : 5, col::DIM);
-    }
-    double cl = cents < -50 ? -50 : (cents > 50 ? 50 : cents);
-    int nx = mid + (int)(cl * mw / 100);
-    uint16_t nc = std::fabs(cents) < 3 ? col::GOOD : (std::fabs(cents) < 15 ? col::WARN : col::BAD);
-    c.fillRect(nx - 2, my - 6, 5, mh + 12, nc);
-
-    // Big result box
-    const int by = 178, bh = 42;
-    bool ok = inTune();
-    if (ok) {
-      c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
-      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::BLACK, Font::Big, Align::Center);
+    if (mask_ == 3) {
+      both(c, l, ui);
     } else {
-      c.rect(20, by, Canvas::W - 40, bh, nc);
-      std::string s = fmt("%+.1f ct", cents) + (cents < 0 ? "  tune UP" : "  tune DOWN");
-      c.text(Canvas::W / 2, by + 13, s, nc, Font::Small, Align::Center);
+      one(c, l, ui, mask_ ? mask_ - 1 : input_);
     }
-
-    // The 8 mute LEDs show the same: middle two = in tune, left = flat, right = sharp.
-    int mask;
-    if (ok) mask = 0x18;
-    else {
-      int idx = (int)std::lround(3.5 + cl / 10.0);
-      idx = idx < 0 ? 0 : (idx > 7 ? 7 : idx);
-      mask = 1 << idx;
-    }
-    ui.host().tunerLeds(mask);
+    const bool warn = !said_.empty();
+    const std::string foot = warn ? said_ : mask_ ? "No patch, no MIDI here. Back = let go" : "Only listens: the patch plays on";
+    c.text(Canvas::W / 2, 220, foot.substr(0, 39), warn ? col::WARN : col::DIM, Font::Small, Align::Center);
   }
 
  private:
-  bool inTune() const { return good_ >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
+  static constexpr const char *NAMES[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+  struct Heard {
+    bool valid = false;
+    int note = 60;
+    float want = 0, cents = 0;
+  };
+
+  void set(Ui &ui, int mask, int volts) {
+    said_ = ui.host().refSet(mask, volts);
+    see(ui.host().refState());  // at once: the next turn can come before the next picture
+  }
+  void see(const vref::State &r) {
+    if (r.mask == mask_ && r.volts == volts_) return;
+    mask_ = r.mask;
+    volts_ = r.volts;
+    good_[0] = good_[1] = 0;
+    if (mask_ && field_ == 2) field_ = 0, edit_ = false;
+    if (!mask_ && *r.why) said_ = r.why;
+  }
+
+  void chip(Canvas &c, int f, int x, int w, const char *name, const std::string &value) {
+    const bool here = f == field_;
+    if (here && edit_) c.fillRect(x, 30, w, 24, col::ACCENT);
+    else c.rect(x, 30, w, 24, here ? col::ACCENT : col::LINE);
+    c.text(x + 6, 34, name, here && edit_ ? col::BG : col::DIM);
+    c.text(x + w - 6, 34, value, here && edit_ ? col::BG : col::TEXT, Font::Small, Align::Right);
+  }
+
+  // The note it should be, and how far the oscillator on input o is from it
+  Heard hear(const UiLive &l, Ui &ui, int o) {
+    const UiLive::Input &in = l.in[o];
+    Heard h;
+    h.valid = in.valid && in.hz > 0;
+    const double midi = h.valid ? 69.0 + 12.0 * std::log2(in.hz / 440.0) : 60;
+    if (mask_ >> o & 1) h.note = vref::noteAt(ui.host().refZero(o), volts_);
+    else if (target_ < 0) h.note = (int)std::lround(midi);
+    else h.note = target_ + 12 * (int)std::lround((midi - target_) / 12.0);  // in the octave we hear
+    h.want = vref::hzOf(h.note);
+    if (h.valid) h.cents = vref::centsOff(in.hz, h.want);
+    // Count good readings in a row (a new one arrives every 0.25 s)
+    if (!h.valid) good_[o] = 0;
+    else if (in.seq != lastSeq_[o]) good_[o] = std::fabs(h.cents) < 3 ? good_[o] + 1 : 0;
+    lastSeq_[o] = in.seq;
+    return h;
+  }
+  bool inTune(int o) const { return good_[o] >= 3; }  // 3 readings in a row within 3 cents (~0.75 s)
+  static uint16_t colour(float ct) { return std::fabs(ct) < 3 ? col::GOOD : std::fabs(ct) < 15 ? col::WARN : col::BAD; }
+  static std::string off(float ct) {  // far off: in semitones, or the number doesn't say much
+    return std::fabs(ct) < 1000 ? fmt("%+.1f ct", (double)ct) : fmt("%+.1f semitones", ct / 100.0);
+  }
+
+  static void meter(Canvas &c, int y, int h, const Heard &e) {  // -50 .. +50 cents
+    const int x = 20, w = Canvas::W - 40, mid = x + w / 2;
+    c.fillRect(x, y, w, h, col::PANEL);
+    c.fillRect(mid - w * 3 / 100, y, w * 6 / 100 + 1, h, col::INK ? rgb(198, 216, 186) : rgb(20, 70, 40));  // the +-3 cents zone
+    for (int t : {-50, -25, -10, 0, 10, 25, 50}) c.vline(mid + t * w / 100, y + h, t == 0 ? 8 : 5, col::DIM);
+    if (!e.valid) return;
+    const float ct = e.cents < -50 ? -50 : e.cents > 50 ? 50 : e.cents;
+    c.fillRect(mid + (int)(ct * w / 100) - 2, y - 4, 5, h + 8, colour(e.cents));
+  }
+
+  std::string volts(int o) const { return mask_ >> o & 1 ? fmt(volts_ ? "%+.3f V" : "%.3f V", (double)volts_) : std::string("the patch"); }
+
+  void one(Canvas &c, const UiLive &l, Ui &ui, int o) {
+    const Heard h = hear(l, ui, o);
+    const bool forced = mask_ >> o & 1;
+    c.text(20, 66, h.valid || forced ? noteName(h.note) : "--", col::ACCENT, Font::Big);
+    const int x = 118, x2 = 304;
+    c.text(x, 62, "V/oct gives", col::DIM);
+    c.text(x2, 62, volts(o), col::TEXT, Font::Small, Align::Right);
+    c.text(x, 80, "Expected", col::DIM);
+    c.text(x2, 80, h.valid || forced ? fmt("%.2f Hz", (double)h.want) : "--", col::TEXT, Font::Small, Align::Right);
+    c.text(x, 98, o ? "Heard, IN R" : "Heard, IN L", col::DIM);
+    c.text(x2, 98, h.valid ? fmt("%.2f Hz", (double)l.in[o].hz) : "no signal", h.valid ? col::TEXT : col::WARN, Font::Small, Align::Right);
+    meter(c, 126, 24, h);
+
+    const int by = 170, bh = 42;
+    if (h.valid && inTune(o)) {
+      c.fillRect(20, by, Canvas::W - 40, bh, col::GOOD);
+      c.text(Canvas::W / 2, by + 3, "IN TUNE", col::INK, Font::Big, Align::Center);
+    } else if (h.valid) {
+      c.rect(20, by, Canvas::W - 40, bh, colour(h.cents));
+      c.text(Canvas::W / 2, by + 13, off(h.cents) + (h.cents < 0 ? "  tune UP" : "  tune DOWN"), colour(h.cents), Font::Small, Align::Center);
+    }
+    // The 8 LEDs show the same: middle two = in tune, left = flat, right = sharp
+    int leds = 0;
+    if (h.valid && inTune(o)) leds = 0x18;
+    else if (h.valid) {
+      const int k = (int)std::lround(3.5 + h.cents / 10.0);
+      leds = 1 << (k < 0 ? 0 : k > 7 ? 7 : k);
+    }
+    ui.host().tunerLeds(leds);
+  }
+
+  void both(Canvas &c, const UiLive &l, Ui &ui) {
+    int leds = 0;
+    for (int o = 0; o < 2; o++) {
+      const Heard h = hear(l, ui, o);
+      const int y = 62 + 78 * o;
+      c.text(20, y, (o ? "B  " : "A  ") + noteName(h.note) + "  " + volts(o), col::ACCENT);
+      c.text(304, y, fmt("expected %.2f", (double)h.want), col::DIM, Font::Small, Align::Right);
+      const bool ok = h.valid && inTune(o);
+      c.text(20, y + 18, h.valid ? fmt("%.2f Hz", (double)l.in[o].hz) : std::string(o ? "no signal on IN R" : "no signal on IN L"), h.valid ? col::TEXT : col::WARN);
+      if (h.valid) c.text(304, y + 18, ok ? "IN TUNE" : off(h.cents) + (h.cents < 0 ? " UP" : " DOWN"), ok ? col::GOOD : colour(h.cents), Font::Small, Align::Right);
+      meter(c, y + 42, 12, h);
+      // Four LEDs each: the middle two = in tune, the outer ones = flat or sharp
+      if (h.valid) leds |= (ok ? 6 : h.cents < 0 ? 1 : 8) << (4 * o);
+    }
+    ui.host().tunerLeds(leds);
+  }
+
+  int field_ = 0;  // 0 = V/oct, 1 = volts or note, 2 = input
+  bool edit_ = false;
+  int pick_ = 0;   // the choice before the push
+  int mask_ = 0, volts_ = 0;  // what is on, as last seen
   int input_ = 0;   // 0 = IN L (J26), 1 = IN R (J28)
   int target_ = 0;  // C
-  int good_ = 0;
-  uint32_t lastSeq_ = 0;
-  float lastTargetHz_ = 0;
+  int good_[2] = {0, 0};
+  uint32_t lastSeq_[2] = {0, 0};
+  std::string said_;
 };
+constexpr const char *TunerPage::NAMES[12];
 
 // ---------------------------------------------------------------- screen + WiFi
 class ScreenPage : public MenuPage {
@@ -2435,6 +3209,9 @@ class ScreenPage : public MenuPage {
     add(std::make_unique<Number>("Brightness", [sc] { return (float)sc->brightness; },
                                  [sc](float v) { sc->brightness = (uint8_t)v; }, 10, 100, 10, Number::Scale::Linear,
                                  "%", 0));
+    Settings *s = &ui.settings();
+    add(std::make_unique<Choice>("Colours", std::vector<std::string>{"Dark", "Light"}, [s] { return (int)s->light; },
+                                 [s](int v) { s->light = (uint8_t)v; }));
     add(std::make_unique<Choice>("Turn off after", names(AUTO_OFF_NAMES), [sc] { return (int)sc->autoOff; },
                                  [sc](int v) { sc->autoOff = v; }));
     add(std::make_unique<Choice>("Rotate 180", std::vector<std::string>{"No", "Yes"}, [sc] { return (int)sc->flip; },
@@ -2494,10 +3271,10 @@ class QrPage : public Page {
     if (size_ > 0) {
       int sc = std::min(avail, 170) / (size_ + 4);  // + quiet zone of 2 modules each side; room for text
       int w = sc * (size_ + 4);
-      c.fillRect(6, top, w, w, col::TEXT);  // light background (white-ish)
+      c.fillRect(6, top, w, w, rgb(255, 255, 255));  // always white, or a phone cannot read it
       for (int y = 0; y < size_; y++)
         for (int x = 0; x < size_; x++)
-          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, col::BLACK);
+          if (mods_[y * size_ + x]) c.fillRect(6 + (x + 2) * sc, top + (y + 2) * sc, sc, sc, rgb(0, 0, 0));
       int tx = 6 + w + 10;
       c.text(tx, top + 10, line1, col::DIM);
       c.text(tx, top + 32, line2, col::TEXT);
@@ -2567,7 +3344,7 @@ class TextEntryPage : public Page {
       int x = cx + k * 34;
       if (me) {
         c.fillRect(x - 24, 82, 48, 50, col::ACCENT);
-        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::BLACK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
+        c.text(x, 88, s.size() > 1 ? s.substr(0, 3) : s, col::INK, s.size() > 1 ? Font::Small : Font::Big, Align::Center);
       } else {
         c.text(x, 98, s.size() > 1 ? s.substr(0, 3) : s, i < 2 ? col::ACCENT : col::DIM, Font::Small, Align::Center);
       }
@@ -2954,138 +3731,6 @@ class ControlsPage : public MenuPage {
   }
 };
 
-// ---------------------------------------------------------------- v3.23 drum samples
-// The files on the SD card, for one pad. Turning the encoder only moves; push = take this one.
-class SampleFilePage : public ListPage {
- public:
-  std::string title() const override { return "Pad " + std::to_string(pad_ + 1) + " sample"; }
-  void setPad(int p) { pad_ = p; }
-  void enter(Ui &ui) override {
-    files_ = ui.host().sampleFiles();
-    sel_ = 0;
-    for (int i = 0; i < (int)files_.size(); i++)
-      if (files_[i] == ui.settings().pads[pad_].file) sel_ = i + 1;
-  }
-  void press(Ui &ui) override {
-    SampleCfg &p = ui.settings().pads[pad_];
-    snprintf(p.file, sizeof(p.file), "%s", sel_ ? files_[sel_ - 1].c_str() : "");
-    ui.changed();
-    ui.pop();
-  }
-
- protected:
-  int count() const override { return (int)files_.size() + 1; }
-  std::string label(int i) const override { return i ? files_[i - 1] : std::string("(empty)"); }
-  std::string footer() const override {
-    return files_.empty() ? "no samples: add them on the web page" : "push = put it on this pad";
-  }
-  std::vector<std::string> files_;
-  int pad_ = 0;
-};
-
-class PadPage : public MenuPage {
- public:
-  PadPage(Ui &ui, int i, SampleFilePage *files) : MenuPage("Pad " + std::to_string(i + 1)) {
-    SampleCfg *p = &ui.settings().pads[i];
-    add(std::make_unique<Action>("Sample", [i, files](Ui &u) {
-      files->setPad(i);
-      u.push(files);
-    }, [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
-    add(std::make_unique<Action>("Play it", [i](Ui &u) { u.host().samplePlay(i); }));
-    add(std::make_unique<Choice>("Trigger", names(TRIG_NAMES), [p] { return (int)p->trigger; },
-                                 [p](int v) { p->trigger = (uint8_t)v; }));
-    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [p] { return (int)p->out; },
-                                 [p](int v) { p->out = (uint8_t)v; }));
-    add(std::make_unique<Number>("Level", [p] { return p->level * 100; }, [p](float v) { p->level = v / 100; }, 0, 100,
-                                 2, Number::Scale::Linear, "%", 0));
-    add(std::make_unique<Number>("Tune", [p] { return (float)p->semis; }, [p](float v) { p->semis = (int8_t)v; }, -24,
-                                 24, 1, Number::Scale::Linear, "st", 0));
-    // v3.27 the sample player
-    PadFxCfg *x = &ui.settings().padFx[i];
-    add(std::make_unique<Choice>("Pitch changes", std::vector<std::string>{"length too", "only pitch"},
-                                 [x] { return (int)x->keep; }, [x](int v) { x->keep = (uint8_t)v; }));
-    add(std::make_unique<Number>("Length", [x] { return x->stretch * 100; }, [x](float v) { x->stretch = v / 100; }, 25,
-                                 400, 0.05f, Number::Scale::Log, "%", 0));
-    add(std::make_unique<Number>("Attack", [x] { return x->attack; }, [x](float v) { x->attack = v; }, 0, 2000, 5,
-                                 Number::Scale::Linear, "ms", 0));
-    add(std::make_unique<Number>("Decay", [x] { return x->decay; }, [x](float v) { x->decay = v; }, 5, PAD_DECAY_MAX,
-                                 0.12f, Number::Scale::Log, "ms", 0));
-    add(std::make_unique<Number>("Drive", [x] { return x->drive * 100; }, [x](float v) { x->drive = v / 100; }, 0, 100,
-                                 2, Number::Scale::Linear, "%", 0));
-    static const char *const IN[] = {"Pitch in", "Length in", "Decay in", "Drive in"};
-    static const char *const UNIT[] = {"st", "x2", "x2", "%"};
-    for (int k = 0; k < PAD_INS; k++) {
-      const float mul = k == PAD_IN_DRIVE ? 100 : 1;
-      add(std::make_unique<Choice>(IN[k], names(MOD_SRC_NAMES), [x, k] { return (int)x->src[k]; },
-                                   [x, k](int v) { x->src[k] = (uint8_t)v; }));
-      add(std::make_unique<Number>("  amount", [x, k, mul] { return x->amt[k] * mul; },
-                                   [x, k, mul](float v) { x->amt[k] = v / mul; }, -PAD_IN_MAX[k] * mul,
-                                   PAD_IN_MAX[k] * mul, k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 1 : 0.1f,
-                                   Number::Scale::Linear, UNIT[k], k == PAD_IN_PITCH || k == PAD_IN_DRIVE ? 0 : 1))
-          ->showIf([x, k] { return x->src[k] != 0; });
-    }
-  }
-};
-
-// v3.39 the distortion block: the chosen pads go through it, and it has an out of its own
-class DistPage : public MenuPage {
- public:
-  explicit DistPage(Ui &ui) : MenuPage("Distortion") {
-    DistCfg *d = &ui.settings().dist;
-    const std::vector<std::string> offOn = {"Off", "On"};
-    auto on = [d] { return d->on != 0; };
-    auto pct = [this, on](const char *name, float *v, float lo) {
-      add(std::make_unique<Number>(name, [v] { return *v * 100; }, [v](float x) { *v = x / 100; }, lo, 100, 2,
-                                   Number::Scale::Linear, "%", 0))->showIf(on);
-    };
-    add(std::make_unique<Choice>("Distortion", offOn, [d] { return (int)d->on; }, [d](int v) {
-      d->on = (uint8_t)v;
-      if (v && d->out == PAD_OUT_NONE) d->out = 0;  // or you would hear nothing
-    }));
-    add(std::make_unique<Choice>("Type", names(distort::TYPE_NAMES), [d] { return (int)d->type; },
-                                 [d](int v) { d->type = (uint8_t)v; }))->showIf(on);
-    pct("Drive", &d->drive, 0);
-    pct("Mix", &d->mix, 0);
-    pct("Level", &d->level, 0);
-    add(std::make_unique<Choice>("Out", names(PAD_OUT_NAMES), [d] { return (int)d->out; },
-                                 [d](int v) { d->out = (uint8_t)v; }))->showIf(on);
-    for (int i = 0; i < NUM_PADS; i++)
-      add(std::make_unique<Choice>("Pad " + std::to_string(i + 1) + " into it", std::vector<std::string>{"No", "Yes"},
-                                   [d, i] { return d->pads >> i & 1; },
-                                   [d, i](int v) { d->pads = (uint8_t)((d->pads & ~(1 << i)) | v << i); }))->showIf(on);
-    add(std::make_unique<Choice>("Drive input", names(MOD_SRC_NAMES), [d] { return (int)d->src; },
-                                 [d](int v) { d->src = (uint8_t)v; }))->showIf(on);
-    pct("Input amount", &d->amt, -100);
-  }
-};
-
-class SamplesPage : public MenuPage {
- public:
-  SamplesPage(Ui &ui, const std::vector<Page *> &pads, Page *dist) : MenuPage("Samples") {
-    for (int o = 0; o < 2; o++) {
-      VoctFunc *f = &ui.settings().voct[o];
-      add(std::make_unique<Choice>(o ? "V/oct B plays" : "V/oct A plays", names(VOCT_FUNC_NAMES),
-                                   [f] { return (int)*f; }, [f](int v) { *f = (VoctFunc)v; }));
-    }
-    for (int i = 0; i < NUM_PADS; i++) {
-      const SampleCfg *p = &ui.settings().pads[i];
-      add(std::make_unique<Link>("Pad " + std::to_string(i + 1), pads[i],
-                                 [p] { return p->file[0] ? std::string(p->file) : std::string("(empty)"); }));
-    }
-    // v3.39: "CV jack" in the out of a pad is this one
-    ExtraCfg *x = ui.settings().extra;
-    std::vector<std::string> jacks = {"None"};
-    for (int i = 1; i <= NUM_OUT; i++) jacks.push_back("CV " + std::to_string(i));
-    add(std::make_unique<Choice>("CV jack for samples", jacks, [&ui] { return audioJack(ui.settings()) + 1; }, [x](int v) {
-      for (int i = 0; i < NUM_OUT; i++) {
-        if (i == v - 1) x[i].jackKind = (uint8_t)JackKind::Samples;
-        else if (x[i].jackKind == (uint8_t)JackKind::Samples) x[i].jackKind = 0;
-      }
-    }));
-    add(std::make_unique<Link>("Distortion", dist, [&ui] { return std::string(ui.settings().dist.on ? distort::TYPE_NAMES[ui.settings().dist.type & 3] : "off"); }));
-  }
-};
-
 class WifiPage : public MenuPage {
  public:
   WifiPage(Ui &ui, Page *saved, Page *scan, Page *qr) : MenuPage("WiFi") {
@@ -3125,6 +3770,77 @@ class WifiPage : public MenuPage {
   }
 };
 
+// ---------------------------------------------------------------- Prepare for shutdown (v3.69)
+// The module remembers how warm it was and when, every few minutes. This does it now, so after the next power on it
+// knows how long the oscillators really had to cool down.
+class ShutdownPage : public MenuPage {
+ public:
+  explicit ShutdownPage(Ui &ui) : MenuPage("Shutdown"), host_(ui.host()) {
+    add(std::make_unique<Action>("Prepare for shutdown", [this](Ui &) { why_ = host_.prepareOff(); }));
+  }
+  void enter(Ui &ui) override {
+    why_.clear();
+    MenuPage::enter(ui);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    if (const int left = host_.shutdownS()) {
+      c.text(6, y + 2, "Saved. Switch the power off now", col::GOOD);
+      c.text(6, y + 20, "(" + std::to_string(left) + " s left)", col::TEXT);
+    } else if (!why_.empty()) {
+      c.text(6, y + 2, why_, col::BAD);
+    } else {
+      c.text(6, y + 2, "Saves the log, the temperature", col::DIM);
+      c.text(6, y + 20, "and the time before you unplug.", col::DIM);
+    }
+    c.hline(0, y + 40, Canvas::W, col::LINE);
+    return 43;
+  }
+
+ private:
+  UiHost &host_;
+  std::string why_;
+};
+
+// ---------------------------------------------------------------- Bluetooth (v3.50)
+class BluetoothPage : public MenuPage {
+ public:
+  explicit BluetoothPage(Ui &ui) : MenuPage("Bluetooth"), host_(ui.host()) {
+    add(std::make_unique<Choice>("Bluetooth", std::vector<std::string>{"Off", "On"}, [this] { return (int)want_; },
+                                 [this](int v) {
+                                   want_ = v;
+                                   host_.setBtWanted(want_);
+                                 }));
+    add(std::make_unique<Action>("Restart to use it", [](Ui &u) { u.host().restartModule(); }))
+        ->showIf([this] { return want_ != host_.btEnabled(); });
+  }
+  void enter(Ui &ui) override {
+    want_ = host_.btWanted();  // read once: it comes from the flash, and draw() runs many times a second
+    if (host_.btEnabled()) code_ = host_.btCode();
+    MenuPage::enter(ui);
+  }
+
+ protected:
+  int header(Canvas &c, const UiLive &, int y) override {
+    if (host_.btEnabled()) {
+      c.text(6, y + 2, host_.btState(), col::TEXT);
+      c.text(6, y + 20, "Code for the app: " + code_, col::GOOD);
+    } else {
+      c.text(6, y + 2, "For the app on your phone.", col::TEXT);
+      c.text(6, y + 20, "Now: " + host_.btState(), col::DIM);
+    }
+    c.text(6, y + 38, "WiFi answers slower while it is on.", col::DIM);
+    c.hline(0, y + 58, Canvas::W, col::LINE);
+    return 61;
+  }
+
+ private:
+  UiHost &host_;
+  bool want_ = false;
+  std::string code_;
+};
+
 // ---------------------------------------------------------------- info
 class InfoPage : public Page {
  public:
@@ -3144,10 +3860,10 @@ class InfoPage : public Page {
     row("log", std::to_string(l.logRecords) + " records since boot");
     row("flash", std::to_string(l.flashUsedKB) + " / " + std::to_string(l.flashTotalKB) + " KB");
     row("SD card", l.sd ? "yes, copy of the log" : "no");
-    row("temperature", l.shtOk ? fmt("%.2f C", l.tempC) : std::string("no sensor"));
-    row("humidity", l.shtOk ? fmt("%.1f %%RH", l.rh) : std::string("-"));
+    row("climate", l.shtOk ? fmt("%.2f C, ", l.tempC) + fmt("%.1f %%RH", l.rh) : std::string("no sensor"));
+    row("audio in", std::to_string(l.audioFps) + " /s, lost " + std::to_string(l.audioLost));  // should be 48000 and 0
     row("WiFi", l.wifi == UiLive::Wifi::Connected ? l.ip : std::string("not connected"));
-    row("engine tick", std::to_string(l.tickUs) + " us (of 1000)");
+    row("CV load", std::to_string(l.load) + " %, slowest " + std::to_string(l.tickUs) + " us");
     row("time", l.clock.empty() ? std::string("not set yet (NTP)") : l.clock);
   }
 };
@@ -3163,17 +3879,13 @@ void Ui::build() {
     return pages_.back().get();
   };
   home_ = make(std::make_unique<HomePage>());
-  for (int i = 0; i < NUM_OUT; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
+  panel_ = make(std::make_unique<PanelPage>());
+  for (int i = 0; i < NUM_MODULES; i++) outPages_[i] = make(std::make_unique<OutputPage>(*this, i));
   Page *midi = make(std::make_unique<MidiPage>(*this, make(std::make_unique<MidiOutsPage>(*this))));
   midi_ = midi;
   Page *clock = make(std::make_unique<ClockPage>(*this));
   seq_ = make(std::make_unique<SeqPage>(*this));
-  {
-    auto *files = static_cast<SampleFilePage *>(make(std::make_unique<SampleFilePage>()));
-    std::vector<Page *> pads;
-    for (int i = 0; i < NUM_PADS; i++) pads.push_back(make(std::make_unique<PadPage>(*this, i, files)));
-    samples_ = make(std::make_unique<SamplesPage>(*this, pads, make(std::make_unique<DistPage>(*this))));
-  }
+  drums_ = make(std::make_unique<DrumPage>(*this, make));
   tuner_ = make(std::make_unique<TunerPage>());
   Page *drift = make(std::make_unique<DriftPage>(*this));
   drift_ = drift;
@@ -3211,9 +3923,9 @@ void Ui::build() {
   seqs.add(std::make_unique<Link>("Sequencer 1", seq_));
   seqs.add(std::make_unique<Link>("Sequencer 2", make(std::make_unique<Seq2Page>(*this)),
                                   [this] { return std::string(s_.seq2.on ? "On" : "Off"); }));
-  seqs.add(std::make_unique<Link>("Drum sequencer", make(std::make_unique<DrumPage>(*this)),
+  seqs.add(std::make_unique<Link>("Drum grid", make(std::make_unique<DrumGridPage>())));
+  seqs.add(std::make_unique<Link>("Drums: jacks, record", drums_,
                                   [this] { return std::string(s_.drum.on ? "On" : "Off"); }));
-  seqs.add(std::make_unique<Link>("Samples", samples_));
 
   MenuPage &notes = folder(*main, "MIDI and clock");
   notes.add(std::make_unique<Link>("MIDI", midi, [this] {
@@ -3225,6 +3937,10 @@ void Ui::build() {
   }));
 
   MenuPage &controls = folder(*main, "Controls");
+  controls.add(std::make_unique<Action>("All jacks and buttons", [this](Ui &u) {
+    static_cast<PanelPage *>(panel_)->only(-1);
+    u.push(panel_);
+  }, [] { return std::string(">"); }));
   controls.add(std::make_unique<Link>("Buttons", make(std::make_unique<ControlsPage>("Buttons", "Button", s_.button))));
   controls.add(std::make_unique<Link>("Gate inputs", make(std::make_unique<ControlsPage>("Gate inputs", "Gate", s_.gateFn))));
 
@@ -3233,6 +3949,10 @@ void Ui::build() {
   monitor_ = make(std::make_unique<MonitorPage>(*this));
   oct_ = make(std::make_unique<OctDriftPage>(*this, false));
   keyDrift_ = make(std::make_unique<OctDriftPage>(*this, true));
+  thermal_ = make(std::make_unique<OctDriftPage>(*this, true, true));
+  quick_ = make(std::make_unique<QuickPage>(*this));
+  warm_ = make(std::make_unique<WarmupPage>(*this));
+  adapt_ = make(std::make_unique<AdaptivePage>(*this));
   MenuPage &tuning = folder(*main, "Tuning");
   // The multi-octave drift page may have the V/oct jacks. Then these three can't work: they stay in the
   // menu, say so, and lead to the page that has the jacks (Stop is there).
@@ -3243,8 +3963,12 @@ void Ui::build() {
     tuning.add(std::make_unique<Action>(name, [this](Ui &u) { u.push(oct_); }, [] { return std::string("drift test is on"); }))
         ->showIf([jacksFree] { return !jacksFree(); });
   }
+  tuning.add(std::make_unique<Link>("Quick Cal / scale trim", quick_));
   tuning.add(std::make_unique<Link>("Multi-octave drift", oct_));
   tuning.add(std::make_unique<Link>("88-key drift", keyDrift_));
+  tuning.add(std::make_unique<Link>("Thermal A/B test", thermal_));
+  tuning.add(std::make_unique<Link>("Warm-up test", warm_));
+  tuning.add(std::make_unique<Link>("Adaptive VCO test", adapt_));
   tuning.add(std::make_unique<Link>("Oscillator monitor", monitor_));
   tuning.add(std::make_unique<Link>("Pitch hold / quantize", drift));
   MenuPage &voct = folder(tuning, "V/oct setup");
@@ -3272,7 +3996,9 @@ void Ui::build() {
   MenuPage &system = folder(*main, "System");
   system.add(std::make_unique<Link>("Screen", screen));
   system.add(std::make_unique<Link>("WiFi", wifi, [this] { return std::string(WIFI_MODE_NAMES[(int)s_.wifi]); }));
+  system.add(std::make_unique<Link>("Bluetooth", make(std::make_unique<BluetoothPage>(*this))));
   system.add(std::make_unique<Link>("QR code (phone / web)", qr));
+  system.add(std::make_unique<Link>("Shutdown", make(std::make_unique<ShutdownPage>(*this))));
   system.add(std::make_unique<Link>("Info", info));
 
   {  // the patch bank on the home screen
@@ -3319,14 +4045,32 @@ void Ui::home() {
   while (stack_.size() > 1) pop();
 }
 void Ui::showOutput(int cv, const std::string &note) {
+  if (current() == panel_ && note.empty()) {  // v3.66: a button doesn't leave this page
+    auto *p = static_cast<PanelPage *>(panel_);
+    if (p->onlyJack() < 0 || p->editing()) return;
+    static_cast<HomePage *>(home_)->show(cv, note);  // v3.67: it shows the gate and button of that CV
+    p->only(cv < 0 || cv >= patch::NUM_OUT ? 0 : cv);
+    return p->select(PanelPage::BUTTON + p->onlyJack());
+  }
   home();
   static_cast<HomePage *>(home_)->show(cv, note);
 }
 void Ui::openTool(Tool t) {
-  Page *p = t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
+  Page *p = t == Tool::Adaptive ? adapt_ : t == Tool::Warmup ? warm_ : t == Tool::Quick ? quick_ : t == Tool::Thermal ? thermal_ : t == Tool::KeyDrift ? keyDrift_ : t == Tool::OctDrift ? oct_ : t == Tool::Monitor ? monitor_ : t == Tool::Sweep ? sweep_ : cal_;
   if (current() == p) return;
   home();
   push(p);
+}
+Ui::Tool Ui::tool() const {
+  const Page *p = current();
+  return p == cal_ ? Tool::Calibration : p == sweep_ ? Tool::Sweep : p == monitor_ ? Tool::Monitor : p == oct_ ? Tool::OctDrift : p == keyDrift_ ? Tool::KeyDrift : p == thermal_ ? Tool::Thermal : p == quick_ ? Tool::Quick : p == warm_ ? Tool::Warmup : p == adapt_ ? Tool::Adaptive : Tool::None;
+}
+void Ui::drawTool(Canvas &c, const UiLive &l, ToolView &v) {  // all five are a MenuPage
+  if (tool() == Tool::None) return draw(c, l);
+  static_cast<MenuPage *>(current())->drawFor(c, l, *this, v);
+}
+void Ui::useTool(const std::string &label, int d) {
+  if (tool() != Tool::None) static_cast<MenuPage *>(current())->use(*this, label, d);
 }
 void Ui::menu() {
   bool inMenu = current() == main_;
@@ -3335,6 +4079,7 @@ void Ui::menu() {
 }
 
 void Ui::draw(Canvas &c, const UiLive &l) {
+  col::use(settings().light);
   current()->draw(c, l, *this);
   if (!warn_) return;
   // v3.41: an oscillator is further off than the limit of the monitor. On top of whatever page is open.

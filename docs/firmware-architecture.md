@@ -1,3 +1,5 @@
+> **This is the design from November 2026, before the boards arrived.** The engine classes (`Lfo`, `Envelope`, `Waveform`, `Command`, the factory) were built and are in use. The MQTT parts and most of the planned hardware classes were not: the firmware that runs on the module is described in [code-tour.md](code-tour.md).
+
 # Firmware architecture (app firmware `firmware/synthpatch`)
 
 The ESP32-S3 is programmed in **C++** (C++17), using the Arduino framework on top of ESP-IDF and FreeRTOS.

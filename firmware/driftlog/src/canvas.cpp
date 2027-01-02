@@ -33,13 +33,16 @@ void Canvas::rect(int x, int y, int w, int h, uint16_t c) {
   vline(x + w - 1, y, h, c);
 }
 
-void Canvas::line(int x0, int y0, int x1, int y1, uint16_t c) {
+void Canvas::line(int x0, int y0, int x1, int y1, uint16_t c, int thick) {
   // Bresenham: step along the longer axis, keep an error term for the other one.
+  // A thick line is the same walk with a small square instead of one pixel.
+  const int half = (thick - 1) / 2;
   int dx = std::abs(x1 - x0), sx = x0 < x1 ? 1 : -1;
   int dy = -std::abs(y1 - y0), sy = y0 < y1 ? 1 : -1;
   int err = dx + dy;
   for (;;) {
-    pixel(x0, y0, c);
+    if (thick > 1) fillRect(x0 - half, y0 - half, thick, thick, c);
+    else pixel(x0, y0, c);
     if (x0 == x1 && y0 == y1) break;
     int e2 = 2 * err;
     if (e2 >= dy) { err += dy; x0 += sx; }
@@ -87,6 +90,8 @@ void Canvas::glyph(int x, int y, char ch, uint16_t c, Font f) {
 int Canvas::text(int x, int y, const char *s, uint16_t c, Font f, Align a) {
   if (!ok() || !s) return x;
   int w = textW(s, f);
+  if (writeDown && *s)
+    writeDown->push_back({(int16_t)(a == Align::Center ? x - w / 2 : x), (int16_t)y, c, f == Font::Big, a == Align::Right, s});
   if (a == Align::Center) x -= w / 2;
   if (a == Align::Right) x -= w;
   for (; *s; s++, x += charW(f)) glyph(x, y, *s, c, f);

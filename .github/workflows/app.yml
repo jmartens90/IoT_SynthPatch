@@ -1,0 +1,116 @@
+name: app
+
+on:
+  push:
+    paths: ["app/**", "firmware/driftlog/include/**", ".github/workflows/app.yml"]
+  pull_request:
+    paths: ["app/**", "firmware/driftlog/include/**", ".github/workflows/app.yml"]
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake g++ qt6-base-dev qt6-declarative-dev qt6-connectivity-dev libqt6sql6-sqlite qt6-tools-dev-tools libgl1-mesa-dev
+      - run: cmake -S app -B build
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
+
+  # The app for the phone: open this run on GitHub and download "SynthPatch-apk" at the bottom
+  apk:
+    if: github.event_name == 'push'  # a pull request would only make the same one again, with another key
+    runs-on: ubuntu-24.04
+    env:
+      NDK: 26.1.10909125
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          target: android
+          arch: android_arm64_v8a
+          modules: qtconnectivity
+          cache: true
+      - name: Android NDK
+        run: |  # the download sometimes arrives broken, so try it three times
+          for try in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null && break
+            rm -rf "$ANDROID_HOME/.temp" "$ANDROID_HOME/ndk/$NDK"; sleep 10
+          done
+          test -f "$ANDROID_HOME/ndk/$NDK/source.properties"
+      # Android only updates an app that is signed with the same key, so keep the test key of the first run
+      - uses: actions/cache@v4
+        with: { path: ~/.android/debug.keystore, key: android-debug-key }
+      - name: Test key
+        run: |
+          mkdir -p ~/.android
+          test -f ~/.android/debug.keystore || keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android \
+            -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+      - name: Build
+        run: |
+          "$QT_ROOT_DIR/bin/qt-cmake" -S app -B build-android -DCMAKE_BUILD_TYPE=Release \
+            -DQT_HOST_PATH="$QT_HOST_PATH" -DANDROID_SDK_ROOT="$ANDROID_HOME" -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$NDK"
+          cmake --build build-android -j4 --target apk
+      - name: Sign
+        run: |
+          apk=$(find build-android -name "*.apk" | head -1)
+          "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$apk" SynthPatch.apk
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks ~/.android/debug.keystore --ks-pass pass:android SynthPatch.apk
+      - name: What is in it
+        run: |
+          "$ANDROID_HOME/build-tools/34.0.0/aapt" dump badging SynthPatch.apk | grep -E "^package|^application:|dkVersion|uses-permission|native-code|launchable"
+          "$ANDROID_HOME/build-tools/34.0.0/apksigner" verify --print-certs SynthPatch.apk | head -3
+          unzip -l SynthPatch.apk | grep -E "libSynthPatchApp|libQt6Bluetooth|qsqlite|QuickControls2"
+      - uses: actions/upload-artifact@v4
+        with: { name: SynthPatch-apk, path: SynthPatch.apk }
+
+  # Does the app come back after you left it? On a virtual phone (tests/phone/reopen.sh)
+  phone:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    env:
+      NDK: 26.1.10909125
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.*"
+          target: android
+          arch: android_x86_64
+          modules: qtconnectivity
+          cache: true
+      - name: Android NDK
+        run: |  # the download sometimes arrives broken, so try it three times
+          for try in 1 2 3; do
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" "platforms;android-34" "build-tools;34.0.0" > /dev/null && break
+            rm -rf "$ANDROID_HOME/.temp" "$ANDROID_HOME/ndk/$NDK"; sleep 10
+          done
+          test -f "$ANDROID_HOME/ndk/$NDK/source.properties"
+      - name: Build for the virtual phone
+        run: |
+          "$QT_ROOT_DIR/bin/qt-cmake" -S app -B build-phone -DCMAKE_BUILD_TYPE=Debug \
+            -DQT_HOST_PATH="$QT_HOST_PATH" -DANDROID_SDK_ROOT="$ANDROID_HOME" -DANDROID_NDK_ROOT="$ANDROID_HOME/ndk/$NDK"
+          cmake --build build-phone -j4 --target apk
+          cp "$(find build-phone -name "*.apk" | head -1)" phone.apk
+      - name: Let the virtual phone use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: sh app/tests/phone/reopen.sh phone.apk
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: phone-pictures, path: phone }

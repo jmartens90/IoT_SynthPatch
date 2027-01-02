@@ -1,4 +1,7 @@
+#include "logo_svg.h"
+#include "octdrift_task.h"
 #include "crash.h"
+#include "blelink.h"
 #include "psram_alloc.h"
 #include "web.h"
 
@@ -8,13 +11,13 @@
 #include <time.h>
 
 #include "datalog.h"
+#include "logpart.h"
 #include "logday.h"
 #include "freq.h"
 #include "modengine.h"
 #include "tuner.h"
 #include "ui_task.h"
 #include "voct.h"
-#include "sampler.h"
 #include "webpatch.h"
 #include <esp_heap_caps.h>
 #include <string>
@@ -79,7 +82,7 @@ static String num(float v, int dec) { return isfinite(v) ? String(v, dec) : Stri
 // ---------------------------------------------------------------- page
 static const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>SynthPatch drift log</title>
+<title>)HTML" BRAND_REST R"HTML( - drift log</title>
 <style>
 /* Same look as /patch (v3.15): paper + ink, one accent, 1px borders, serif headings, dark mode.
    v3.16 layout borrows from a DAW's arrangement view: a transport bar on top, one "device"
@@ -93,7 +96,7 @@ static const char PAGE[] PROGMEM = R"HTML(<!doctype html>
 *{box-sizing:border-box}
 body{font:13px "Segoe UI",ui-sans-serif,system-ui,sans-serif;margin:0;background:var(--bg);color:var(--txt)}
 header{padding:0 18px;background:var(--panel2);border-bottom:1px solid var(--line);display:flex;gap:18px;align-items:stretch;flex-wrap:wrap;min-height:48px}
-h1{font:700 19px var(--serif);margin:0;align-self:center}h1 span{font-style:italic;font-weight:400;color:var(--hi)}
+h1{margin:0;align-self:center;white-space:nowrap;line-height:1})HTML" BRAND_CSS R"HTML(
 h2{font:italic 400 17px var(--serif);margin:22px 0 10px}
 nav{display:flex;gap:4px;align-items:center}nav a{color:var(--dim);text-decoration:none;padding:6px 12px;border-radius:3px}
 nav a.on{color:var(--txt);box-shadow:inset 0 -2px 0 var(--hi)}nav a:hover:not(.on){color:var(--txt)}
@@ -140,7 +143,7 @@ canvas{width:100%;height:120px;display:block}
 .ruler .th{border-left-color:transparent;padding:4px 10px;color:var(--dim);font-size:11px}
 .days a{margin-right:10px}
 </style></head><body>
-<header><h1>SYNTH<span>PATCH</span></h1>
+<header><h1>)HTML" BRAND_SVG R"HTML(</h1>
 <nav><a href="/patch#rack">Rack</a><a href="/patch#cables">Patch cables</a><a href="/patch#patches">Patches</a><a href="/patch#tools">Tools</a><a href="/" class="on">Drift log</a></nav>
 <button id="themeBtn" onclick="setTheme(document.documentElement.dataset.theme=='light'?'dark':'light')"></button></header>
 <main>
@@ -367,10 +370,9 @@ static void handleStatus() {
   }
   j += "]";
   j += ",\"swap\":" + String(voct::swapped() ? "true" : "false");
-  j += ",\"smp\":" + String(sampler::playing()) + ",\"smp_under\":" + String(voct::audioUnderruns()) +
-       ",\"smp_why\":\"" + String(voct::audioWhy()) + "\",\"smp_idle\":" + String(voct::audioIdleLate()) + ",\"smp_gap_ms\":" + String(voct::audioWorstGapMs()) +
-       ",\"smp_load\":" + String(voct::audioLoadPeak()) + ",\"smp_max\":" + String(sampler::limit()) +
-       ",\"smp_rate\":" + String(voct::audioRate()) + ",\"smp_fail\":" + String(voct::audioFailed() ? 1 : 0);  // v3.23, bit n = pad n sounds
+  // The sound of a Noise module (noiseout.cpp). Until v3.65 the samples were here too
+  j += ",\"noise_rate\":" + String(voct::audioRate()) + ",\"noise_load\":" + String(voct::audioLoadPeak()) +
+       ",\"noise_fail\":" + String(voct::audioFailed() ? 1 : 0);
   j += ",\"rec\":" + String(modengine::live().rec) + ",\"drum_takes\":" + String(modengine::drumTakes()) +
        ",\"drum_pat\":" + String(modengine::live().drumPat + 1);  // v3.25, v3.26
   j += ",\"sht\":" + String(e.shtOk ? "true" : "false");
@@ -378,6 +380,12 @@ static void handleStatus() {
   j += ",\"rh\":" + num(e.shtOk ? e.rh : NAN, 1);
   j += ",\"time\":" + String((uint32_t)now);
   j += ",\"time_ok\":" + String(now > 1700000000 ? "true" : "false");
+  {  // v3.53: the 24-hour test, short, for the phone app
+    const octdrift::Status t = octdrift::status();
+    j += ",\"test\":{\"on\":" + String(t.state == octdrift::State::Running ? 1 : 0) + ",\"keys\":" + String((int)t.cfg.keys) +
+         ",\"elapsed\":" + String(t.elapsedS) + ",\"duration\":" + String(t.cfg.durationS) + ",\"done\":" + String(t.done) +
+         ",\"planned\":" + String(octdrift::planned(t.cfg)) + ",\"failed\":" + String(t.failed) + "}";
+  }
   j += ",\"uptime\":" + String(millis() / 1000);
   j += ",\"fs_used\":" + String((uint32_t)datalog::fsUsed());
   j += ",\"fs_total\":" + String((uint32_t)datalog::fsTotal());
@@ -387,6 +395,11 @@ static void handleStatus() {
   j += ",\"rssi\":" + String(WiFi.RSSI());
   j += ",\"heap\":" + String((unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL)) + ",\"heap_min\":" + String((unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL)) + ",\"wifi\":\"" + String(wifinet::diag().c_str()) + "\"" + ",\"boot_heap\":\"" + String(bootHeap.c_str()) + "\"";
   ui_task::Info si = ui_task::info();
+  {  // v3.72.3 samples per second that arrive (48000), blocks lost since the start (0). More: /api/capture
+    const rxhealth::Report h = freq::health();
+    j += ",\"audio_in\":[" + String(h.takenFps, 0) + "," + String(h.lost + h.missed) + "]";
+  }
+  j += ",\"bt\":\"" + String(blelink::stateName()) + "\"";
   j += ",\"fw\":\"" + String(FW_VERSION) + "\",\"last_start\":\"" + crash::resetReason() + "\"";
   {  // MIDI input check: bytes = anything at all, msgs = notes etc. on our channel
     modengine::Live ml = modengine::live();
@@ -395,12 +408,17 @@ static void handleStatus() {
          ",\"cc_val\":" + String(ml.lastCcVal) +
          ",\"age_ms\":" + (ml.midiBytes ? String(ml.midiAgeMs) : String("null")) + "}";
     // Engine timing: is anything holding up the 1 kHz engine (sequencer "hangs")?
-    j += ",\"engine\":{\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
+    j += ",\"engine\":{\"load\":" + String(ml.load) + ",\"tick_us\":" + String(ml.tickUs) + ",\"gap_us\":" + String(ml.gapUs) +
          ",\"late\":" + String(ml.lateTicks) + ",\"parts\":[";
     uint32_t parts[10];  // the slowest time of each part of a tick in the last second (secMark)
     modengine::sectionUs(parts);
     for (int k = 0; k < 10; k++) j += String(k ? "," : "") + String(parts[k]);
-    j += "]}";
+    j += "],\"avg\":[";  // v3.60.1 the average of each part, and how many rounds a second it really does
+    modengine::sectionUs(parts, true);
+    for (int k = 0; k < 10; k++) j += String(k ? "," : "") + String(parts[k]);
+    uint32_t avgUs, rate, missed;
+    modengine::engineStats(avgUs, rate, missed);
+    j += "],\"rate\":" + String(rate) + "}";
     // Sequencer / clock, for the step highlight on the Sequencer tab
     j += ",\"seq\":{\"running\":" + String(ml.clockRunning ? "true" : "false") + ",\"step\":" + String(ml.seqStep) +
          ",\"step2\":" + String(ml.seqStep2) + ",\"bank\":" + String(ml.seqBank[0] + 1) +
@@ -408,11 +426,17 @@ static void handleStatus() {
          ",\"run_in\":" + String(ml.seqRunIn) + ",\"keys\":" + String(ml.keysDown) +
          ",\"pedal\":" + String(ml.pedal ? "true" : "false") +
          ",\"note\":" + String(ml.seqNote) + ",\"bpm\":" + String(ml.bpm, 2) +
-         ",\"ext\":" + String(ml.clockExt ? "true" : "false") + "}";
+         ",\"ext\":" + String(ml.clockExt ? "true" : "false") + ",\"walk\":[";
+    // v3.55 [count, how far into it, ms per count, steps, direction]: the app counts along between two answers
+    for (int q = 0; q < 2; q++) {
+      const Sequencer::Walk &w = ml.walk[q];
+      j += String(q ? ",[" : "[") + String((long)w.n) + "," + String(w.phase, 2) + "," + String(w.ms, 2) + "," + String(w.steps) + "," + String(w.dir) + "]";
+    }
+    j += "]}";
     // Every CV jack's voltage and trigger now: the LEDs and meters on the /patch page
     j += ",\"cv\":[";
     for (int i = 0; i < patch::NUM_OUT; i++) j += (i ? "," : "") + String(ml.cv[i], 2);
-    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes) + ",\"eor\":" + String(ml.eor) + ",\"eoc\":" + String(ml.eoc);
+    j += "],\"trig\":" + String(ml.trig) + ",\"gates\":" + String(ml.panel.gates) + ",\"mutes\":" + String(ml.mutes) + ",\"buttons\":" + String(ml.buttons) + ",\"eor\":" + String(ml.eor) + ",\"eoc\":" + String(ml.eoc);
   }
   j += ",\"screen\":{\"task\":" + String(si.started ? "true" : "false") + ",\"canvas\":" +
        String(si.canvasOk ? "true" : "false") + ",\"on\":" + String(si.on ? "true" : "false") +
@@ -614,6 +638,29 @@ static void handleCsv() {
   server.sendContent("");
 }
 
+// v3.56 the log for the phone app, one line per minute: see logpart.h
+static void handleLog() {
+  voct::Busy busy("log for the app");
+  const uint32_t from = strtoul(server.arg("from").c_str(), nullptr, 10);
+  const logpart::Range r = logpart::range(from, datalog::oldestTime(), time(nullptr));
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/plain", "");
+  std::string chunk;
+  chunk.reserve(1600);
+  logpart::Minutes m;
+  if (r.to > r.from)
+    datalog::forEach(r.from + 1, r.to, [&](const datalog::Record &x) {
+      m.add(x, datalog::flag::MOVING | datalog::flag::OUTRANGE | datalog::flag::SWEEP, chunk);
+      if (chunk.size() < 1400) return;
+      server.sendContent(chunk.data(), chunk.size());
+      chunk.clear();
+    });
+  m.finish(chunk);
+  chunk += logpart::lastLine(r);
+  server.sendContent(chunk.data(), chunk.size());
+  server.sendContent("");
+}
+
 static void handleDays() {
   voct::Busy busy("day list");
   String j = "[";
@@ -681,11 +728,11 @@ void begin() {
   server.on("/api/live", handleLive);
   server.on("/api/hist", handleHist);
   server.on("/api/days", handleDays);
+  server.on("/api/log", HTTP_GET, handleLog);
   server.on("/log.csv", handleCsv);
   server.on("/api/set", HTTP_POST, handleSet);
   server.on("/api/erase", HTTP_POST, handleErase);
   webpatch::begin(server);
-  sampler::addRoutes(server);  // /api/samples: drum samples on the card
   wifinet::addRoutes(server);  // /wifi: saved networks, scan, add
   // Screen wiring test: open http://<ip>/api/screentest in a browser, the screen flashes R/G/B/W
   server.on("/api/screentest", [] {
@@ -710,7 +757,6 @@ static char maxUri[24] = "-", lastUri[24] = "-";
 void loop() {
   uint32_t t = millis();
   server.handleClient();
-  sampler::loop();   // v3.23 reads the samples a new patch needs
   webpatch::loop();  // v3.20 patch loads asked for from the panel
   uint32_t d = millis() - t;
   if (d >= 2) {  // a request was handled (an idle call takes ~0 ms)

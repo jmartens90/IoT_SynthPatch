@@ -27,24 +27,30 @@
 #include <WiFi.h>
 #include <time.h>
 
+#include "blelink.h"
+#include "caplog.h"
 #include "datalog.h"
 #include "storage.h"
 #include "freq.h"
 #include "modengine.h"
+#include "models.h"
 #include "octdrift_task.h"
 #include "pins.h"
 #include "webupdate.h"
 #include "secrets.h"
 #include "sht45.h"
+#include "thermalcal.h"
+#include "thermstate.h"
 #include "tuner.h"
-#include "sampler.h"
+#include "vref_jacks.h"
+#include "noiseout.h"
 #include "ui_task.h"
 #include "voct.h"
 #include "web.h"
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.49.1";
+const char *FW_VERSION = "driftlog-3.72.4";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -142,12 +148,23 @@ static void controlTask(void *) {
       if (ch == 0) digitalWrite(PIN_STATUS_LED, !digitalRead(PIN_STATUS_LED));  // 0.5 Hz blink = alive
     }
 
+    thermalcal::poll();
+    {
+      const float c = thermalcal::climate(NAN).filteredC, eff[2] = {c, c};
+      thermstate::poll(eff);
+    }
     if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
+    caplog::poll();
+    vref::poll();
+    if (vref::state().mask) iv.sweep = true;  // another note on purpose: not drift
 
-    if (millis() - lastShtMs >= 2000) {
-      lastShtMs = millis();
+    if (millis() - lastShtMs >= 1000 || !lastShtMs) {  // (v3.62: every second, and at once after the start)
+      // Exactly one per second: the temperature log counts on it. After something slow it starts counting again
+      lastShtMs = lastShtMs && millis() - lastShtMs < 1500 ? lastShtMs + 1000 : millis();
       auto t = sht45::read();
+      thermstate::add(t.ok, t.tempC, t.rh);
       env.shtOk = t.ok;
+      thermalcal::addTemp(t.ok, t.tempC);
       if (t.ok) {
         env.tempC = t.tempC;
         env.rh = t.rh;
@@ -248,7 +265,7 @@ static void command(String line) {
 // ---------------------------------------------------------------- setup / loop
 static bool otaRestart = false;
 
-// v3.17.5: a firmware update gets the whole module to itself. The samples, the engine (CV
+// v3.17.5: a firmware update gets the whole module to itself. The noise, the engine (CV
 // outs, sequencer), the screen, the frequency counter and the drift loop all stop; the jacks keep
 // their last voltage. The module restarts after the update, and also when it fails.
 void freezeForUpdate() {
@@ -315,7 +332,12 @@ static void heapMark(const char *what) {
   bootHeap += b;
 }
 
+static void startControl() {
+  if (!controlHandle) xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+}
+
 void setup() {
+  thermstate::early();
   pinMode(PIN_STATUS_LED, OUTPUT);
   Serial.begin(115200);
   delay(300);
@@ -344,18 +366,27 @@ void setup() {
   ui_task::recover();
   heapMark("storage");
   tuner::begin();
+  vref::begin();  // before the test: that one can take the jacks at once
+  thermalcal::begin();  // before the test: that one uses the table
+  thermstate::begin();
+  models::begin();
   octdrift::begin();  // goes on with a test that was running
+  caplog::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");
 
   // Front panel: settings from flash (loaded above) -> engine (CV outs, MIDI) -> screen task
-  sampler::begin();  // drum samples on the V/oct jacks
+  noiseout::begin();
   modengine::begin(cfg);
   heapMark("engine");
   ui_task::start();
   delay(300);  // let the screen task allocate its buffers
   heapMark("screen");
 
+  // v3.62: an armed warm-up test doesn't wait for the WiFi, because the first minute is the interesting one
+  if (octdrift::warmLive().running || octdrift::adaptLive().running) startControl();
+
+  ui_task::booting(0.4f, "Looking for the WiFi");
   // WiFi: the strongest saved network in range, else the setup hotspot (wifinet.h)
   wifinet::begin();
   heapMark("wifi");
@@ -381,11 +412,15 @@ void setup() {
   ArduinoOTA.begin();
 
   heapMark("ota");
+  ui_task::booting(0.8f, "Web page");
   web::begin();
   heapMark("web");
-  xTaskCreatePinnedToCore(controlTask, "control", 8192, nullptr, 3, &controlHandle, 1);
+  blelink::begin();  // the phone app, when switched on
+  heapMark("ble");
+  startControl();
   delay(200);
   heapMark("control");
+  ui_task::booting(1, "Ready");
   printStatus();
   Serial.println("type help for commands");
 }
@@ -411,7 +446,7 @@ static void wifiManage() {
       wifinet::radioOn();
       otaRestart = true;  // ArduinoOTA + mDNS again once connected
     }
-    WiFi.setSleep(want == patch::WifiMode::PowerSave);
+    WiFi.setSleep(want == patch::WifiMode::PowerSave || blelink::enabled());
   }
   applied = want;
 }
@@ -441,6 +476,7 @@ void loop() {
   }
   ArduinoOTA.handle();
   web::loop();
+  blelink::loop();
   static String line;
   while (Serial.available()) {
     char c = Serial.read();

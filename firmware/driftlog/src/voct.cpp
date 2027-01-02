@@ -2,9 +2,11 @@
 // compiler choose the fastest code here.
 #pragma GCC optimize("O2")
 #include "voct.h"
+#include "Hot.h"
 
 #include <Preferences.h>
 #include <SPI.h>
+#include <atomic>
 #include <esp_heap_caps.h>
 #include <esp_rom_gpio.h>
 #include <hal/dma_types.h>
@@ -140,7 +142,7 @@ void begin() {
 }
 
 // ---------------------------------------------------------------- audio on the V/oct jacks (v3.24)
-// While a jack is set to Samples, the whole DAC bus is played by hardware (why and how the bytes
+// While a jack plays noise (a Noise module), the whole DAC bus is played by hardware (why and how the bytes
 // look: dacstream.h). The LCD port sends a ring of 11 blocks x 16 samples = 8.8 ms from memory to
 // the bus pins, round and round, without the processor. All we have to do is keep refilling the
 // blocks that were sent. So a busy moment of up to ~8 ms is no problem, and a CV jump can no
@@ -195,7 +197,7 @@ static uint16_t cvAudioCode(int i, float x) {
   return (uint16_t)(c < 0 ? 0 : c > 4095 ? 4095 : (int32_t)(c + 0.5f));
 }
 
-static void fillBlock(int k) {
+static void HOT fillBlock(int k) {
   float x[3][BLOCK] = {};
   if (!halted && renderFn(x[0], x[1], x[2], BLOCK)) soundMs = millis() | 1;
   uint16_t code[2][BLOCK];
@@ -317,12 +319,19 @@ static void streamStop() {
   sendLeds();
 }
 
-const char *volatile busyWith = "";
+const char *volatile busyWith = "", *volatile wasBusyWith = "";
+volatile uint32_t wasBusyMs = 0;
 static const char *volatile why = "";
 const char *audioWhy() { return why; }
 static volatile int loadNow = 0, loadPeak = 0;
 int audioLoad() { return loadNow; }
 int audioLoadPeak() { return streaming ? loadPeak : 0; }
+static std::atomic<uint32_t> musicAt{0};  // millis(), 0 = never
+void music() { musicAt.store(millis() | 1, std::memory_order_relaxed); }
+uint32_t musicQuietMs() {
+  const uint32_t at = musicAt.load(std::memory_order_relaxed);
+  return at ? millis() - at : UINT32_MAX;
+}
 uint32_t audioQuietMs() { return streaming && soundMs ? millis() - soundMs : UINT32_MAX; }
 
 static void synthLoop(void *) {
@@ -485,7 +494,7 @@ bool swapped() { return swap_; }
 const char *jack(int ch) { return dacCh(ch & 1) == 0 ? "J23" : "J22"; }
 
 // CV out i, 0..7 = CV1..CV8 as printed on the panel (v3.35.2)
-void setCv(int i, float v) {
+void HOT setCv(int i, float v) {
   if (i < 0 || i > 7) return;
   v = constrain(v, cvMin(i), cvMax(i));
   long code = constrain(lroundf(cvCal[i].a * v + cvCal[i].b), 0L, 4095L);

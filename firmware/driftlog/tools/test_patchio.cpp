@@ -25,7 +25,38 @@ int main() {
   printf("round trip ok, %d settings\n", n);
   // set(): clamps, rejects unknown names and non-numbers
   assert(patchio::set(b, "out1.mode", "99") && (int)b.out[0].mode == (int)patch::OutMode::COUNT - 1);
-  assert(!patchio::set(b, "out9.mode", "1"));
+  assert(!patchio::set(b, "out17.mode", "1") && !patchio::set(b, "out9.jackkind", "1") && !patchio::set(b, "mod25.src", "1"));
+  {  // v3.60: 16 modules and 24 cables, on 8 jacks
+    using namespace patch;
+    Settings t;
+    const size_t before = patchio::toText(t).size();
+    assert(patchio::toText(t).find("out9.rate") == std::string::npos);  // a module that is off is one line
+    assert(patchio::set(t, "out16.mode", "2") && patchio::set(t, "out16.rate", "3.5") && patchio::set(t, "out16.gate", "107"));
+    assert(patchio::set(t, "mod24.src", "1") && patchio::set(t, "mod24.to", "15") && patchio::set(t, "out3.jack", "16"));
+    assert((int)t.module(15).mode == 2 && t.module(15).rate == 3.5f && jackModule(t.port[2].jackMod) == 15);
+    assert(patchio::toText(t).size() > before);
+    Settings u, copy;
+    patchio::fromText(u, patchio::toText(t));
+    assert(patchio::toText(u) == patchio::toText(t) && u.route(23).dst == 15 && u.module(15).trigger == trigHigh(15));
+    copyPatchPart(copy, t, false);
+    assert(copy.module(15).rate == 3.5f && copy.route(23).src == ModSrc::Cc);
+    copyPatchPart(copy, Settings(), false);  // another patch: the extra modules are gone
+    assert(copy.module(15).mode == OutMode::Off && copy.route(23).src == ModSrc::Off);
+    t.module(15).mode = OutMode::Off;  // removed: the next one there starts with fresh knobs
+    patchio::forgetUnused(t);
+    assert(t.module(15).rate == ModuleCfg{}.out.rate && t.route(23).src == ModSrc::Cc && t.module(15).trigger == TRIG_NONE);
+    // Away over the web or from the app: the other settings go along, whatever comes before or after it
+    assert(patchio::set(t, "mod24.src", "0") && t.route(23).dst == ModRoute{}.dst);
+    assert(patchio::set(t, "out9.rate", "7") && patchio::set(t, "out9.mode", "2") && t.module(8).rate == 7);
+    assert(patchio::set(t, "out9.mode", "0") && t.module(8).rate == ModuleCfg{}.out.rate);
+    assert(patchio::set(t, "mod24.to", "9") && patchio::set(t, "mod24.src", "1") && t.route(23).dst == 9);
+    for (int m = 0; m < NUM_MODULES; m++) {
+      assert(jackModule(jackValue(m)) == m && moduleOfSrc(modSrcOf(m)) == m);
+      assert(moduleOfTrig(trigEor(m)) == m && moduleOfTrig(trigEoc(m)) == m && moduleOfTrig(trigHigh(m)) == m);
+    }
+    assert(jackModule(JACK_NOTHING) == -1 && jackModule(17) == -1 && moduleOfTrig(TRIG_CLKOUT1) == -1 && moduleOfTrig(TRIG_NONE) == -1);
+    assert(modSrcOf(0) == ModSrc::Mod1 && trigEoc(0) == TRIG_EOC1 && jackValue(7) == 7);  // the old numbers stay
+  }
   // internal cables (v3.10)
   assert(patchio::set(b, "mod2.src", "1") && b.mods[1].src == patch::ModSrc::Cc);
   assert(patchio::set(b, "mod2.cc", "74") && b.mods[1].cc == 74);
@@ -53,6 +84,16 @@ int main() {
   assert(patchio::fromText(c, "# my patch\r\nclock.bpm=90\r\nnot.a.key=1\r\n") == 1 && c.clock.bpm == 90);
   assert(patchio::cleanName("  ../My Patch!*") == "My Patch");
   printf("json %zu bytes, choices %zu bytes\n", patchio::toJson(a).size(), patchio::choicesJson().size());
+  {  // the short one, for the app: every single value, no notes or hits
+    const std::string j = patchio::toJson(a, true);
+    printf("short json %zu bytes\n", j.size());
+    const std::string q = patchio::toJson(a, false, "seq");  // v3.52 both sequencers, with their notes
+    printf("sequencers %zu bytes\n", q.size());
+    assert(q.find("\"seq.notes\":[") != std::string::npos && q.find("\"seq2.b8\":[") != std::string::npos && q.find("clock.") == std::string::npos && q[1] == '"');
+    assert(j.size() < patchio::toJson(a).size() && j.front() == '{' && j.back() == '}' && j.find(",,") == std::string::npos);
+    assert(j.find("\"out8.level\":") != std::string::npos && j.find("\"btn8.func\":") != std::string::npos);
+    assert(j.find("seq.notes") == std::string::npos && j.find("drum.1") == std::string::npos && j.find("seq.v1") == std::string::npos);
+  }
   printf("%s\n", patchio::choicesJson().substr(0, 120).c_str());
   {  // v3.14 ports: defaults, set, text round trip, old files without them
     patch::Settings p;
@@ -102,18 +143,25 @@ static_assert(offsetof(patch::Settings, rhythm) == 616 && offsetof(patch::Settin
 static struct V323Check {
   V323Check() {
     patch::Settings s;
-    assert(patchio::set(s, "pad2.file", "../Snare \"8\".wav") && std::string(s.pads[1].file) == "Snare 8wav");
-    assert(patchio::set(s, "pad1.file", "A name that is much too long for it") && strlen(s.pads[0].file) == 23);
     assert(patchio::set(s, "pad3.trig", "44") && patchio::set(s, "gate5.func", "7"));
     std::string t = patchio::toText(s);
     patch::Settings r;
     patchio::fromText(r, t);
-    assert(!strcmp(r.pads[1].file, "Snare 8wav") && r.pads[2].trigger == 44 && r.gateFn[4].func == patch::BtnFunc::NextPatch);
-    assert(patchio::set(r, "pad2.file", "") && !r.pads[1].file[0]);
-    assert(patchio::toJson(s).find("\"pad2.file\":\"Snare 8wav\"") != std::string::npos);
+    assert(r.pads[2].trigger == 44 && r.gateFn[4].func == patch::BtnFunc::NextPatch);
     assert(patchio::choicesJson().find("\"gate.func\":[\"Mute") != std::string::npos);
-    patchio::fromText(r, "osca.shape=3\nvoct.a=4\n");  // a patch from the oscillator days still loads
-    assert(r.voct[0] == patch::VoctFunc::Samples);
+    // v3.65: a patch with samples still loads. The samples are gone, the rest of it stays
+    patchio::fromText(r, "osca.shape=3\nvoct.a=4\npad2.file=Snare\npad2.trig=3\nout7.jackkind=4\nout3.mode=3\n");
+    assert(r.voct[0] == patch::VoctFunc::Nothing && r.pads[1].trigger == 3);
+    assert(r.extra[6].jackKind == 0 && r.port[6].jackMod == patch::JACK_NOTHING && r.out[2].mode == (patch::OutMode)3);
+    // the CV jack of a drum: one at a time, and a jack that did something else is taken over
+    patch::Settings d;
+    assert(patch::drumJack(d, 2) == -1);
+    patch::setDrumJack(d, 2, 5);
+    assert(patch::drumJack(d, 2) == 5);
+    patch::setDrumJack(d, 2, 1);
+    assert(patch::drumJack(d, 2) == 1 && d.extra[5].jackKind == 0);
+    patch::setDrumJack(d, 2, -1);
+    assert(patch::drumJack(d, 2) == -1);
   }
 } v323Check;
 

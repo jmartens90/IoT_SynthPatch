@@ -36,6 +36,7 @@ inline void noteName(int key, char out[8]) {
 namespace flag {  // of one measurement. The first five mean the same as in octdrift.h
 using namespace octdrift::flag;
 constexpr uint8_t WRONG_NOTE = 32;  // the zero crossings say more than 100 ct something else
+constexpr uint8_t HOLE = 64;        // v3.72.4 samples got lost during it, so it was measured again (only a remark)
 constexpr uint8_t BAD = NO_SIGNAL | UNSTABLE | CLIPPED | WRONG_NOTE;
 // of a sweep
 constexpr uint8_t DOWN = 2;
@@ -267,11 +268,12 @@ inline int summaryLine(char *out, int size, uint32_t session, const Sweep &w, in
   return (int)(l.at - out);
 }
 
-// ---- one sweep
+// ---- one note on both oscillators
 // How long a note takes is decided while it sounds. After the first wait it measures 1 second (40 periods
 // for a low note), and then looks at the result: sure enough, and are both halves the same? If it is still
 // sliding, the older part is dropped (= more settling). If it is noisy, it goes on (= more averaging).
-class Runner {
+// (v3.59: on its own, because the thermal validation in abtest.h measures its notes in the same way.)
+class NoteMeter {
  public:
   static constexpr int TRIES = 2;                // measured again once
   static constexpr double SURE = 0.3, SAME = 0.4;  // cents: good enough to go to the next note
@@ -280,36 +282,29 @@ class Runner {
   static constexpr int ROOM = 240;               // points: 6 seconds
   static constexpr float MIN_LEVEL = 0.001f;     // -60 dB: no fundamental to measure
 
-  void start(uint32_t t, uint32_t id, uint32_t ms, uint32_t settleMs, uint8_t flags) {
-    memset(&w_, 0, sizeof w_);  // (w_ = Sweep{} would make 5 KB on the stack first)
-    w_.magic = SWEEP, w_.t = t, w_.id = id, w_.flags = flags;
-    began_ = ms, settle_ = settleMs;
-    step_ = 0, fresh_ = true, volts_ = 0;
+  void restart() {  // a new sweep: forget that an oscillator was silent
+    on_ = false;
     for (Osc &o : osc_) o.dead = 0;
   }
-  void stop() { step_ = -1; }
-  bool running() const { return step_ >= 0; }
-  int step() const { return step_; }
-  int key() const { return keyOf(w_.down(), step_); }
-  bool down() const { return w_.down(); }
-  const Sweep &sweep() const { return w_; }
+  void stop() { on_ = false; }
+  bool on() const { return on_; }
+  const Point &point(int i) const { return p_[i]; }
 
-  bool wantsNote() const { return running() && fresh_; }
-  void began(const uint32_t fastSeq[OSCS], const uint16_t dac[OSCS], const bool clipped[OSCS], uint32_t ms) {
-    fresh_ = false;
-    noteMs_ = ms;
-    const float v = voltsOf(key());
-    // A big step (from C4 to A0) gets more time: 0.25 s per octave
-    const uint32_t wait = settle_ + (uint32_t)(250 * std::fabs(v - volts_));
-    volts_ = v;
+  // The jacks just got the voltage of this key. expect = the frequency to look around (the note itself when
+  // nothing better is known), waitMs = first let it settle, zeroMs = the time that atMs counts from
+  void began(int key, const double expect[OSCS], uint32_t waitMs, const uint32_t fastSeq[OSCS], const uint16_t dac[OSCS],
+             const bool clipped[OSCS], uint32_t ms, uint32_t zeroMs) {
+    on_ = true;
+    key_ = key, noteMs_ = ms, began_ = zeroMs;
     for (int i = 0; i < OSCS; i++) {
       Osc &o = osc_[i];
       const int dead = o.dead;
       o = Osc();
       o.dead = dead;
-      o.from = ms + wait;
+      o.expect = expect[i];
+      o.from = ms + waitMs;
       o.seq = fastSeq[i] + 3;  // the first zero-crossing reading that only holds this note
-      Point &p = w_.step[step_].osc[i];
+      Point &p = p_[i];
       p = Point{};
       p.hz = NAN;
       p.atMs = ms - began_;
@@ -320,49 +315,41 @@ class Runner {
   // True = start the tone meter of this oscillator now, around hz
   bool wantsMeter(int i, uint32_t ms, double &hz) {
     Osc &o = osc_[i];
-    if (!running() || fresh_ || o.done || o.listening || (int32_t)(ms - o.from) < 0) return false;
-    // Normally around the note. The second try goes where the zero crossings are, if that is elsewhere
-    const double want = targetHz(key());
-    o.centre = o.tries && o.rough > 0 && std::fabs(1200 * std::log2(o.rough / want)) > 100 ? o.rough : want;
+    if (!on_ || o.done || o.listening || (int32_t)(ms - o.from) < 0) return false;
+    // The second try goes where the zero crossings are, if that is elsewhere
+    o.centre = o.tries && o.rough > 0 && std::fabs(1200 * std::log2(o.rough / o.expect)) > 100 ? o.rough : o.expect;
     o.listening = true, o.startMs = ms, o.lookMs = ms;
     o.first = o.n = 0;
     hz = o.centre;
     return true;
   }
-  bool listening(int i) const { return running() && !fresh_ && osc_[i].listening && !osc_[i].done; }
+  bool listening(int i) const { return on_ && osc_[i].listening && !osc_[i].done; }
   void add(int i, const tonemeter::Point &p, uint32_t ms) {
     Osc &o = osc_[i];
     if (!listening(i)) return;
     if (o.n && p.t <= pts_[i][o.n - 1].t) {  // samples got lost and the meter began again: so do we
       o.first = o.n = 0;
+      p_[i].flags |= flag::HOLE;
       o.startMs = ms - (uint32_t)(p.t * 1000);
     }
     if (o.n < ROOM) pts_[i][o.n++] = p;
   }
   // The normal counter: only to check that it is the right note, and how loud
   void rough(int i, uint32_t seq, bool ok, float hz, float vpp) {
-    if (!running() || fresh_) return;
+    if (!on_) return;
     Osc &o = osc_[i];
     if ((int32_t)(seq - o.seq) < 0) return;
     if (ok) o.rough = hz;
-    Point &p = w_.step[step_].osc[i];
+    Point &p = p_[i];
     if (!o.done) p.vpp20 = (uint8_t)std::min(255.0f, vpp * 20);
   }
-  // Every few ms. True = the sweep is complete
-  bool tick(uint32_t ms, float tempC, float rh, bool climateOk) {
-    if (!running() || fresh_) return false;
+  // Every few ms. True = both oscillators are ready, look at point()
+  bool tick(uint32_t ms) {
+    if (!on_) return false;
     for (int i = 0; i < OSCS; i++)
       if (listening(i)) look(i, ms);
     if (!osc_[0].done || !osc_[1].done) return false;
-    Step &s = w_.step[step_];
-    s.tempC100 = climateOk ? (int16_t)std::lround(tempC * 100) : INT16_MIN;
-    s.rhC100 = climateOk ? (uint16_t)std::lround(rh * 100) : 0;
-    if (++step_ < STEPS) {
-      fresh_ = true;
-      return false;
-    }
-    step_ = -1;
-    w_.tookMs = ms - began_;
+    on_ = false;
     return true;
   }
 
@@ -370,7 +357,7 @@ class Runner {
   struct Osc {
     bool done = false, listening = false;
     uint32_t from = 0, startMs = 0, lookMs = 0, seq = 0;
-    double centre = 0;
+    double expect = 0, centre = 0;
     float rough = 0, best = 1e9;
     int first = 0, n = 0, tries = 0;
     int dead = 0;  // notes in a row without any signal
@@ -405,7 +392,7 @@ class Runner {
     const double bad = f.sure + std::fabs(f.halves) + (wrong ? 1000 : 0) + (f.ok ? 0 : 500);
     if (bad < o.best) {
       o.best = bad;
-      Point &q = w_.step[step_].osc[i];
+      Point &q = p_[i];
       const float t0 = p[0].t, t1 = p[n - 1].t;
       q.hz = f.hz;
       q.atMs = o.startMs - began_ + (uint32_t)(500 * (t0 + t1));
@@ -413,15 +400,15 @@ class Runner {
       q.settleMs = (uint16_t)std::min<uint32_t>(65535, o.startMs - noteMs_ + (uint32_t)(1000 * t0));
       q.measureMs = (uint16_t)(1000 * (t1 - t0));
       q.count = n;
-      q.flags = (q.flags & flag::CLIPPED) | (shaky ? flag::UNSTABLE : 0) | (wrong ? flag::WRONG_NOTE : 0) |
-                (std::fabs(1200 * std::log2(f.hz / targetHz(key()))) > 100 ? flag::FAR : 0);
+      q.flags = (q.flags & (flag::CLIPPED | flag::HOLE)) | (shaky ? flag::UNSTABLE : 0) | (wrong ? flag::WRONG_NOTE : 0) |
+                (std::fabs(1200 * std::log2(f.hz / targetHz(key_))) > 100 ? flag::FAR : 0);
     }
     if (shaky || wrong) return again(i, ms, 0);
     finish(i);
   }
   void again(int i, uint32_t ms, uint8_t why) {
     Osc &o = osc_[i];
-    Point &p = w_.step[step_].osc[i];
+    Point &p = p_[i];
     if (why && !(p.hz > 0)) p.flags |= why;
     // Nothing plugged in? Then trying everything twice would only make the sweep too long
     if (++o.tries >= TRIES || (why == flag::NO_SIGNAL && o.dead >= 3)) return finish(i);
@@ -430,7 +417,7 @@ class Runner {
   }
   void finish(int i) {
     Osc &o = osc_[i];
-    Point &p = w_.step[step_].osc[i];
+    Point &p = p_[i];
     if (p.hz > 0) p.flags &= ~flag::NO_SIGNAL;
     o.dead = p.flags & flag::NO_SIGNAL ? o.dead + 1 : 0;
     p.tries = std::min(o.tries, TRIES - 1);
@@ -438,14 +425,69 @@ class Runner {
     o.done = true;
   }
 
+  bool on_ = false;
+  int key_ = REF;
+  uint32_t began_ = 0, noteMs_ = 0;
+  Point p_[OSCS] = {};
+  Osc osc_[OSCS];
+  tonemeter::Point pts_[OSCS][ROOM], copy_[ROOM];
+  float work_[ROOM];
+};
+// A big step (from C4 to A0) gets more time: 0.25 s per octave
+inline uint32_t waitFor(uint32_t settleMs, float fromV, float toV) { return settleMs + (uint32_t)(250 * std::fabs(toV - fromV)); }
+
+// ---- one sweep
+class Runner {
+ public:
+  void start(uint32_t t, uint32_t id, uint32_t ms, uint32_t settleMs, uint8_t flags) {
+    memset(&w_, 0, sizeof w_);  // (w_ = Sweep{} would make 5 KB on the stack first)
+    w_.magic = SWEEP, w_.t = t, w_.id = id, w_.flags = flags;
+    began_ = ms, settle_ = settleMs;
+    step_ = 0, fresh_ = true, volts_ = 0;
+    note_.restart();
+  }
+  void stop() { step_ = -1, note_.stop(); }
+  bool running() const { return step_ >= 0; }
+  int step() const { return step_; }
+  int key() const { return keyOf(w_.down(), step_); }
+  bool down() const { return w_.down(); }
+  const Sweep &sweep() const { return w_; }
+
+  bool wantsNote() const { return running() && fresh_; }
+  void began(const uint32_t fastSeq[OSCS], const uint16_t dac[OSCS], const bool clipped[OSCS], uint32_t ms) {
+    fresh_ = false;
+    const float v = voltsOf(key());
+    const double want[OSCS] = {targetHz(key()), targetHz(key())};
+    note_.began(key(), want, waitFor(settle_, volts_, v), fastSeq, dac, clipped, ms, began_);
+    volts_ = v;
+  }
+  bool wantsMeter(int i, uint32_t ms, double &hz) { return note_.wantsMeter(i, ms, hz); }
+  bool listening(int i) const { return note_.listening(i); }
+  void add(int i, const tonemeter::Point &p, uint32_t ms) { note_.add(i, p, ms); }
+  void rough(int i, uint32_t seq, bool ok, float hz, float vpp) { note_.rough(i, seq, ok, hz, vpp); }
+  // Every few ms. True = the sweep is complete
+  bool tick(uint32_t ms, float tempC, float rh, bool climateOk) {
+    if (!running() || fresh_ || !note_.tick(ms)) return false;
+    Step &s = w_.step[step_];
+    for (int i = 0; i < OSCS; i++) s.osc[i] = note_.point(i);
+    s.tempC100 = climateOk ? (int16_t)std::lround(tempC * 100) : INT16_MIN;
+    s.rhC100 = climateOk ? (uint16_t)std::lround(rh * 100) : 0;
+    if (++step_ < STEPS) {
+      fresh_ = true;
+      return false;
+    }
+    step_ = -1;
+    w_.tookMs = ms - began_;
+    return true;
+  }
+
+ private:
   Sweep w_{};
   int step_ = -1;
   bool fresh_ = false;
   float volts_ = 0;
-  uint32_t began_ = 0, noteMs_ = 0, settle_ = 500;
-  Osc osc_[OSCS];
-  tonemeter::Point pts_[OSCS][ROOM], copy_[ROOM];
-  float work_[ROOM];
+  uint32_t began_ = 0, settle_ = 500;
+  NoteMeter note_;
 };
 
 }  // namespace keydrift

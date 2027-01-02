@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "thermalcal.h"
 #include "voct.h"
 
 namespace tuner {
@@ -123,6 +124,7 @@ void Tuner::update(const freq::Reading &r) {
   // The monitor hears every reading, whoever plays the oscillator, but not what the tuner or a
   // calibration does with it. A hold that MIDI took over is a fixed voltage now: no correction.
   mon_.add(r.valid && !paused_ ? r.hz : 0, s_.mode == Mode::Quantize ? s_.qCorrV : s_.mode == Mode::Hold && !external_ ? s_.corrV : 0.0f);
+  if (offSaveMs_ && millis() - offSaveMs_ > 3000 && voct::flashQuiet()) offSaveMs_ = 0, save();
   if (monSaveMs_ && millis() - monSaveMs_ > 3000 && voct::flashQuiet()) {
     monSaveMs_ = 0;
     voct::Busy busy("save monitor");
@@ -261,8 +263,8 @@ void Tuner::quickUpdate(const freq::Reading &r) {
   apply();
 }
 
+// The engine asks these two every millisecond. Reading one float can't go wrong halfway, so they need no lock
 float Tuner::quantCorr() {
-  Guard lk;
   return s_.mode == Mode::Quantize && !paused_ ? s_.qCorrV : 0.0f;
 }
 
@@ -352,6 +354,16 @@ bool Tuner::recenter(const freq::Reading &r) {
   return true;
 }
 
+void Tuner::setOffset(float cents) {
+  Guard lk;
+  const float v = constrain(cents / 1200.0f, -0.5f, 0.5f);
+  if (s_.mode == Mode::Hold && s_.targetHz > 0) s_.targetHz *= powf(2.0f, v - s_.offsetV), nHist_ = 0;  // (as in recenter)
+  s_.offsetV = v;
+  changed_ = true;
+  offSaveMs_ = millis() | 1;
+  apply();
+}
+
 void Tuner::resetOffset() {
   Guard lk;
   s_.offsetV = 0;
@@ -383,7 +395,11 @@ void Tuner::setZeroNote(int n) {
 }
 
 bool Tuner::tableFits() const { return table_.fits(zeroNote(), voct::bipolar(), voct::swapped()); }
-float Tuner::lin(float v, bool evenIfOff) const { return (linOn_ || evenIfOff) && tableFits() ? table_.volts(v) : 0.0f; }
+float Tuner::lin(float v, bool evenIfOff) const {
+  // v3.59: the thermal table takes the place of this one, never both. It only fits when 0 V = C4
+  if (!evenIfOff && zeroNote() == 60 && thermalcal::settings().play) return thermalcal::playVolts(ch_, v);
+  return (linOn_ || evenIfOff) && tableFits() ? table_.volts(v) : 0.0f;
+}
 float Tuner::linVolts(float v, bool evenIfOff) {
   Guard lk;
   return lin(v, evenIfOff);
@@ -391,6 +407,10 @@ float Tuner::linVolts(float v, bool evenIfOff) {
 Tuner::Lin Tuner::linState() {
   Guard lk;
   return table_.empty() ? Lin::None : !tableFits() ? Lin::NoFit : linOn_ ? Lin::On : Lin::Off;
+}
+void Tuner::refresh() {
+  Guard lk;
+  apply();
 }
 void Tuner::setLin(bool on) {
   Guard lk;
@@ -415,10 +435,7 @@ bool Tuner::saveTable(const VcoTable &t) {
   return true;
 }
 
-float Tuner::offsetVolts() {
-  Guard lk;
-  return s_.offsetV;
-}
+float Tuner::offsetVolts() { return s_.offsetV; }
 
 void Tuner::reapply() {
   Guard lk;

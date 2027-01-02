@@ -1,4 +1,6 @@
 #include "ui_task.h"
+#include "blelink.h"
+#include "patchio.h"
 #include "wifinet.h"
 
 #include <Arduino.h>
@@ -16,13 +18,16 @@
 #include "freq.h"
 #include "modengine.h"
 #include "octdrift_task.h"
+#include "thermalcal.h"
 #include "panel.h"
-#include "sampler.h"
+#include "splash.h"
 #include "storage.h"
 #include "st7789.h"
 #include "tuner.h"
 #include "ui.h"
+#include "thermstate.h"
 #include "voct.h"
+#include "vref_jacks.h"
 #include "psram_alloc.h"
 #include "web.h"
 #include "webpatch.h"
@@ -33,7 +38,13 @@ extern volatile uint32_t loopsPerSec;  // main.cpp: how often loop() ran in the 
 
 namespace ui_task {
 
-static patch::Settings cfg;          // THE settings; the Ui edits them through a reference
+// THE settings; the Ui edits them through a reference. In the PSRAM (v3.60.2): the engine needs the internal RAM.
+// Made by begin(), because the PSRAM does not work yet before setup().
+static patch::Settings &settingsRef() {
+  static patch::Settings &t = inPsram<patch::Settings>();
+  return t;
+}
+#define cfg settingsRef()
 static std::atomic<uint8_t> wifiReq{(uint8_t)patch::WifiMode::On};
 static St7789 tft;
 static bool screenOn = true;
@@ -65,7 +76,7 @@ static bool take(const patch::Settings &s, size_t len) {
   if (len < offsetof(patch::Settings, play) || len > sizeof(s)) return false;
   const bool good = s.version == patch::Settings::VERSION;
   if (good) cfg = s;  // else: an old layout, keep defaults
-  patch::mergeLfo(cfg);
+  patch::upgrade(cfg);
   for (auto &d : cfg.trimDir)
     if (d != 1 && d != 2) d = 1;  // not set yet: Erica Synths VCO3, clockwise = wider
   // Before v3.22 the interval of a Transpose button was an unused 0: that was "Octave up"
@@ -137,7 +148,7 @@ class FirmwareHost : public UiHost {
  public:
   void settingsChanged(const patch::Settings &s) override {
     // cfg is the only Settings object, so s IS cfg: an envelope added here shows in the menu too.
-    if (&s == &cfg) patch::autoSeqEnvelopes(cfg, prevVoct_);
+    if (&s == &cfg) patch::autoSeqEnvelopes(cfg, prevVoct_), patchio::forgetUnused(cfg);
     prevVoct_[0] = s.voct[0];
     prevVoct_[1] = s.voct[1];
     modengine::apply(s);  // the engine picks it up at its next 1 ms tick
@@ -165,8 +176,18 @@ class FirmwareHost : public UiHost {
     tuner::tuners[0].resetCorrection();
     tuner::tuners[1].resetCorrection();
   }
-  void tunerOpen(int input) override { tuner::tuners[input].pause(); }
-  void tunerClose(int input, float hz) override { tuner::tuners[input].resume(hz); }
+  void tunerOpen(int input) override {
+    vref::take(vref::CALIBRATION);
+    tuner::tuners[input].pause();
+  }
+  void tunerClose(int input, float hz) override {
+    tuner::tuners[input].resume(hz);
+    vref::give(vref::CALIBRATION);
+  }
+  vref::State refState() override { return vref::state(); }
+  std::string refSet(int mask, int volts) override { return vref::set(mask, volts, vref::Owner::Module); }
+  void refLeave() override { vref::leave(vref::Owner::Module); }
+  int refZero(int o) override { return tuner::tuners[o].zeroNote(); }
   voctcode::Code voctCode(int input, float v) override { return voct::codeFor(input, v); }
   void trimVolts(int input, float v) override { tuner::tuners[input].setOverride(v); }
   void monitorSet(int input, bool on, float limit) override { tuner::tuners[input].setMonitor(on, limit); }
@@ -174,6 +195,37 @@ class FirmwareHost : public UiHost {
   OscMon monitor(int input) override { return tuner::tuners[input].monitor(); }
   octdrift::Status octStatus() override { return octdrift::status(); }
   std::string octStart(const octdrift::Plan &c) override { return octdrift::start(c); }
+  abtest::Live abLive() override { return octdrift::abLive(); }
+  int thermalCalc() override {
+    const auto s = thermalcal::settings();
+    return s.turns ? 2 : s.opt.exact;
+  }
+  void setThermalCalc(int v) override {
+    auto s = thermalcal::settings();
+    s.turns = v == 2, s.opt.exact = v == 1;
+    thermalcal::set(s);
+  }
+  bool thermalPlay() override { return thermalcal::settings().play; }
+  void setThermalPlay(bool on) override {
+    auto s = thermalcal::settings();
+    s.play = on;
+    thermalcal::set(s);
+  }
+  quickcal::Live quickLive() override { return octdrift::quickLive(); }
+  std::string quickStart() override { return octdrift::quickStart(); }
+  std::string quickApply() override { return octdrift::quickApply(); }
+  thermal::Adjust thermalAdjust() override { return thermalcal::adjust(); }
+  void setThermalAdjust(const thermal::Adjust &a, const char *why) override { thermalcal::setAdjust(a, why); }
+  thermal::Slope thermalSlope(int o) override { return thermalcal::slope(o); }
+  bool canUndoAdjust() override { return thermalcal::canUndo(); }
+  void undoAdjust() override { thermalcal::undoAdjust(); }
+  void voctSetOffset(int ch, float cents) override { tuner::tuners[ch].setOffset(cents); }
+  warmup::Live warmLive() override { return octdrift::warmLive(); }
+  std::string warmStart(const warmup::Config &c) override { return octdrift::warmStart(c); }
+  std::string warmArm(bool on, const warmup::Config &c) override { return octdrift::warmArm(on, c); }
+  adaptive::Live adaptLive() override { return octdrift::adaptLive(); }
+  std::string adaptStart(const adaptive::Config &c) override { return octdrift::adaptStart(c); }
+  std::string adaptArm(bool on, const adaptive::Config &c) override { return octdrift::adaptArm(on, c); }
   std::string octTune() override { return octdrift::tune(); }
   void octStop() override { octdrift::stop(); }
   void calMute(bool on) override { modengine::setCalMute(on); }
@@ -202,8 +254,6 @@ class FirmwareHost : public UiHost {
   }
   void toggleMute(int out) override { modengine::toggleMute(out); }
   bool muted(int out) override { return modengine::live().mutes >> out & 1; }
-  std::vector<std::string> sampleFiles() override { return sampler::files(); }
-  void samplePlay(int pad) override { sampler::trigger(pad, 1.0f); }
   void drumRecord() override { modengine::drumRecord(); }
   void noteRecord(int q) override { modengine::noteRecord(q); }
   bool seqRunning() override { return modengine::live().clockRunning; }
@@ -235,6 +285,17 @@ class FirmwareHost : public UiHost {
   void wifiForget(const std::string &s) override { wifinet::forget(s); }
   void wifiAdd(const std::string &s, const std::string &p) override { wifinet::add(s, p); }
   void wifiScan() override { wifinet::scan(); }
+  bool btWanted() override { return blelink::wanted(); }
+  bool btEnabled() override { return blelink::enabled(); }
+  void setBtWanted(bool on) override { blelink::setWanted(on); }
+  std::string btCode() override { return blelink::code(); }
+  std::string btState() override { return blelink::stateName(); }
+  std::string prepareOff() override { return thermstate::prepare(); }
+  int shutdownS() override { return thermstate::preparedS(); }
+  void restartModule() override {
+    datalog::flush();
+    ESP.restart();
+  }
   bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) override { return wifinet::scanResults(out); }
   std::vector<PatchEntry> patchList() override {
     std::vector<PatchEntry> out;
@@ -270,6 +331,24 @@ static FirmwareHost host;
 static volatile uint8_t toolWanted = 0;  // a Ui::Tool
 void requestTool(int tool) { toolWanted = (uint8_t)tool; }
 
+// v3.52: the tool that is open, for the phone app. The ui task writes the answer, a few times per second
+// and only while somebody asks for it; the web task reads it. Both hold the WebLock.
+static volatile uint32_t toolAskedMs = 0;  // 0 = never
+static volatile bool toolClose = false;
+static std::string toolText = "{\"tool\":0}", toolUse;
+static int toolUseD = 0;
+std::string toolJson() {
+  toolAskedMs = millis() | 1;
+  WebLock lk;
+  return toolText;
+}
+void useTool(const std::string &label, int d) {
+  WebLock lk;
+  toolUse = label;
+  toolUseD = d;
+}
+void closeTool() { toolClose = true; }
+
 // ---------------------------------------------------------------- screen on / off
 void setScreen(bool on) {
   if (on == screenOn) return;
@@ -288,8 +367,8 @@ void setScreen(bool on) {
 static UiLive collect() {
   UiLive l;
   modengine::Live m = modengine::live();
-  for (int i = 0; i < patch::NUM_OUT; i++) {
-    l.cv[i] = m.cv[i];
+  for (int i = 0; i < patch::NUM_OUT; i++) l.cv[i] = m.cv[i];
+  for (int i = 0; i < patch::NUM_MODULES; i++) {
     l.phase[i] = m.phase[i];
     l.stage[i] = m.stage[i];
     l.hz[i] = m.hz[i];
@@ -297,7 +376,8 @@ static UiLive collect() {
   l.trig = m.trig;
   l.gates = m.gates;
   l.mutes = m.mutes;
-  l.padsOn = sampler::playing();
+  l.buttons = m.buttons;
+  l.drumOut = m.drumOut;
   for (int v = 0; v < 2; v++) l.voctV[v] = m.voctV[v];
   for (int v = 0; v < 4; v++) {
     l.voiceGate[v] = m.voice[v].gate && v < m.voices;
@@ -312,6 +392,11 @@ static UiLive collect() {
   l.midiAgeMs = m.midiAgeMs;
   l.midiLastCh = m.midiLastCh;
   l.tickUs = m.tickUs;
+  {
+    const rxhealth::Report h = freq::health();
+    l.audioFps = (uint32_t)(h.takenFps + 0.5f), l.audioLost = h.lost + h.missed;
+  }
+  l.load = m.load;
   l.bpm = m.bpm;
   l.clockExt = m.clockExt;
   l.clockRunning = m.clockRunning;
@@ -419,6 +504,10 @@ static UiLive collect() {
 }
 
 // ---------------------------------------------------------------- the task
+static std::atomic<float> bootPart{0};
+static std::atomic<const char *> bootBusy{"Starting"};
+void booting(float part, const char *busy) { bootBusy = busy, bootPart = part; }
+
 static void task(void *) {
   static Canvas canvas;  // 150 KB, in PSRAM if there is any
   // The menu is built from thousands of small objects (every list item keeps its own
@@ -441,6 +530,27 @@ static void task(void *) {
   uint32_t encDownMs = 0;
   bool encLong = false, encLongUsed = false, encIgnore = false;
   bool firstFrame = true;
+
+  // v3.53: the loading screen. Until the module has started, but never longer than 8 seconds: without its
+  // WiFi network the start takes longer, and you may want to use the module. Any button ends it too.
+  if (canvas.ok()) {
+    const uint32_t t0 = millis();
+    uint32_t readyMs = 0;
+    for (;;) {
+      const uint32_t t = millis() - t0;
+      const float part = bootPart.load();
+      splash::draw(canvas, t / 1000.0f, part, bootBusy.load());
+      tft.push(canvas, firstFrame);
+      if (firstFrame) tft.backlight(cfg.screen.brightness * 255 / 100);
+      firstFrame = false;
+      if (part >= 1 && !readyMs) readyMs = t;
+      if ((readyMs && t > splash::OPEN_S * 1000 + 300 && t > readyMs + 300) || t > 8000) break;
+      const panel::State p = modengine::live().panel;
+      if (t > 500 && (p.encButton || p.menu1 || p.menu2)) break;
+      vTaskDelay(pdMS_TO_TICKS(40));
+    }
+    lastDet = panel::encoderDetents();
+  }
 
   stall::Heart heart("screen", 500);
   for (;;) {
@@ -529,6 +639,21 @@ static void task(void *) {
       lastInputMs = now;
       ui.openTool((Ui::Tool)tool);
     }
+    // v3.52 the phone app looks at a tool: then the screen stays on, because the measuring is done by the page
+    const bool appLooks = toolAskedMs && now - toolAskedMs < 5000;
+    {
+      if (toolClose && ui.tool() != Ui::Tool::None) ui.home();
+      toolClose = false;
+      std::string label;
+      int d;
+      {
+        WebLock lk;
+        label.swap(toolUse);
+        d = toolUseD;
+      }
+      if (!label.empty()) ui.useTool(label, d);
+      if (appLooks && screenOn && ui.tool() != Ui::Tool::None) lastInputMs = now;
+    }
     {  // v3.41: the oscillator monitor. A new warning wakes the screen, once; it goes away by itself in tune
       static int warned = 0;
       static uint32_t lookMs = 0;
@@ -537,8 +662,7 @@ static void task(void *) {
         int warn = 0;
         for (int i = 0; i < tuner::CHANNELS; i++) warn |= tuner::tuners[i].monitor().warning() << i;
         if (warn & ~warned) {
-          setScreen(true);
-          lastInputMs = now;
+          if (!octdrift::longTest()) setScreen(true), lastInputMs = now;  // (v3.72 a test needs the dark, see below)
           ui.warn(warn);
         } else if (warn != warned && !warn) {
           ui.warn(0);
@@ -556,6 +680,8 @@ static void task(void *) {
       continue;
     }
 
+    static bool touched = false;  // since power on
+    touched |= anything;
     if (!screenOn) {
       // Don't leave the tuner open in the dark: it pauses a drift loop.
       if (ui.current()->holdsJack()) ui.home();
@@ -582,7 +708,12 @@ static void task(void *) {
 
     // --- auto off
     uint16_t offMin = patch::AUTO_OFF_MIN[cfg.screen.autoOff];
-    if (offMin && now - lastInputMs > offMin * 60000UL && ui.current() != ui.tunerPage() &&
+    uint32_t offMs = offMin * 60000UL;
+    // v3.72: when this screen goes off, both oscillators jump about 4 ct (seen in six recordings). In the middle of a test that
+    // measures tenths of a ct that is the largest error there is. So a long test has the screen off from its beginning, and
+    // when you look at it only for half a minute. A test that began by itself at power on does not wait for that
+    if (octdrift::longTest()) offMs = touched ? 30000 : 2000;
+    if (offMs && now - lastInputMs > offMs && ui.current() != ui.tunerPage() &&
         !ui.current()->keepAwake()) {
       setScreen(false);
       continue;
@@ -590,7 +721,17 @@ static void task(void *) {
 
     // --- draw
     if (canvas.ok()) {
-      ui.draw(canvas, collect());
+      static uint32_t toolMs = 0;
+      if (appLooks && now - toolMs > 250) {
+        toolMs = now;
+        ToolView v;
+        ui.drawTool(canvas, collect(), v);
+        std::string j = ui.tool() == Ui::Tool::None ? "{\"tool\":0}" : v.json((int)ui.tool());
+        WebLock lk;
+        toolText.swap(j);
+      } else {
+        ui.draw(canvas, collect());
+      }
       tft.push(canvas, firstFrame);
       frames++;
       if (firstFrame) {
@@ -678,8 +819,11 @@ void requestPatch(const patch::Settings &s) {
 }
 
 Info info() {
-  return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), (uint32_t)(ESP.getPsramSize() / 1024)};
+  // getPsramSize() walks through every block of the PSRAM heap while the interrupts are blocked. So: once
+  static const uint32_t psramKB = ESP.getPsramSize() / 1024;
+  return Info{taskStarted, canvasGood, screenOn, frames, tft.strips(), psramKB};
 }
+bool isOn() { return screenOn; }
 void testPattern() { testReq = true; }
 patch::WifiMode wifiRequest() { return (patch::WifiMode)wifiReq.load(); }
 

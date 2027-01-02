@@ -7,11 +7,21 @@ on:
     paths: ["firmware/**", ".github/workflows/firmware.yml"]
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tests of the calculations, on the PC
+        run: sh firmware/driftlog/tools/run_tests.sh
+
   build:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        project: [firmware/bringup]
+        project: [bringup, driftlog]
+    env:
+      # driftlog's platformio.ini has a Windows folder here
+      PLATFORMIO_BUILD_DIR: ${{ github.workspace }}/build
     steps:
       - uses: actions/checkout@v4
       - uses: actions/cache@v4
@@ -19,14 +29,16 @@ jobs:
           path: |
             ~/.cache/pip
             ~/.platformio
-          key: pio-${{ runner.os }}-${{ hashFiles(format('{0}/platformio.ini', matrix.project)) }}
+          key: pio-${{ runner.os }}-${{ matrix.project }}-${{ hashFiles(format('firmware/{0}/platformio.ini', matrix.project)) }}
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
       - run: pip install platformio
+      - name: Example passwords, so it compiles
+        run: cp -n firmware/${{ matrix.project }}/include/secrets.example.h firmware/${{ matrix.project }}/include/secrets.h
       - name: Build
-        run: pio run -d ${{ matrix.project }}
+        run: pio run -d firmware/${{ matrix.project }}
       - uses: actions/upload-artifact@v4
         with:
-          name: bringup-firmware
-          path: ${{ matrix.project }}/.pio/build/*/firmware.bin
+          name: ${{ matrix.project }}-firmware
+          path: build/*/firmware.bin

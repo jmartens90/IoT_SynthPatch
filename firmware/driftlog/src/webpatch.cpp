@@ -2,12 +2,13 @@
 //
 //   GET  /patch                        the page (tabs: Sequencer, Song, Outputs, Patches)
 //   GET  /api/patch                    the live patch: {"name":..,"modified":..,"values":{"out1.mode":3,...}}
+//                                      ?short=1: without the notes and hits (for the app, v3.51)
 //   GET  /api/patch/choices            names for the drop-downs ({"out.mode":["Off","LFO",...],...})
 //   POST /api/patch?out1.mode=3&seq.notes=36,48,...   change live settings (any number at once)
 //   GET  /api/patches                  {"active":..,"modified":..,"list":[{"name":..,"bytes":..}]}
 //   POST /api/patches/save?name=       store the live patch as /patches/<name>.txt
 //   POST /api/patches/load?name=       load a stored patch (missing settings = defaults)
-//   GET  /api/presets  POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
+//   GET  /api/presets (?short=1: only the names)   POST /api/presets/load?i=   built-in patches with wiring tips (presets.h)
 //   GET  /api/styles                   the patching styles and their cables (presets.h)
 //   GET  /api/monitor  POST /api/monitor?on=1&limit=10&restart=1   the oscillator monitor (oscmon.h)
 //   POST /api/patches/new              the default voice, not stored until you save
@@ -29,19 +30,32 @@
 
 #include "bach.h"
 
+#include <memory>
 #include <Preferences.h>
 
 #include <algorithm>
 #include <cmath>
 
 #include "modengine.h"
+#include "caplog.h"
+#include "datalog.h"
+#include "models.h"
 #include "octdrift_task.h"
+#include "thermstate.h"
+#include "tuner.h"
+#include "vref_jacks.h"
+#include <LittleFS.h>
+
+#include "thermalcal.h"
 #include "patchio.h"
 #include "patchpage.h"
 #include "presets.h"
+#include "templates.h"
 #include "storage.h"
 #include "tuner.h"
 #include "ui_task.h"
+#include "freq.h"
+#include <esp_timer.h>
 #include "voct.h"
 
 namespace webpatch {
@@ -53,6 +67,7 @@ static bool modified = false;  // changed since then
 static String pathOf(const String &name) { return "/patches/" + name + ".txt"; }
 static String songPath(const String &name) { return "/songs/" + name + ".txt"; }
 static void remember();
+static bool saveNow(const String &name);
 static String songName;  // the song in RAM (sequencer source "Song"), "" = none
 
 // Song file -> the spare buffer -> swap: the engine switches at its next tick (song.h).
@@ -117,7 +132,7 @@ static patch::Settings &editCopy() {
 static void sendPatch() {
   patch::Settings &s = editCopy();
   String j = "{\"name\":\"" + active + "\",\"modified\":" + (modified ? "true" : "false") + ",\"values\":";
-  j += patchio::toJson(s).c_str();
+  j += patchio::toJson(s, srv->hasArg("short"), srv->arg("part").c_str()).c_str();
   srv->send(200, "application/json", j + "}");
 }
 
@@ -128,7 +143,8 @@ static void handleSet() {
     if (srv->argName(i) == "plain" || srv->argName(i) == "brief") continue;  // the (empty) body, see below
     if (!patchio::set(s, srv->argName(i).c_str(), srv->arg(i).c_str())) bad += " " + srv->argName(i);
   }
-  patch::mergeLfo(s);
+  patch::upgrade(s);
+  joins::tidy(s);
   ui_task::requestPatch(s);
   modified = true;
   if (bad.length()) {
@@ -194,6 +210,10 @@ static bool store(const String &name, String cat, String style) {
 static void handleSave() {
   String name;
   if (!nameArg(name)) return;
+  if (!srv->hasArg("cat")) {  // v3.51 the app: category and style stay those of the patch that plays
+    if (saveNow(name)) return handleList();
+    return srv->send(500, "text/plain", "could not write the file (card or flash full?)");
+  }
   if (!store(name, patchio::cleanName(srv->arg("cat").c_str()).c_str(), srv->arg("style"))) {
     srv->send(500, "text/plain", "could not write the file (card or flash full?)");
     return;
@@ -221,7 +241,7 @@ static void applyPatchText(const String &text) {
   // A patch file (or preset) lists what it uses; everything else is OFF, not the default voice.
   for (int i = 0; i < patch::NUM_OUT; i++) {
     s.out[i].mode = patch::OutMode::Off;
-    s.out[i].trigger = (uint8_t)i;  // a file that names no trigger means the gate jack above it
+    s.out[i].trigger = (uint8_t)i;  // a file that names no trigger means the gate jack above it (9..16 have none)
   }
   patchio::applyControls(s, text.c_str());  // v3.24.3: the buttons and gate functions follow the patch
   // A CV that was muted with a Mute button must not stay silent when that button is now something else
@@ -241,6 +261,7 @@ static void applyPatchText(const String &text) {
 }
 
 static void presetList() {
+  const bool names = srv->hasArg("short");
   String j = "[";
   for (int i = 0; i < presets::COUNT; i++) {
     auto esc = [](const char *t) {
@@ -253,6 +274,10 @@ static void presetList() {
       return o;
     };
     const auto &p = presets::LIST[i];
+    if (names) {
+      j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"cat\":\"" + esc(p.category) + "\"}";
+      continue;
+    }
     j += String(i ? "," : "") + "{\"name\":\"" + esc(p.name) + "\",\"about\":\"" + esc(p.about) +
          "\",\"wiring\":\"" + esc(p.wiring) +
          "\",\"text\":\"" + esc(p.text) + "\",\"cat\":\"" + esc(p.category) + "\",\"style\":\"" + esc(p.style) + "\"}";
@@ -297,14 +322,751 @@ static void setMonitor() {  // on=0/1, limit=cents, restart=1: only what changes
 
 // v3.47 the multi-octave drift test (octdrift.h), for the Tools tab. A number that is not there = null
 static String jnum(double v, int digits) { return std::isnan(v) ? String("null") : String(v, digits); }
+// v3.59 the thermal validation: the live numbers, the settings, and which table there is
+static String thermalJson() {
+  const abtest::Live l = octdrift::abLive();
+  const thermalcal::Settings c = thermalcal::settings();
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  const abtest::Climate k = thermalcal::climate(NAN);
+  auto two = [](const char *name, const float *v, int digits) { return ",\"" + String(name) + "\":[" + jnum(v[0], digits) + "," + jnum(v[1], digits) + "]"; };
+  String j;
+  j.reserve(1900);
+  j = "{\"id\":\"" + String(thermal::idOf(cal).c_str()) + "\",\"test\":\"" + l.id + "\",\"ref\":" + String(cal.osc[0].refTemp, 2) + ",\"scale\":[" +
+      String(cal.osc[0].scale, 6) + "," + String(cal.osc[1].scale, 6) + "],\"range\":[" + String(cal.trainLo, 2) + "," + String(cal.trainHi, 2) +
+      "],\"old\":" + String((int)thermalcal::hasOld()) + ",\"play\":" + String((int)c.play) + ",\"calc\":" + String(c.turns ? 2 : c.opt.exact ? 1 : 0) +
+      ",\"beyond\":" + String((int)c.opt.beyond) + ",\"tau\":" + String(c.tauS, 0) + ",\"limit\":" + String(c.opt.limitCt, 0) +
+      ",\"temp\":" + jnum(k.filteredC, 2) + ",\"rate\":" + jnum(k.rate, 3) + ",\"trend\":\"" + thermal::trend(k.rate) + "\",\"out\":" +
+      String((int)(k.filteredC < cal.trainLo || k.filteredC > cal.trainHi)) + ",\"comp\":" + String((int)l.comp) + ",\"check\":" + String((int)l.checking);
+  if (l.haveCheck) j += two("c4raw", l.c4Raw, 2) + two("c4comp", l.c4Comp, 2) + ",\"c4at\":" + String(l.c4At);
+  if (l.haveSweep)
+    j += two("raw", l.rawRms, 2) + two("rms", l.compRms, 2) + two("p95", l.p95, 2) + two("max", l.max, 2) + two("better", l.better, 1) +
+         two("betterc4", l.betterC4, 1) + two("span0", l.raw27, 2) + two("span1", l.comp27, 2);
+  // v3.61 the trims, and Quick Cal
+  const thermal::Slope s[2] = {thermalcal::slope(0), thermalcal::slope(1)};
+  const quickcal::Live q = octdrift::quickLive();
+  auto duo = [](const char *name, double a, double b, int digits) { return ",\"" + String(name) + "\":[" + jnum(a, digits) + "," + jnum(b, digits) + "]"; };
+  const thermal::Adjust adj = thermalcal::adjust();
+  j += duo("trim", s[0].trim, s[1].trim, 2) + duo("coef", s[0].scale, s[1].scale, 4) + duo("reft", s[0].refTemp, s[1].refTemp, 1) +
+       duo("off", tuner::tuners[0].offsetVolts() * 1200, tuner::tuners[1].offsetVolts() * 1200, 1) + ",\"undo\":" + String((int)thermalcal::canUndo()) +
+       ",\"own\":" + String((int)!(std::isnan(adj.coef[0]) && std::isnan(adj.coef[1]) && std::isnan(adj.refTemp[0]) && std::isnan(adj.refTemp[1])));
+  j += ",\"q\":{\"phase\":" + String((int)q.phase) + ",\"done\":" + String(q.done) + ",\"all\":" + String(quickcal::PASSES * quickcal::STEPS) +
+       ",\"key\":" + String(q.key) + ",\"apply\":" + String((int)q.canApply()) + ",\"note\":\"" + q.note + "\"";
+  if (q.now[0].verdict != quickcal::Verdict::None) {
+    const quickcal::Result &a = q.now[0], &b = q.now[1];
+    j += duo("slope", a.slope, b.slope, 2) + duo("suggest", a.suggested, b.suggested, 2) + duo("rms", a.rms, b.rms, 2) + duo("pred", a.predicted, b.predicted, 2) +
+         duo("before", q.before[0], q.before[1], 2) + duo("promised", q.predicted[0], q.predicted[1], 2) + ",\"say\":[\"" + quickcal::text(a.verdict) +
+         "\",\"" + quickcal::text(b.verdict) + "\"],\"ct\":[";
+    for (int o = 0; o < 2; o++)
+      for (int n = 0; n < quickcal::NOTES; n++) j += String(n ? "," : o ? ",[" : "[") + jnum(q.now[o].ct[n], 2) + (n == quickcal::NOTES - 1 ? "]" : "");
+    j += "]";
+  }
+  return j + "}}";
+}
+// v3.62 the warm-up test (warmup.h) and how warm the module thinks it is
+// The time without power before a start: [most likely, at least, at most, where it comes from], or null
+static String offJson(const startup::Info &i) {
+  if (i.offMostS() == startup::UNKNOWN_S) return "null";
+  return "[" + String(i.offS()) + "," + String(i.offLeastS()) + "," + String(i.offMostS()) + ",\"" + (i.powerOn ? startup::name(startup::From(i.from)) : "the power stayed on") + "\"]";
+}
+static String warmJson() {
+  const warmup::Live l = octdrift::warmLive();
+  const startup::Info i = thermstate::info();
+  const abtest::Climate c = thermalcal::climate(NAN);
+  auto two = [](const char *name, const float *v, int digits) { return ",\"" + String(name) + "\":[" + jnum(v[0], digits) + "," + jnum(v[1], digits) + "]"; };
+  String j;
+  j.reserve(900);
+  j = "{\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"duration\":" + String(l.cfg.durationS) + ",\"interval\":" +
+      String(l.cfg.intervalS) + ",\"session\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"sweeps\":" + String(l.sweeps) +
+      ",\"took\":" + String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(warmup::PLACES) + ",\"key\":" + String(l.key) +
+      ",\"note\":\"" + l.note + "\"";
+  if (l.have) j += two("first", l.first, 2) + two("c4", l.c4, 2) + two("scale", l.scale, 2) + two("rms", l.rms, 2);
+  j += ",\"state\":\"" + String(startup::name(thermstate::now(c.rate))) + "\",\"start\":\"" + startup::name(startup::kind(i)) + "\",\"on\":" +
+       String(thermstate::sinceOnMs() / 1000) + ",\"off\":" + (i.offS() == startup::UNKNOWN_S ? String("null") : String(i.offS())) +
+       ",\"temp\":" + jnum(c.filteredC, 2) + ",\"temp0\":" + jnum(i.tempC, 2) + ",\"sd\":" + String((int)datalog::sdPresent()) + ",\"sessions\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  return j + "]}";
+}
+// v3.69 "Prepare for shutdown": saves the temperature and the time now, and then writes nothing for 30 s
+static void prepareOff() {
+  const char *err = thermstate::prepare();
+  if (*err) return srv->send(409, "text/plain", err);
+  for (int i = 0; i < 100 && !thermstate::preparedS(); i++) delay(20);  // the control task does it
+  srv->send(thermstate::preparedS() ? 200 : 500, "text/plain", thermstate::preparedS() ? String(thermstate::preparedS()) : String("Could not save it"));
+}
+static void sendWarm() { srv->send(200, "application/json", warmJson()); }
+static void setWarm() {  // do = arm | disarm | start (minutes, interval = s) | stop | delete (session)
+  const String what = srv->arg("do");
+  warmup::Config c = octdrift::warmLive().cfg;
+  if (srv->hasArg("minutes")) c.durationS = lroundf(srv->arg("minutes").toFloat() * 60);
+  if (srv->hasArg("interval")) c.intervalS = srv->arg("interval").toInt();
+  const char *err = "";
+  if (what == "arm" || what == "disarm") err = octdrift::warmArm(what == "arm", c);
+  else if (what == "start") err = octdrift::warmStart(c);
+  else if (what == "stop" && octdrift::warmLive().running) octdrift::stop();  // (never another test)
+  else if (what == "delete") err = octdrift::erase(strtoul(srv->arg("session").c_str(), nullptr, 10)) ? "" : "That test is running, or it is gone already";
+  if (*err) return srv->send(409, "text/plain", err);
+  delay(60);  // the control task does it: then the answer shows it
+  sendWarm();
+}
+// Text in pieces, so nothing big is kept in the memory. False = the download was cancelled
+struct Pieces {
+  String chunk;
+  Pieces(const char *name, const char *head) {
+    srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(name) + "\"");
+    srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+    srv->send(200, "text/csv", "");
+    chunk.reserve(4096);
+    chunk = head;
+  }
+  bool put(const char *s, int n) {
+    if (chunk.length() + n > 3900) srv->sendContent(chunk), chunk = "";
+    chunk.concat(s, n);
+    return srv->client().connected();
+  }
+  ~Pieces() {
+    if (chunk.length()) srv->sendContent(chunk);
+    srv->sendContent("");
+  }
+};
+static String stamp(uint32_t t) {
+  char b[24];
+  const time_t tt = t;
+  struct tm g;
+  localtime_r(&tt, &g);
+  strftime(b, sizeof b, "%Y%m%d_%H%M", &g);
+  return b;
+}
+static void warmCsv() {
+  const auto all = octdrift::warmSessions();
+  const uint32_t id = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : all.empty() ? 0 : all.back();
+  static warmup::Head &h = inPsram<warmup::Head>();
+  struct Boots {  // per start of the firmware: when was the power switched on?
+    uint32_t onUnix = 0;
+    float first[2] = {NAN, NAN};
+  } b;
+  octdrift::WarmReader look;  // first the clock: it was only known after the first sweeps
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !b.onUnix) b.onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  look.sweep = [&](const warmup::Sweep &w) {
+    for (int o = 0; o < 2; o++)
+      if (std::isnan(b.first[o])) b.first[o] = warmup::errorOf(w, warmup::RAW, o, 0);
+  };
+  if (!octdrift::readWarm(id, h, look)) return srv->send(404, "text/plain", "no such warm-up test");
+  Pieces out(("warmup_" + stamp(id) + ".csv").c_str(), warmup::CSV_HEAD);
+  octdrift::WarmReader to;
+  bool here = true;
+  char line[warmup::CSV_LINE];
+  to.sweep = [&](const warmup::Sweep &w) {
+    for (int s = 0; s < warmup::PLACES && here; s++)
+      for (int o = 0; o < warmup::OSCS && here; o++)
+        if (abtest::done(w.place[s])) here = out.put(line, warmup::csvLine(line, sizeof line, id, h, w, b.onUnix, s, o, b.first[o]));
+  };
+  octdrift::readWarm(id, h, to);
+}
+// The temperature of every second. boot = one start of the module, or from and to = unix times, or session = a warm-up test.
+// step = only one in so many seconds
+static void temperatureCsv() {
+  uint32_t boot = srv->arg("boot").toInt(), from = 0, to = UINT32_MAX;
+  if (srv->hasArg("from")) from = strtoul(srv->arg("from").c_str(), nullptr, 10);
+  if (srv->hasArg("to")) to = strtoul(srv->arg("to").c_str(), nullptr, 10);
+  if (srv->hasArg("session")) {
+    static warmup::Head &h = inPsram<warmup::Head>();
+    static adaptive::Head &a = inPsram<adaptive::Head>();
+    const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+    if (octdrift::readAdapt(id, a, {})) h.start = a.base.start;
+    else if (!octdrift::readWarm(id, h, {})) return srv->send(404, "text/plain", "no such warm-up test");
+    boot = h.start.bootId;
+  }
+  if (!boot && !from) boot = thermstate::info().bootId;
+  const uint32_t step = std::max(1L, srv->arg("step").toInt());
+  Pieces out(boot ? ("temperature_boot" + String(boot) + ".csv").c_str() : ("temperature_" + stamp(from) + ".csv").c_str(),
+             "unix_time,utc,boot_id,uptime_s,temp_c,rh_pct\n");
+  thermstate::read(boot, from, to, [&](const thermstate::Block &b) {
+    char line[120];
+    for (int i = 0; i < b.n; i++) {
+      const uint32_t on = b.sinceOnMs / 1000 + i, t = b.unix ? b.unix + i : 0;
+      if (on % step || (from && t < from) || t > to) continue;
+      octdrift::Line l{line, line + sizeof line};
+      if (t) octdrift::timeCols(l, t);
+      else l.put("%s", ",");
+      l.put(",%lu,%lu", (unsigned long)b.bootId, (unsigned long)on);
+      l.num(b.tempC(i), 3);
+      l.num(b.rhC100 == 0xFFFF ? NAN : b.rhC100 / 100.0, 1);
+      l.put("%s", "\n");
+      if (!out.put(line, l.at - line)) return false;
+    }
+    return true;
+  });
+}
+
+// v3.63 the models and the profiles (models.h)
+static String cellJson(const models::Cell &c) {
+  if (!c.n) return "null";
+  return "[" + jnum(c.rms, 2) + "," + jnum(c.p95, 1) + "," + jnum(c.max, 1) + "," + jnum(c.within5, 1) + "," + String(c.n) + "]";
+}
+static void sendModels() {
+  const models::Job k = models::job();
+  String j;
+  j.reserve(9000);
+  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"warm\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"adp\":[", first = true;
+  for (uint32_t s : octdrift::adaptSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"ab\":[", first = true;
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  auto names = [&](const char *key, const char *const *n, int count) {
+    j += String("],\"") + key + "\":[";
+    for (int i = 0; i < count; i++) j += String(i ? ",\"" : "\"") + n[i] + "\"";
+  };
+  names("models", models::MODEL_NAME, models::MODELS), names("parts", models::PART_NAME, models::PARTS), names("kindnames", models::KIND_NAME, models::KINDS);
+  j += "]";
+  if (k.haveKinds) {
+    j += ",\"kinds\":[";
+    for (int o = 0; o < models::OSCS; o++) {
+      j += String(o ? "," : "") + "{\"best\":" + String(k.chosen[o]) + ",\"cells\":[";
+      for (int i = 0; i < k.kinds; i++) j += (i ? "," : "") + cellJson(k.kind[o][i]);
+      j += "]}";
+    }
+    j += "]";
+  }
+  models::table([&](const models::Table &t) {
+    if (!t.session) return;
+    j += ",\"table\":{\"session\":" + String(t.session) + ",\"fresh\":" + String((int)t.fresh) + ",\"own\":[" + String((int)t.own[0]) + "," +
+         String((int)t.own[1]) + "],\"check\":[" + jnum(t.check[0], 2) + "," + jnum(t.check[1], 2) + "],\"cells\":[";
+    for (int o = 0; o < models::OSCS; o++)
+      for (int p = 0; p < models::PARTS; p++)
+        for (int m = 0; m < models::MODELS; m++) j += (m ? "," : p ? "],[" : o ? "]],[[" : "[[") + cellJson(t.cell[o][p][m]);
+    j += "]]]}";
+  });
+  j += ",\"prof\":[";
+  for (int o = 0; o < models::OSCS; o++) {
+    const models::Stored s = models::stored(o);
+    j += o ? ",[" : "[";
+    for (int i = 0; i < 3; i++) {
+      const models::Profile &p = s.p[i];
+      if (i) j += ",";
+      if (!s.have[i]) {
+        j += "null";
+        continue;
+      }
+      j += "{\"id\":\"" + String(models::idOf(p).c_str()) + "\",\"why\":\"" + models::fitsNow(p, o) + "\",\"valid\":" + String(p.valid) + ",\"tests\":" +
+           String(p.sessions) + ",\"cold\":" + String(p.coldStarts) + ",\"at\":" + String(p.learnedAt);
+      auto num = [&](const char *n, float v, int digits) { j += String(",\"") + n + "\":" + jnum(v, digits); };
+      num("pitch", p.pitchCt, 2), num("scale", p.scaleCt, 3), num("heat", p.heatS, 0), num("cool", p.coolS, 0), num("wp", p.warmPitchCt, 1);
+      num("wpt", p.warmPitchS, 0), num("ws", p.warmScaleCt, 2), num("wst", p.warmScaleS, 0), num("lo", p.minC, 1), num("hi", p.maxC, 1);
+      num("rms", p.rms, 2), num("p95", p.p95, 1), num("max", p.max, 1), num("in5", p.within5, 1);
+      j += "}";
+    }
+    j += "]";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+static std::vector<uint32_t> numbers(const String &list) {  // with a comma between them
+  std::vector<uint32_t> v;
+  for (int at = 0; at < (int)list.length();) {
+    int end = list.indexOf(',', at);
+    if (end < 0) end = list.length();
+    if (const uint32_t x = strtoul(list.substring(at, end).c_str(), nullptr, 10)) v.push_back(x);
+    at = end + 1;
+  }
+  return v;
+}
+// do = compare (session, fresh=1: with the new profiles) | learn (train = numbers with a comma between, check) | stop
+//      use | back | forget (osc = 1, 2). Or name=.. and the text of a profile as the body
+static void setModels() {
+  const String what = srv->arg("do");
+  const int o = srv->arg("osc").toInt() - 1;
+  std::string err;
+  auto num = [](const String &s) { return (uint32_t)strtoul(s.c_str(), nullptr, 10); };
+  if (srv->hasArg("name")) {
+    const String body = srv->arg("plain");
+    err = body.length() > 4000 ? "That is no profile" : models::import(body.c_str());
+  } else if (what == "compare") {
+    err = models::compare(num(srv->arg("session")), srv->arg("fresh") == "1");
+  } else if (what == "learn") {
+    err = models::learn(numbers(srv->arg("train")), num(srv->arg("check")));
+  } else if (what == "stop") {
+    models::cancel();
+  } else if (o == 0 || o == 1) {
+    const models::Stored st = models::stored(o);
+    if (what == "use" && st.have[models::FRESH] && !models::enoughColdStarts(st.p[models::FRESH]))
+      err = "Its warm-up comes from one cold start only: learn from two of them at least (the check counts too)";
+    else if (what == "use" && !models::use(o)) err = "There is no new profile, or it can't be saved";
+    if (what == "back" && !models::back(o)) err = "There is no profile from before";
+    if (what == "forget") models::forget(o);
+  }
+  if (!err.empty()) return srv->send(409, "text/plain", err.c_str());
+  sendModels();
+}
+static void modelsCsv() {
+  const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;  // made at the first line, so a wrong number still gives a 404
+  const bool ok = models::csv(id, srv->arg("fresh") == "1", [&](const char *s, int n) {
+    if (!out) out.reset(new Pieces(("thermal_models_" + stamp(id) + ".csv").c_str(), models::CSV_HEAD));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
+}
+// v3.70 the cross-validation (predict.h). GET: how far it is and the result. stop = which moment (0 = only the first C2 C4 C6,
+// 7 = never), so the answer stays small. POST: do=go (tests = numbers with a comma between, kind = always that one, -1 = it chooses) | stop
+// v3.72.3 does every sample of the audio inputs arrive? (rxhealth.h)
+static void sendCapture() {
+  const rxhealth::Report r = freq::health();
+  const modengine::Live m = modengine::live();
+  uint32_t avgUs, rounds, late;
+  modengine::engineStats(avgUs, rounds, late);
+  // How slow is the PSRAM now: read one number of each cache line of 64 KB, twice what the cache can hold
+  float psramNs = NAN;
+  constexpr size_t BYTES = 64 * 1024, LINE = 32;
+  if (volatile uint32_t *p = (volatile uint32_t *)heap_caps_malloc(BYTES, MALLOC_CAP_SPIRAM)) {
+    for (size_t i = 0; i < BYTES / 4; i += LINE / 4) p[i] = i;
+    const int64_t t = esp_timer_get_time();
+    for (size_t i = 0; i < BYTES / 4; i += LINE / 4) (void)p[i];
+    psramNs = (esp_timer_get_time() - t) * 1000.0f / (BYTES / LINE);
+    heap_caps_free((void *)p);
+  }
+  String j;
+  j.reserve(900);
+  j = "{\"say\":\"" + String(rxhealth::verdict(r)) + "\",\"good\":" + String((int)(r.windows && !r.lostNow && r.madeFps >= rxhealth::LOW_FPS && r.madeFps < 48400)) + ",\"taken_fps\":" + jnum(r.takenFps, 0) +
+      ",\"taken_low_fps\":" + jnum(r.takenLow, 0) + ",\"made_fps\":" + jnum(r.madeFps, 0) + ",\"overflows\":" + String(r.lost) + ",\"overflows_now\":" + String(r.lostNow) +
+      ",\"missed\":" + String(r.missed) + ",\"first_lost_s\":" + String(r.firstLostS) + ",\"last_lost_s\":" + String(r.lastLostS) + ",\"windows\":" + String(r.windows) + ",\"bad_windows\":" + String(r.badWindows) +
+      ",\"read_fails\":" + String(r.fails) + ",\"partial_reads\":" + String(r.partial) + ",\"flat_blocks\":" + String(r.flat) + ",\"gap_us\":[" + jnum(r.gapAvgUs, 0) + "," + String(r.gapMaxUs) + "," +
+      String(r.gapTopUs) + "],\"work_us\":[" + String(r.busyLowUs) + "," + jnum(r.busyAvgUs, 0) + "," + String(r.busyMaxUs) + "," + String(r.busyTopUs) + "],\"need_perc\":" + jnum(r.needPercent(), 1) +
+      ",\"stack_free\":" + String(freq::stackFree()) + ",\"psram_ns\":" + jnum(psramNs, 0) + ",\"cpu_mhz\":" + String(getCpuFrequencyMhz()) + ",\"power_saving\":" +
+#ifdef CONFIG_PM_ENABLE
+      "1" +
+#else
+      "0" +  // (this firmware is built without it: the clock speed never changes)
+#endif
+      String(",\"engine_rounds\":") + String(rounds) + ",\"engine_late\":" + String(m.lateTicks) + ",\"uptime\":" + String(millis() / 1000) + "}";
+  srv->send(200, "application/json", j);
+}
+// v3.72.4 every moment with lost samples, and what happened then (caplog.h)
+static void captureCsv() {
+  Pieces out("capture_log.csv", "");
+  caplog::read([&](const char *s, int n) { return out.put(s, n); });
+}
+static void sendPredict() {
+  const int q = constrain(srv->arg("stop").toInt(), 0L, (long)predict::STOPS - 1);
+  const models::Job k = models::job();
+  String j;
+  j.reserve(7000);
+  j = "{\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"stack\":" + String(k.stackFree) + ",\"stop\":" + String(q) + ",\"adp\":[";
+  bool first = true;
+  for (uint32_t s : octdrift::adaptSessions()) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"other\":[", first = true;
+  for (uint32_t s : octdrift::warmSessions()) j += (first ? "" : ",") + String(s), first = false;
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  j += "],\"ab\":[", first = true;  // (which of those are A/B tests: the page says it behind the date)
+  for (const auto &s : octdrift::sessions())
+    if (s.ab) j += (first ? "" : ",") + String(s.id), first = false;
+  auto names = [&](const char *key, const char *const *n, int count) {
+    j += String("],\"") + key + "\":[";
+    for (int i = 0; i < count; i++) j += String(i ? ",\"" : "\"") + n[i] + "\"";
+  };
+  names("stops", predict::STOP_NAME, predict::STOPS), names("kinds", predict::KIND_NAME, predict::KINDS), names("ways", predict::WAY_NAME, predict::CHECKS);
+  j += "]";
+  models::crossed([&](const models::Cross &x) {
+    if (!x.n) return;
+    auto cells = [&](const models::Cell (&c)[2][predict::STOPS][predict::CHECKS]) {
+      for (int o = 0; o < 2; o++)
+        for (int w = 0; w < predict::CHECKS; w++) j += (w ? "," : o ? "],[" : "[[") + cellJson(c[o][q][w]);
+      j += "]]";
+    };
+    j += ",\"tests\":[";
+    for (int i = 0; i < x.n; i++) {
+      const auto &t = x.one[i];
+      const uint32_t off = t.boot.offS();
+      j += String(i ? "," : "") + "{\"id\":" + String(t.session) + ",\"left\":\"" + t.left + "\",\"scored\":" + String((int)t.scored) + ",\"warm\":" + String((int)t.warm) +
+           ",\"restarts\":" + String(t.interrupted) + ",\"cut\":" + String((int)t.cut) + ",\"pitch\":" + String((int)t.pitchOnly) + ",\"off\":" + (t.warm && off != startup::UNKNOWN_S ? String(off) : String("null")) +
+           ",\"x\":[" + jnum(t.x[0], 1) + "," + jnum(t.x[1], 1) + "],\"kind\":[" + String(t.kind[0]) + "," + String(t.kind[1]) + "]";
+      if (t.scored) j += ",\"notes\":", cells(x.notes[i]), j += ",\"keys\":", cells(x.keys[i]);
+      j += "}";
+    }
+    j += "],\"all\":", cells(x.notes[models::Cross::ALL]), j += ",\"allkeys\":", cells(x.keys[models::Cross::ALL]);
+    j += ",\"per\":[";  // together, for every stop: RMS and % within 5 ct, predicted
+    for (int o = 0; o < 2; o++)
+      for (int s = 0; s < predict::STOPS; s++) j += (s ? "," : o ? "],[" : "[") + cellJson(x.notes[models::Cross::ALL][o][s][predict::PREDICTED]);
+    j += "]],\"cost\":[";
+    for (int o = 0; o < 2; o++)
+      for (int i = 0; i < predict::KINDS; i++) j += (i ? "," : o ? "],[" : "[") + jnum(x.cost[o][i], 2);
+    j += "]],\"perc\":[" + jnum(x.perC[0], 1) + "," + jnum(x.perC[1], 1) + "],\"percfrom\":[" + String(x.perCFrom[0]) + "," + String(x.perCFrom[1]);
+    j += "],\"best\":[" + String(x.best[0]) + "," + String(x.best[1]) + "]";
+  });
+  srv->send(200, "application/json", j + "}");
+}
+static void setPredict() {
+  if (srv->arg("do") == "stop") models::cancel();
+  else if (const char *err = models::cross(numbers(srv->arg("tests")), srv->hasArg("kind") ? constrain(srv->arg("kind").toInt(), -1L, (long)predict::KINDS - 1) : -1); *err) return srv->send(409, "text/plain", err);
+  sendPredict();
+}
+static void predictCsv() {
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;
+  models::crossCsv([&](const char *s, int n) {
+    if (!out) out.reset(new Pieces("cross_validation.csv", predict::csvHead().c_str()));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", "Do a cross-validation first");
+}
+static void profileFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
+  const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  const models::Stored s = models::stored(o);
+  if (!s.have[i]) return srv->send(404, "text/plain", "no such profile");
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(models::idOf(s.p[i]).c_str()) + ".txt\"");
+  srv->send(200, "text/plain", models::toText(s.p[i]).c_str());
+}
+
+// v3.71 the warm-up models (warmmodel.h): per oscillator in use, the one before, and a new one, with how sure they are
+static void sendWarmModels() {
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  const abtest::Climate c = thermalcal::climate(NAN);
+  auto four = [](const predict::Check &k) { return "[" + jnum(k.rms, 2) + "," + jnum(k.p95, 1) + "," + jnum(k.max, 1) + "," + jnum(k.in5, 1) + "]"; };
+  String j;
+  j.reserve(6000);
+  j = "{\"table\":\"" + String(thermal::idOf(cal).c_str()) + "\",\"temp\":" + jnum(c.filteredC, 2) + ",\"bipolar\":" + String((int)voct::bipolar()) + ",\"swap\":" +
+      String((int)voct::swapped()) + ",\"hz\":[";
+  for (int o = 0; o < 2; o++) {
+    const freq::Reading r = freq::latestFast(o);
+    j += String(o ? "," : "") + jnum(r.valid ? r.hz : NAN, 1);
+  }
+  j += "],\"osc\":[";
+  for (int o = 0; o < 2; o++) {
+    const models::WarmCopy st = models::warmStored(o);
+    j += o ? ",[" : "[";
+    for (int i = 0; i < 3; i++) {
+      if (i) j += ",";
+      if (!st->have[i]) {
+        j += "null";
+        continue;
+      }
+      const predict::Saved &s = st->p[i];
+      const char *why = models::warmFits(s, o);
+      const predict::Sure sure = predict::sure(s, why, c.filteredC, NAN);
+      j += "{\"id\":\"" + String(predict::idOf(s).c_str()) + "\",\"name\":\"" + s.name + "\",\"kind\":\"" + predict::KIND_NAME[s.m.kind] + "\",\"why\":\"" + why + "\",\"tests\":" +
+           String(s.trains) + ",\"cold\":" + String(s.cold) + ",\"breaks\":" + String(s.breaks) + ",\"at\":" + String(s.learnedAt) + ",\"lo\":" + jnum(s.lo, 1) + ",\"hi\":" +
+           jnum(s.hi, 1) + ",\"perc\":" + jnum(s.m.pitch.perC, 1) + ",\"from\":" + String(s.perCFrom) + ",\"ready\":" + String(predict::readyAt(s)) + ",\"check\":[";
+      for (int q = 0; q < predict::STOPS; q++) j += (q ? "," : "") + four(s.check[q]);
+      j += "],\"played\":" + String(s.played) + ",\"stop\":" + String(s.playedMin) + ",\"real\":" + (s.played ? four(s.real) : String("null")) + ",\"level\":\"" + sure.name() + "\",\"reasons\":[";
+      for (int k = 0; k < sure.n; k++) j += String(k ? ",\"" : "\"") + sure.why[k] + "\"";
+      j += "]}";
+    }
+    j += "]";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+// do = use | back | forget | name (slot, name), osc = 1, 2. do = import: the text is the body, it becomes a new one
+static void setWarmModels() {
+  const String what = srv->arg("do");
+  const int o = srv->arg("osc") == "2", slot = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  std::string err;
+  if (octdrift::adaptLive().running) err = "A test is running: wait until it has finished";
+  else if (what == "import") err = srv->arg("plain").length() > 9000 || !predict::isWarmText(srv->arg("plain").c_str()) ? "That is no warm-up model" : models::import(srv->arg("plain").c_str());
+  else if (what == "use" && !models::warmUse(o)) err = "There is no new model, or it can't be saved";
+  else if (what == "back" && !models::warmBack(o)) err = "There is no model from before";
+  else if (what == "forget") models::warmForget(o);
+  else if (what == "name" && !models::warmName(o, slot, srv->arg("name").c_str())) err = "Could not save the name";
+  if (!err.empty()) return srv->send(409, "text/plain", err.c_str());
+  sendWarmModels();
+}
+static void warmFile() {  // osc = 1, 2; slot = 0 in use, 1 before that, 2 new
+  const int o = srv->arg("osc") == "2", i = constrain(srv->arg("slot").toInt(), 0L, 2L);
+  const models::WarmCopy s = models::warmStored(o);
+  if (!s->have[i]) return srv->send(404, "text/plain", "no such model");
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(predict::idOf(s->p[i]).c_str()) + ".txt\"");
+  srv->send(200, "text/plain", predict::toText(s->p[i]).c_str());
+}
+
+// v3.64 the three-point test (adaptive.h) and what other plans would have done (adaptsim.h). One part of the test per
+// answer, so it stays small: part = 0 the whole test .. 7 the 88 keys, session = which one
+static void sendAdaptive() {
+  const adaptive::Live l = octdrift::adaptLive();
+  const startup::Info i = thermstate::info();
+  const abtest::Climate c = thermalcal::climate(NAN);
+  const models::Job k = models::job();
+  const int part = constrain(srv->arg("part").toInt(), 0L, (long)adaptive::PERIODS - 1);
+  uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  const auto all = octdrift::adaptSessions();
+  if (!id) id = l.session ? l.session : all.empty() ? 0 : all.back();
+  const uint32_t on = thermstate::sinceOnMs();
+  // How long was the power off before this test? The file is only opened when another test is chosen
+  static uint32_t headOf = 0;
+  static adaptive::Head &head = inPsram<adaptive::Head>();
+  static startup::Info start;
+  if (id && id != headOf) {
+    headOf = 0;
+    uint32_t onUnix = 0;
+    octdrift::AdaptReader look;  // (until the clock is known)
+    look.mark = [&](const warmup::Mark &m) {
+      if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+    };
+    look.enough = [&] { return onUnix != 0; };
+    if (octdrift::readAdapt(id, head, look)) {
+      start = head.base.start;
+      if (onUnix) start.onUnix = onUnix;
+      if (onUnix || l.session != id || !l.running) headOf = id;  // (else the clock may still come)
+    }
+  }
+  startup::Info off = start;
+  const int32_t hand = thermstate::offOf(id);
+  if (hand >= 0) off.offByHand(hand);
+  String j;
+  j.reserve(6000);
+  j = "{\"off\":" + (id && (headOf == id || hand >= 0) ? offJson(off) : String("null")) + ",\"hand\":" + String((int)hand) + ",\"armed\":" + String((int)l.armed) + ",\"run\":" + String((int)l.running) + ",\"last\":" + String((int)l.last) + ",\"duration\":" + String(l.cfg.durationS) +
+      ",\"predict\":" + String(l.cfg.predict) + ",\"was\":" + String(headOf == id ? head.cfg.predict : l.session == id ? l.cfg.predict : 0) + ",\"every\":" + String(l.cfg.everyS) + ",\"bracket\":" + String(l.cfg.bracket) + ",\"newest\":" + String(l.cfg.newest) + ",\"last88\":" + String(l.cfg.last88) +
+      ",\"now\":" + String(l.session) + ",\"elapsed\":" + String(l.elapsedS) + ",\"left\":" + String(l.leftS) + ",\"sweeps\":" + String(l.sweeps) + ",\"took\":" +
+      String(l.tookS) + ",\"step\":" + String(l.step) + ",\"steps\":" + String(l.steps) + ",\"key\":" + String(l.key) + ",\"way\":" + String(l.way) + ",\"note\":\"" +
+      l.note + "\",\"scale\":[" + jnum(l.scale[0], 2) + "," + jnum(l.scale[1], 2) + "],\"age\":[";
+  for (int o = 0; o < 2; o++) j += String(o ? "," : "") + (std::isfinite(l.scale[o]) && l.running ? String((on - l.scaleOnMs[o]) / 1000) : String("null"));
+  j += "],\"ok\":[" + String((int)l.valid[0]) + "," + String((int)l.valid[1]) + "],\"rms\":[";
+  for (int o = 0; o < 2; o++)
+    for (int w = 0; w < adaptive::WAYS; w++) j += (w ? "," : o ? "],[" : "[") + jnum(l.rms[o][w], 2);
+  j += "]],\"state\":\"" + String(startup::name(thermstate::now(c.rate))) + "\",\"temp\":" + jnum(c.filteredC, 2) + ",\"temp0\":" + jnum(i.tempC, 2) + ",\"sd\":" +
+       String((int)datalog::sdPresent()) + ",\"busy\":" + String((int)k.busy) + ",\"failed\":" + String((int)k.failed) + ",\"text\":\"" + k.text + "\",\"part\":" + String(part) +
+       ",\"session\":" + String(id) + ",\"sessions\":[";
+  bool first = true;
+  for (uint32_t s : all) j += (first ? "" : ",") + String(s), first = false;
+  j += "],\"parts\":[";
+  for (int p = 0; p < adaptive::PERIODS; p++) j += String(p ? ",\"" : "\"") + adaptive::PERIOD_NAME[p] + "\"";
+  j += "]";
+  auto measured = [&](const adaptive::Table &t) {
+    j += ",\"meas\":[";
+    for (int o = 0; o < 2; o++) {
+      j += o ? ",[" : "[";
+      for (int w = 0; w < adaptive::WAYS; w++) {
+        const adaptive::Tally &a = t.cell[o][part][w];
+        const adaptive::Stable &s = t.stable[o][w];
+        j += String(w ? ",[" : "[") + jnum(a.rms(), 2) + "," + jnum(a.mean(), 2) + "," + jnum(a.n ? a.max : NAN, 2) + "," + jnum(a.p95(), 1);
+        for (int n = 0; n < 4; n++) j += "," + jnum(a.within(n), 1);
+        j += "," + String(a.n) + "," + String(a.bad) + "," + jnum(s.firstS, 0) + "," + jnum(s.fromS, 0) + "]";
+      }
+      j += "]";
+    }
+    j += "]";
+  };
+  bool have = l.session == id && (l.running || l.have);  // (the one of just now is in the memory)
+  if (have) octdrift::adaptTable(measured);
+  models::plans([&](const models::Plans &t) {
+    if (!id || t.session != id) return;
+    if (!have) measured(t.measured);
+    j += ",\"own\":[" + String((int)t.own[0]) + "," + String((int)t.own[1]) + "],\"warm\":[" + String((int)t.warm[0]) + "," + String((int)t.warm[1]) + "],\"check\":[" +
+         jnum(t.check[0][0], 2) + "," + jnum(t.check[0][1], 2) + "," + jnum(t.check[1][0], 2) + "," + jnum(t.check[1][1], 2) + "],\"plans\":[";
+    for (int n = 0; n < adaptsim::PLANS; n++)
+      j += String(n ? ",[\"" : "[\"") + adaptsim::PLAN[n].name + "\"," + cellJson(t.cell[0][part][n]) + "," + cellJson(t.cell[1][part][n]) + "]";
+    j += "]";
+  });
+  srv->send(200, "application/json", j + "}");
+}
+// do = arm | disarm | start (minutes, every = s, bracket, newest, last88) | stop | delete (session) | plans (session) | cancel
+// v3.69: off (session, s = the real time without power before that test, in seconds. "" = forget it)
+static void setAdaptive() {
+  const String what = srv->arg("do");
+  adaptive::Config c = octdrift::adaptLive().cfg;
+  if (srv->hasArg("minutes")) c.durationS = lroundf(constrain(srv->arg("minutes").toFloat(), 5.0f, 1440.0f) * 60);
+  if (srv->hasArg("every")) c.everyS = std::max(0L, srv->arg("every").toInt());
+  if (srv->hasArg("bracket")) c.bracket = srv->arg("bracket") == "1";
+  if (srv->hasArg("newest")) c.newest = srv->arg("newest") == "1";
+  if (srv->hasArg("last88")) c.last88 = srv->arg("last88") == "1";
+  if (srv->hasArg("predict")) c.predict = constrain(srv->arg("predict").toInt(), 0L, 255L);  // 0 = no, 1 + minutes, 255 = never stops
+  const uint32_t id = strtoul(srv->arg("session").c_str(), nullptr, 10);
+  const char *err = "";
+  if (what == "arm" || what == "disarm") err = octdrift::adaptArm(what == "arm", c);
+  else if (what == "start") err = octdrift::adaptStart(c);
+  else if (what == "stop" && octdrift::adaptLive().running) octdrift::stop();  // (never another test)
+  else if (what == "delete") err = octdrift::erase(id) ? "" : "That test is running, or it is gone already";
+  else if (what == "plans") err = models::plan(id);
+  else if (what == "off" && id) err = thermstate::setOff(id, srv->arg("s").length() ? constrain(srv->arg("s").toInt(), 0L, 30 * 86400L) : -1) ? "" : "Could not save it";
+  else if (what == "cancel") models::cancel();
+  if (*err) return srv->send(409, "text/plain", err);
+  delay(60);  // the control task does it: then the answer shows it
+  sendAdaptive();
+}
+static uint32_t adaptArg() {
+  const auto all = octdrift::adaptSessions();
+  return srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : all.empty() ? 0 : all.back();
+}
+static void adaptiveCsv() {
+  const uint32_t id = adaptArg();
+  static adaptive::Head &h = inPsram<adaptive::Head>();
+  uint32_t onUnix = 0;
+  float first[2] = {NAN, NAN};
+  octdrift::AdaptReader look;  // first the clock: it was only known after the first sweeps
+  look.mark = [&](const warmup::Mark &m) {
+    if (m.unix && !onUnix) onUnix = m.unix - m.sinceOnMs / 1000;
+  };
+  look.sweep = [&](const adaptive::Sweep &w) {
+    for (int o = 0; o < 2; o++)
+      if (std::isnan(first[o])) first[o] = adaptive::errorOf(w.place[0], adaptive::RAW, o);
+  };
+  static predict::Record &rec = inPsram<predict::Record>();
+  bool known = false;
+  look.played = [&](const predict::Record &r) { rec = r, known = true; };
+  if (!octdrift::readAdapt(id, h, look)) return srv->send(404, "text/plain", "no such three-point test");
+  if (h.cfg.predict && known) {  // v3.71 it played a prediction: that has a file of its own
+    Pieces own(("predictive_playback_" + stamp(id) + ".csv").c_str(), predict::PLAY_HEAD);
+    char line[predict::PLAY_LINE];
+    bool here = true;
+    octdrift::AdaptReader each;
+    each.sweep = [&](const adaptive::Sweep &w) {
+      for (int s = 0; s < w.n && here; s++)
+        for (int o = 0; o < 2 && here; o++)
+          if (adaptive::done(w.place[s])) here = own.put(line, predict::playLine(line, sizeof line, id, h, rec, w, s, o));
+    };
+    octdrift::readAdapt(id, h, each);
+    return;
+  }
+  Pieces out(("adaptive_warmup_" + stamp(id) + ".csv").c_str(), adaptive::CSV_HEAD);
+  struct Refs {  // the errors of C2 and C6, of the last sweeps: a scale can be a few sweeps old
+    int32_t sweep;
+    float ct[2][2];
+  };
+  std::vector<Refs> refs(64, Refs{-1, {{NAN, NAN}, {NAN, NAN}}});
+  char line[adaptive::CSV_LINE];
+  bool here = true;
+  octdrift::AdaptReader to;
+  to.sweep = [&](const adaptive::Sweep &w) {
+    if (!w.last && w.n > 2) {
+      Refs &r = refs[w.id % refs.size()];
+      r.sweep = w.id;
+      for (int o = 0; o < 2; o++) r.ct[o][0] = adaptive::errorOf(w.place[1], adaptive::CURRENT, o), r.ct[o][1] = adaptive::errorOf(w.place[2], adaptive::CURRENT, o);
+    }
+    for (int s = 0; s < w.n && here; s++)
+      for (int o = 0; o < 2 && here; o++) {
+        if (!adaptive::done(w.place[s])) continue;
+        const adaptive::Estimate &e = w.place[s].scale[o];
+        const Refs &r = refs[(e.sweep < 0 ? 0 : e.sweep) % refs.size()];
+        const float none[2] = {NAN, NAN};
+        here = out.put(line, adaptive::csvLine(line, sizeof line, id, h, w, onUnix, s, o, std::isfinite(e.ct) && r.sweep == e.sweep ? r.ct[o] : none, first[o]));
+      }
+  };
+  octdrift::readAdapt(id, h, to);
+}
+static void plansCsv() {
+  const uint32_t id = adaptArg();
+  if (models::job().busy) return srv->send(409, "text/plain", "It is still calculating: try again in a moment");
+  std::unique_ptr<Pieces> out;
+  const bool ok = models::planCsv(id, [&](const char *s, int n) {
+    if (!out) out.reset(new Pieces(("adaptive_models_" + stamp(id) + ".csv").c_str(), adaptsim::csvHead().c_str()));
+    return out->put(s, n);
+  });
+  if (!out) srv->send(404, "text/plain", ok ? "There are no notes in that test yet" : "no such test");
+}
+
+static void sendThermal() { srv->send(200, "application/json", thermalJson()); }
+// calc = 0 plain formula, 1 exact, 2 in turns; play, beyond, tau (s), limit (ct); do = restore | factory.
+// A table: the text of the CSV as the body, name = what to call it, keep = 1: the trims stay
+// v3.61: osc = 1 or 2 with trim, coef, reft or off = a number ("" = back to that of the table);
+// do = quick | apply | cancel | undo
+static void setThermal() {
+  std::string err;
+  if (srv->hasArg("name")) {
+    const String body = srv->arg("plain");
+    err = body.length() > 20000 ? "That file is too big for a table" : thermalcal::import(body.c_str(), srv->arg("name").c_str(), srv->arg("keep") == "1");
+  } else if (srv->arg("do") == "restore") {
+    err = thermalcal::restore();
+  } else if (srv->arg("do") == "factory") {
+    err = thermalcal::factory();
+  } else if (srv->arg("do") == "quick") {
+    err = octdrift::quickStart();
+    delay(60);  // the control task does it: then the answer shows it
+  } else if (srv->arg("do") == "apply") {
+    err = octdrift::quickApply();
+    delay(60);
+  } else if (srv->arg("do") == "cancel") {
+    if (octdrift::quickLive().busy()) octdrift::stop();  // (never a drift test)
+    delay(60);
+  } else if (srv->arg("do") == "undo") {
+    thermalcal::undoAdjust();
+  } else if (srv->hasArg("osc")) {
+    const int o = srv->arg("osc") == "2";
+    thermal::Adjust a = thermalcal::adjust();
+    auto num = [](const char *n, float &v) {
+      if (srv->hasArg(n)) v = srv->arg(n).length() ? srv->arg(n).toFloat() : NAN;
+    };
+    num("trim", a.trim[o]), num("coef", a.coef[o]), num("reft", a.refTemp[o]);  // (no trim = 0, see Adjust::limit)
+    thermalcal::setAdjust(a, "by hand");
+    if (srv->hasArg("off")) tuner::tuners[o].setOffset(srv->arg("off").toFloat());
+  } else {
+    thermalcal::Settings c = thermalcal::settings();
+    if (srv->hasArg("play")) c.play = srv->arg("play") == "1";
+    if (srv->hasArg("beyond")) c.opt.beyond = srv->arg("beyond") == "1";
+    if (srv->hasArg("tau")) c.tauS = srv->arg("tau").toFloat();
+    if (srv->hasArg("limit")) c.opt.limitCt = srv->arg("limit").toFloat();
+    if (srv->hasArg("calc")) c.opt.exact = srv->arg("calc") == "1", c.turns = srv->arg("calc") == "2";
+    thermalcal::set(c);
+  }
+  if (!err.empty()) return srv->send(400, "text/plain", err.c_str());
+  sendThermal();
+}
+static void thermalCsv() {
+  static thermal::Cal &cal = inPsram<thermal::Cal>();
+  thermalcal::get(cal);
+  if (srv->arg("baked") == "1") {  // v3.61: with the trims worked into the 88 numbers
+    snprintf(cal.name, sizeof cal.name, "with-trim");
+    thermal::bake(cal, thermalcal::adjust());
+  }
+  String text = thermal::CSV_HEAD;
+  text.reserve(6000);
+  for (int i = 0; i < thermal::KEYS; i++) text += thermal::csvLine(cal, i).c_str();
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"" + String(thermal::idOf(cal).c_str()) + ".csv\"");
+  srv->send(200, "text/csv", text);
+}
+
+// v3.61: every change of a trim or a table, with the time
+static void thermalLog() {
+  srv->sendHeader("Content-Disposition", "attachment; filename=\"calibration_changes.csv\"");
+  srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
+  srv->send(200, "text/csv", thermalcal::LOG_HEAD);
+  char b[512];
+  for (const char *path : {thermalcal::LOG_OLD, thermalcal::LOG}) {
+    if (!LittleFS.exists(path)) continue;
+    File f = LittleFS.open(path, FILE_READ);
+    for (int n; f && (n = f.read((uint8_t *)b, sizeof b)) > 0;) srv->sendContent(b, n);
+  }
+  srv->sendContent("");
+}
+
+// v3.68 the tuner: what is heard on both inputs, and the reference voltage (vref.h).
+// GET ?beat=1 = the page that switched it on is still open. on = 0..3 (bit 0 = V/oct A), v = volts
+static void sendTuner() {
+  if (srv->arg("beat") == "1") vref::beat();
+  const vref::State r = vref::state();
+  String j = "{\"on\":" + String(r.mask) + ",\"v\":" + String(r.volts) + ",\"low\":" + String(vref::lowest(voct::bipolar())) +
+             ",\"web\":" + (r.owner == vref::Owner::Web ? "true" : "false") + ",\"busy\":\"" + vref::busy() + "\",\"why\":\"" + r.why +
+             "\",\"osc\":[";
+  for (int o = 0; o < 2; o++) {
+    const freq::Reading in = freq::latestFast(o);
+    const int zero = tuner::tuners[o].zeroNote(), note = vref::noteAt(zero, r.volts);
+    const bool on = r.holds(o);
+    j += String(o ? "," : "") + "{\"hz\":" + jnum(in.valid ? in.hz : NAN, 3) + ",\"zero\":" + String(zero) + ",\"seq\":" + String(in.seq) +
+         ",\"out\":" + jnum(on ? (float)r.volts : NAN, 3) + ",\"note\":" + (on ? String(note) : String("null")) +
+         ",\"want\":" + jnum(on ? vref::hzOf(note) : NAN, 3) +
+         ",\"ct\":" + jnum(on && in.valid ? vref::centsOff(in.hz, vref::hzOf(note)) : NAN, 2) + "}";
+  }
+  srv->send(200, "application/json", j + "]}");
+}
+static void setTuner() {
+  const char *no = vref::set(srv->arg("on").toInt(), srv->arg("v").toInt(), vref::Owner::Web);
+  if (*no) return srv->send(409, "text/plain", no);
+  sendTuner();
+}
+
 static void sendOct() {
   const octdrift::Status s = octdrift::status();
   String j;
-  j.reserve(2400);
+  j.reserve(5600);
   j = "{\"state\":" + String((int)s.state) + ",\"interval\":" + String(s.cfg.intervalS) + ",\"duration\":" + String(s.cfg.durationS) +
       ",\"settle\":" + String(s.cfg.settleMs) + ",\"session\":" + String(s.session) + ",\"elapsed\":" + String(s.elapsedS) +
       ",\"next\":" + String(s.nextS) + ",\"done\":" + String(s.done) + ",\"failed\":" + String(s.failed) +
-      ",\"keys\":" + String((int)s.cfg.keys) + ",\"steps\":" + String(s.steps) + ",\"key\":" + String(s.key) + ",\"down\":" + String((int)s.down) +
+      ",\"keys\":" + String((int)s.cfg.keys) + ",\"ab\":" + String((int)s.cfg.ab) + ",\"steps\":" + String(s.steps) + ",\"key\":" + String(s.key) + ",\"down\":" + String((int)s.down) +
       ",\"missed\":" + String(s.missed) + ",\"took\":" + String(s.tookS) + ",\"good\":[" + String(s.good[0]) + "," + String(s.good[1]) +
       "],\"bad\":[" + String(s.bad[0]) + "," + String(s.bad[1]) + "],\"rms\":[" + jnum(s.rms[0], 2) + "," + jnum(s.rms[1], 2) + "],\"peroct\":[" +
       jnum(s.perOct[0], 2) + "," + jnum(s.perOct[1], 2) + "],\"c4drift\":[" + jnum(s.refDrift[0], 2) + "," + jnum(s.refDrift[1], 2) +
@@ -318,7 +1080,11 @@ static void sendOct() {
   first = true;
   for (const octdrift::Session &x : octdrift::sessions())
     if (x.keys) j += (first ? "" : ",") + String(x.id), first = false;
-  j += "],\"osc\":[";
+  j += "],\"valid\":[";  // and which are a thermal validation
+  first = true;
+  for (const octdrift::Session &x : octdrift::sessions())
+    if (x.ab) j += (first ? "" : ",") + String(x.id), first = false;
+  j += "],\"th\":" + thermalJson() + ",\"warm\":" + warmJson() + ",\"osc\":[";
   for (int o = 0; s.have && o < octdrift::OSCS; o++) {
     j += o ? ",{\"notes\":[" : "{\"notes\":[";
     for (int i = 0; i < octdrift::STEPS; i++) {  // [Hz, error, drift, tracking drift, jitter, valid]
@@ -332,11 +1098,11 @@ static void sendOct() {
   }
   srv->send(200, "application/json", j + "]}");
 }
-static void setOct() {  // do=start (keys = 1: all 88, interval = min, hours, settle = ms) | tune | stop | delete (session)
+static void setOct() {  // do=start (keys = 1: all 88, 2: thermal validation, interval = min, hours, settle = ms) | tune | stop | delete (session)
   const String what = srv->arg("do");
   const char *err = "";
   if (what == "start") {
-    octdrift::Plan c = octdrift::Plan::standard(srv->arg("keys") == "1");
+    octdrift::Plan c = octdrift::Plan::standard(srv->arg("keys") == "1", srv->arg("keys") == "2");
     if (srv->hasArg("interval")) c.intervalS = lroundf(srv->arg("interval").toFloat() * 60);
     if (srv->hasArg("hours")) c.durationS = lroundf(srv->arg("hours").toFloat() * 3600);
     if (srv->hasArg("settle")) c.settleMs = srv->arg("settle").toInt();
@@ -356,13 +1122,68 @@ static void setOct() {  // do=start (keys = 1: all 88, interval = min, hours, se
 }
 // The whole test as text, made line by line from the small file. summary=1: one line per oscillator per
 // sweep. session=all: every test with six notes, session=allkeys: every one with 88. Works while a test runs.
+// v3.59 the thermal validation as text: every measurement, or (sum) one line per oscillator per sweep. What
+// happened in between (a restart, a sweep that was lost) has its own line in the summary.
+static void abCsv(uint32_t id, bool sum, String &chunk) {
+  struct Line {
+    char s[abtest::CSV_LINE];
+  };
+  static Line &line = inPsram<Line>();
+  static abtest::Head &h = inPsram<abtest::Head>();
+  auto put = [&](int n) {
+    chunk.concat(line.s, n);
+    if (chunk.length() > 3000) srv->sendContent(chunk), chunk = "";
+  };
+  auto here = [] { return srv->client().connected(); };  // else the download was cancelled
+  std::string cal;
+  bool open = false, ended = false;  // open = a sweep began, and its result has not come yet
+  uint32_t began = 0, beganId = 0;
+  auto lost = [&] {
+    if (open && sum && here()) put(abtest::markLine(line.s, sizeof line.s, id, began, beganId, "sweep_lost"));
+    open = false;
+  };
+  octdrift::AbReader to;
+  to.sweep = [&](const abtest::Sweep &w) {
+    open = ended = false;
+    if (!here()) return;
+    if (cal.empty()) cal = thermal::idOf(h.setup.cal);
+    for (int s = 0; s < (sum ? 1 : abtest::PLACES); s++)
+      for (int o = 0; o < abtest::OSCS; o++)
+        if (sum) put(abtest::summaryLine(line.s, sizeof line.s, h, w, o));
+        else if (abtest::done(w.place[s])) put(abtest::rawLine(line.s, sizeof line.s, id, h.setup, cal, w.t, w.id, &w, s, w.place[s], o));
+  };
+  to.check = [&](const abtest::Check &c) {
+    if (sum || !here()) return;
+    if (cal.empty()) cal = thermal::idOf(h.setup.cal);
+    for (int o = 0; o < abtest::OSCS; o++) put(abtest::rawLine(line.s, sizeof line.s, id, h.setup, cal, c.t, c.id, nullptr, 0, c.place, o));
+  };
+  to.mark = [&](const abtest::Mark &m) {
+    if (m.kind == abtest::BEGAN) {
+      lost();
+      open = true, began = m.t, beganId = m.id;
+      return;
+    }
+    lost();
+    if (m.kind != abtest::RESTARTED) ended = true;
+    if (sum && here())
+      put(abtest::markLine(line.s, sizeof line.s, id, m.t, UINT32_MAX,
+                           m.kind == abtest::RESTARTED ? "module_restarted" : m.kind == abtest::FINISHED ? "test_finished" : "test_stopped"));
+  };
+  octdrift::readAb(id, h, to);
+  if (!sum || ended) return;
+  const bool runs = octdrift::active() && octdrift::status().session == id;
+  if (!runs) lost();
+  put(abtest::markLine(line.s, sizeof line.s, id, time(nullptr), UINT32_MAX, runs ? "test_running" : "test_interrupted"));
+}
 static void octCsv() {
-  const bool sum = srv->arg("summary") == "1", allSix = srv->arg("session") == "all", allKeys = srv->arg("session") == "allkeys";
+  const bool sum = srv->arg("summary") == "1", allSix = srv->arg("session") == "all", allAb = srv->arg("session") == "allab",
+             allKeys = srv->arg("session") == "allkeys" || allAb;
   const auto list = octdrift::sessions();
   const uint32_t want = srv->hasArg("session") ? strtoul(srv->arg("session").c_str(), nullptr, 10) : list.empty() ? 0 : list.back().id;
-  bool found = false, keys = allKeys;
+  bool found = false, keys = allKeys, ab = allAb;
+  auto wanted = [&](const octdrift::Session &x) { return allSix || allKeys ? x.keys == allKeys && x.ab == allAb : x.id == want; };
   for (const octdrift::Session &x : list)
-    if (allSix || allKeys ? x.keys == allKeys : x.id == want) found = true, keys = x.keys;
+    if (wanted(x)) found = true, keys = x.keys, ab = x.ab;
   if (!found) return srv->send(404, "text/plain", "no such drift test");
   char name[96], when[20] = "all";
   if (!allSix && !allKeys) {  // the local time it began
@@ -371,13 +1192,15 @@ static void octCsv() {
     localtime_r(&t, &g);
     strftime(when, sizeof when, "%Y%m%d_%H%M", &g);
   }
-  snprintf(name, sizeof name, "attachment; filename=\"%s_%s_%s.csv\"", keys ? "full_keyboard" : "multioctave", sum ? "summary" : "drift", when);
+  if (ab) snprintf(name, sizeof name, "attachment; filename=\"thermal_validation_%s%s.csv\"", sum ? "summary_" : "", when);
+  else snprintf(name, sizeof name, "attachment; filename=\"%s_%s_%s.csv\"", keys ? "full_keyboard" : "multioctave", sum ? "summary" : "drift", when);
   srv->sendHeader("Content-Disposition", name);
   srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv->send(200, "text/csv", "");
   String chunk;
   chunk.reserve(4096);
-  chunk = keys ? (sum ? keydrift::SUMMARY_HEAD : keydrift::RAW_HEAD) : sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
+  if (ab) chunk = sum ? abtest::SUMMARY_HEAD : abtest::RAW_HEAD;
+  else chunk = keys ? (sum ? keydrift::SUMMARY_HEAD : keydrift::RAW_HEAD) : sum ? octdrift::SUMMARY_HEAD : octdrift::RAW_HEAD;
   char line[400];
   auto put = [&](int n) {
     chunk.concat(line, n);
@@ -387,7 +1210,11 @@ static void octCsv() {
   static keydrift::Baseline &keyBase = inPsram<keydrift::Baseline>();
   octdrift::FileHead h;
   for (const octdrift::Session &x : list) {
-    if (allSix || allKeys ? x.keys != allKeys : x.id != want) continue;
+    if (!wanted(x)) continue;
+    if (ab) {
+      abCsv(x.id, sum, chunk);
+      continue;
+    }
     if (keys) {
       keyBase = keydrift::Baseline();
       uint32_t why;
@@ -420,12 +1247,13 @@ static void octCsv() {
 
 // The numbers behind the graphs (keydrift::graphLine). First line: 1 = all 88 keys, 0 = six notes.
 // from = a sweep: only the newer ones, so a page that stays open gets little.
+// A thermal validation has two sets: way=0 the raw notes, way=1 the compensated ones.
 static void octGraph() {
   const uint32_t want = strtoul(srv->arg("session").c_str(), nullptr, 10);
   const int64_t from = srv->hasArg("from") ? srv->arg("from").toInt() : 0;
-  bool found = false, keys = false;
+  bool found = false, keys = false, ab = false;
   for (const octdrift::Session &x : octdrift::sessions())
-    if (x.id == want) found = true, keys = x.keys;
+    if (x.id == want) found = true, keys = x.keys, ab = x.ab;
   if (!found) return srv->send(404, "text/plain", "no such drift test");
   srv->setContentLength(CONTENT_LENGTH_UNKNOWN);
   srv->send(200, "text/plain", "");
@@ -445,7 +1273,16 @@ static void octGraph() {
   };
   octdrift::FileHead h;
   uint32_t why;
-  if (keys) octdrift::readKeys(want, h, why, sweep);
+  if (ab) {
+    static abtest::Head &head = inPsram<abtest::Head>();
+    const int way = srv->arg("way") == "1" ? abtest::COMP : abtest::RAW;
+    octdrift::AbReader to;
+    to.sweep = [&](const abtest::Sweep &w) {
+      if ((int64_t)w.id < from || w.flags & abtest::CUT || !srv->client().connected()) return;
+      for (int o = 0; o < abtest::OSCS; o++) put(abtest::graphLine(line.s, sizeof line.s, w, o, way));
+    };
+    octdrift::readAb(want, head, to);
+  } else if (keys) octdrift::readKeys(want, h, why, sweep);
   else octdrift::read(want, h, sweep);
   if (chunk.length()) srv->sendContent(chunk);
   srv->sendContent("");
@@ -482,12 +1319,33 @@ static void handleLoad() {
 static void handleNew() {
   patch::Settings &s = editCopy();
   resetPatchPart(s);
+  templates::clear(s);  // v3.55: a new patch is empty, the default voice is a template now
   modengine::drumRecordCancel();
   ui_task::requestPatch(s);
   active = "";
   modified = true;
   remember();
   handleList();
+}
+
+// v3.55 [{"name":..,"about":..},...] the empty patch and the ready starts
+static void templateList() {
+  String j = "[";
+  for (int i = 0; i < templates::COUNT; i++)
+    j += String(i ? "," : "") + "{\"name\":\"" + templates::LIST[i].name + "\",\"about\":\"" + templates::LIST[i].about + "\"}";
+  srv->send(200, "application/json", j + "]");
+}
+
+// ?t=<template>: take everything out of the live patch and start with that. The patch keeps its name.
+static void startTemplate() {
+  patch::Settings &s = editCopy();
+  const std::string name = srv->arg("t").c_str();
+  if (!templates::start(s, name)) return srv->send(404, "text/plain", "There is no template with that name");
+  modengine::drumRecordCancel();
+  ui_task::requestPatch(s);
+  modified = true;
+  if (srv->hasArg("brief")) return srv->send(200, "text/plain", "ok");  // the phone app reads the patch itself
+  sendPatch();
 }
 
 static void handleDelete() {
@@ -650,6 +1508,68 @@ static void keepSetlist(const String &text) {  // to flash; without the lock (wr
   }
 }
 
+// v3.52 change one place of the list, for the phone app (it can't send the whole list in one line).
+// remove = 1, or preset + name: this patch goes there. When it is in the list already the two change places.
+static void editSetlist() {
+  const int at = srv->arg("at").toInt();
+  const Slot s{srv->arg("preset") == "1", srv->arg("name")};
+  String text;
+  bool bad = false;
+  {
+    QLock lk;
+    const int n = setlist.size();
+    int has = -1;
+    for (int i = 0; i < n; i++)
+      if (setlist[i].preset == s.preset && setlist[i].name == s.name) has = i;
+    if (srv->arg("remove") == "1") {
+      if (at >= 0 && at < n) setlist.erase(setlist.begin() + at);
+    } else if (at < 0 || at > n || at >= (int)SETLIST_MAX || !s.name.length() || s.name.length() > 40 || s.name.indexOf('\n') >= 0) {
+      bad = true;
+    } else if (has >= 0) {
+      if (at < n) std::swap(setlist[at], setlist[has]);
+    } else if (at == n) {
+      setlist.push_back(s);
+    } else {
+      setlist[at] = s;
+    }
+    text = setlistText();
+  }
+  if (bad) return srv->send(400, "text/plain", "That place doesn't exist");
+  keepSetlist(text);
+  srv->send(200, "text/plain", text);
+}
+
+// ---- v3.52 the rules that switch patches and banks (switcher.h). One line per rule; kept in flash
+// (NVS "app"/"rules"), apart from the patches. Only the web task touches them.
+static switcher::Rule rules[switcher::RULES];
+static String rulesText() {
+  String t;
+  for (const auto &r : rules) t += String(switcher::toText(r).c_str()) + "\n";
+  return t;
+}
+static void loadRules(const String &text) {
+  int at = 0;
+  for (auto &r : rules) {
+    int nl = text.indexOf('\n', at);
+    if (nl < 0) break;
+    switcher::fromText(text.substring(at, nl).c_str(), r);
+    at = nl + 1;
+  }
+  modengine::setRules(rules);
+}
+static void setRule() {  // i = 1..8, v = the rule as text
+  const int i = srv->arg("i").toInt();
+  if (i < 1 || i > switcher::RULES || !switcher::fromText(srv->arg("v").c_str(), rules[i - 1]))
+    return srv->send(400, "text/plain", "That rule is not possible");
+  modengine::setRules(rules);
+  Preferences p;
+  if (p.begin("app", false)) {
+    p.putString("rules", rulesText());
+    p.end();
+  }
+  srv->send(200, "text/plain", rulesText());
+}
+
 void toggleInList(bool preset, const std::string &name) {
   if (!qMtx) return;
   String text;
@@ -738,7 +1658,7 @@ void requestSave(const std::string &name) {
 SaveState saveState() { return qSaveState; }
 
 // Save asked for on the module. The category and style come from the patch that is playing.
-static void saveNow(const String &name) {
+static bool saveNow(const String &name) {
   String from, cat, style, old;
   {
     QLock lk;
@@ -753,7 +1673,7 @@ static void saveNow(const String &name) {
   }
   if (!store(name, cat, style)) {
     qSaveState = SaveState::Failed;
-    return;
+    return false;
   }
   {
     QLock lk;
@@ -762,6 +1682,7 @@ static void saveNow(const String &name) {
   }
   remember();
   qSaveState = SaveState::Done;
+  return true;
 }
 
 std::string activeName() {
@@ -815,14 +1736,21 @@ void loop() {
   std::vector<Entry> all = entries();
   // A patch list: only its patches, in its order (a deleted patch is simply not in `all`)
   std::vector<Entry> listed;
+  int place = go;  // of patch `go` in listed. Not the same when a patch before it was deleted from the card
   for (size_t k = 0; k < SETLIST_MAX; k++)
     for (const auto &e : all)
-      if (e.slot == (int)k) listed.push_back(e);
-  if (!listed.empty()) all = listed;
+      if (e.slot == (int)k) {
+        if ((int)k == go) place = (int)listed.size();
+        listed.push_back(e);
+      }
+  if (!listed.empty()) {
+    if (go >= 0 && (place >= (int)listed.size() || listed[place].slot != go)) return;  // that place is empty
+    all = listed;
+  }
   int n = (int)all.size();
   if (!n) return;
-  if (go >= 0) {  // v3.38 a MIDI program change: patch 1 of the list is program 1
-    if (go < n) loadEntry(all[go].preset, all[go].index, all[go].name.c_str());
+  if (go >= 0) {  // v3.38 a MIDI program change or (v3.52) a rule: patch 1 of the list is program 1
+    if (place < n) loadEntry(all[place].preset, all[place].index, all[place].name.c_str());
     return;
   }
   String cur;
@@ -847,6 +1775,7 @@ void begin(WebServer &server) {
     active = p.getString("pname", "");
     modified = p.getBool("pmod", false);
     parseSetlist(p.getString("setlist", ""));
+    loadRules(p.getString("rules", ""));
     p.end();
   }
   server.on("/patch", [] { srv->send_P(200, "text/html", PAGE); });
@@ -857,6 +1786,8 @@ void begin(WebServer &server) {
   server.on("/api/patches/save", HTTP_POST, handleSave);
   server.on("/api/patches/load", HTTP_POST, handleLoad);
   server.on("/api/patches/new", HTTP_POST, handleNew);
+  server.on("/api/templates", HTTP_GET, templateList);
+  server.on("/api/patch/start", HTTP_POST, startTemplate);
   server.on("/api/patches/delete", HTTP_POST, handleDelete);
   server.on("/api/patches/file", handleFile);
   server.on("/api/patches/upload", HTTP_POST, handleUpload);
@@ -864,12 +1795,54 @@ void begin(WebServer &server) {
   server.on("/api/styles", styleList);
   server.on("/api/monitor", HTTP_GET, sendMonitor);
   server.on("/api/monitor", HTTP_POST, setMonitor);
+  server.on("/api/tuner", HTTP_GET, sendTuner);
+  server.on("/api/tuner", HTTP_POST, setTuner);
   server.on("/api/octdrift", HTTP_GET, sendOct);
   server.on("/api/octdrift", HTTP_POST, setOct);
   server.on("/multioctave.csv", octCsv);
+  server.on("/api/thermal", HTTP_GET, sendThermal);
+  server.on("/api/thermal", HTTP_POST, setThermal);
+  server.on("/api/warmup", HTTP_GET, sendWarm);
+  server.on("/api/prepare", HTTP_POST, prepareOff);
+  server.on("/api/warmup", HTTP_POST, setWarm);
+  server.on("/warmup.csv", warmCsv);
+  server.on("/temperature.csv", temperatureCsv);
+  server.on("/api/models", HTTP_GET, sendModels);
+  server.on("/api/models", HTTP_POST, setModels);
+  server.on("/models.csv", modelsCsv);
+  server.on("/api/capture", HTTP_GET, sendCapture);
+  server.on("/capture.csv", captureCsv);
+  server.on("/api/predict", HTTP_GET, sendPredict);
+  server.on("/api/predict", HTTP_POST, setPredict);
+  server.on("/predict.csv", predictCsv);
+  server.on("/api/adaptive", HTTP_GET, sendAdaptive);
+  server.on("/api/adaptive", HTTP_POST, setAdaptive);
+  server.on("/adaptive.csv", adaptiveCsv);
+  server.on("/adaptive_models.csv", plansCsv);
+  server.on("/profile.txt", profileFile);
+  server.on("/api/warm", HTTP_GET, sendWarmModels);
+  server.on("/api/warm", HTTP_POST, setWarmModels);
+  server.on("/warm.txt", warmFile);
+  server.on("/thermal.csv", thermalCsv);
+  server.on("/thermal_log.csv", thermalLog);
   server.on("/api/octdrift/graph", HTTP_GET, octGraph);
   server.on("/api/setlist", HTTP_GET, sendSetlist);
   server.on("/api/setlist", HTTP_POST, handleSetlist);
+  server.on("/api/setlist/edit", HTTP_POST, editSetlist);
+  server.on("/api/rules", HTTP_GET, [] { srv->send(200, "text/plain", rulesText()); });
+  server.on("/api/rules", HTTP_POST, setRule);
+  // v3.52 the tuning tools on the phone: open=1..5 (as requestTool), close=1, or line=<name> with d=-1/1 (nothing = push)
+  server.on("/api/tool", HTTP_GET, [] { srv->send(200, "application/json", ui_task::toolJson().c_str()); });
+  server.on("/api/tool", HTTP_POST, [] {
+    const int open = srv->arg("open").toInt();
+    if (open == 1 || open == 2)
+      if (octdrift::active()) return srv->send(409, "text/plain", "The drift test has the V/oct jacks. Stop it first");
+    if (open < 0 || open > 5) return srv->send(400, "text/plain", "open = 1..5");
+    if (open) ui_task::requestTool(open);
+    else if (srv->arg("close") == "1") ui_task::closeTool();
+    else if (srv->hasArg("line")) ui_task::useTool(srv->arg("line").c_str(), srv->arg("d").toInt());
+    srv->send(200, "text/plain", "ok");
+  });
   server.on("/api/setlist/step", HTTP_POST, [] {  // the same as a Next (d=1) / Previous (d=-1) button
     int d = srv->arg("d").toInt();
     {
@@ -883,7 +1856,7 @@ void begin(WebServer &server) {
   server.on("/api/calibrate", HTTP_POST, [] {  // v3.29: opens the page on the module's own screen
     if (octdrift::active() && srv->arg("monitor") != "1" && !srv->arg("octdrift").toInt())
       return srv->send(409, "text/plain", "The multi-octave drift test has the V/oct jacks");
-    ui_task::requestTool(srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
+    ui_task::requestTool(srv->arg("octdrift") == "6" ? 9 : srv->arg("octdrift") == "5" ? 8 : srv->arg("octdrift") == "4" ? 7 : srv->arg("octdrift") == "3" ? 6 : srv->arg("octdrift") == "2" ? 5 : srv->arg("octdrift") == "1" ? 4 : srv->arg("monitor") == "1" ? 3 : srv->arg("sweep") == "1" ? 2 : 1);
     srv->send(200, "text/plain", "ok");
   });
   server.on("/api/vco", HTTP_GET, [] {  // v3.30: the logfile of the last piano sweep, osc = 1 or 2. check=1: the one with correction

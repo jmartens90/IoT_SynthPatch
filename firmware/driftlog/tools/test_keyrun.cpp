@@ -64,5 +64,24 @@ int main() {
   keys--;
   run(1000);
   assert(played == 0);
+
+  // walk(), for the phone app: from one reading it can tell every step of the next second
+  for (int dir = 0; dir < 4; dir++) {
+    TempoClock c;
+    c.setBpm(137);
+    Sequencer w;
+    patch::PlayCfg play;
+    play.direction = (uint8_t)dir;
+    int now = 0;
+    for (; now < 1234; now++) c.tick(0.001f, now + 1, false), w.tick(c, steps, nullptr, play);
+    const Sequencer::Walk at = w.walk(c);
+    assert(at.ms > 0 && at.dir == dir && at.steps == steps.steps);
+    for (int k = 1; k < 1000; k++, now++) {
+      c.tick(0.001f, now + 1, false), w.tick(c, steps, nullptr, play);
+      const double pos = at.phase + k / at.ms, part = pos - std::floor(pos);
+      if (part < 0.03 || part > 0.97) continue;  // just on the edge
+      assert(Sequencer::position(at.n + (int64_t)std::floor(pos), at.steps, at.dir) == w.step());
+    }
+  }
   printf("keyrun ok\n");
 }

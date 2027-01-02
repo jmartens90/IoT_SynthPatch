@@ -22,21 +22,28 @@
 #include <vector>
 
 #include "canvas.h"
+#include "abtest.h"
+#include "quickcal.h"
+#include "adaptive.h"
+#include "warmup.h"
 #include "octdrift.h"
 #include "oscmon.h"
 #include "patch.h"
+#include "toolview.h"
 #include "vcotable.h"
 #include "voctcode.h"
+#include "vref.h"
 
 // ---------------------------------------------------------------- live values for the screen
 // Filled in ~20 times a second by the firmware (or with made-up values by the preview tool).
 struct UiLive {
   float cv[patch::NUM_OUT] = {};
-  float phase[patch::NUM_OUT] = {};  // LFO phase 0..1
-  uint8_t stage[patch::NUM_OUT] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
-  float hz[patch::NUM_OUT] = {};       // LFO rate now
-  uint8_t trig = 0, gates = 0, mutes = 0;  // bit n = output / gate n
-  uint8_t padsOn = 0;    // v3.23: bit n = sample pad n sounds now
+  float phase[patch::NUM_MODULES] = {};  // LFO phase 0..1
+  uint8_t stage[patch::NUM_MODULES] = {};  // envelope: 0 idle 1 attack 2 decay 3 sustain 4 release
+  float hz[patch::NUM_MODULES] = {};       // LFO rate now
+  uint16_t trig = 0;     // bit n = module n is triggered
+  uint8_t gates = 0, mutes = 0;        // bit n = output / gate n
+  uint8_t buttons = 0, drumOut = 0;    // v3.65: bit n = button n is on / drum n is high
   bool voiceGate[4] = {};
   uint8_t voiceNote[4] = {60, 60, 60, 60}, voiceVel[4] = {};
   uint8_t voices = 2, modWheel = 0;
@@ -82,6 +89,7 @@ struct UiLive {
   enum class Wifi : uint8_t { Off, Connecting, Connected } wifi = Wifi::Off;
   bool wifiPowerSave = false;
   std::string ip;
+  uint32_t audioFps = 0, audioLost = 0;  // v3.72.3 samples per second that arrive, blocks lost since the start
   int rssi = 0;
   bool hotspot = false;  // the setup hotspot (SynthPatch-Setup) is open
   std::string ssid;      // the network it is on
@@ -91,7 +99,7 @@ struct UiLive {
   std::string netDiag;   // drops / last reason / WiFi.begin calls
   std::string netInfo;   // v3.15.1 diagnostics: gateway, channel, last bytes of the router MAC, power save
   std::string clock;  // "14:05" local time, empty if not known yet
-  uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0;
+  uint32_t logRecords = 0, flashUsedKB = 0, flashTotalKB = 0, uptimeS = 0, tickUs = 0, load = 0;
   bool sd = false;
   std::string fw;
 };
@@ -113,6 +121,11 @@ class UiHost {
   virtual void setVoctSwap(bool s) = 0;       // which V/oct jack goes with which audio input
   virtual void tunerOpen(int input) = 0;      // pause the drift loop of that input
   virtual void tunerClose(int input, float tunedHz) = 0;  // tunedHz > 0: hold this note from now on
+  // v3.68 the reference voltage of the tuner (vref.h). mask: 1 = V/oct A, 2 = B, 3 = both, 0 = let go; "" = done
+  virtual vref::State refState() { return {}; }
+  virtual std::string refSet(int /*mask*/, int /*volts*/) { return ""; }
+  virtual void refLeave() {}                  // the tuner page closes
+  virtual int refZero(int /*o*/) { return 60; }  // the note at 0 V
   virtual void tunerLeds(int mask) = 0;       // -1 = mute LEDs back to normal
   virtual void trimVolts(int input, float volts) = 0;  // VCO calibration: exact V/oct voltage (NAN = base)
   virtual voctcode::Code voctCode(int input, float volts) = 0;  // v3.32: its DAC code, and if it clips
@@ -125,12 +138,34 @@ class UiHost {
   // v3.47 the multi-octave drift test (octdrift.h). start and tune: "" = ok, else why not
   virtual octdrift::Status octStatus() = 0;
   virtual std::string octStart(const octdrift::Plan &c) = 0;
+  // v3.59 the thermal validation (abtest.h). Calculation: 0 = plain formula, 1 = exact, 2 = in turns
+  virtual abtest::Live abLive() = 0;
+  virtual int thermalCalc() = 0;
+  virtual void setThermalCalc(int v) = 0;
+  virtual bool thermalPlay() = 0;  // is the table also used when you just play?
+  virtual void setThermalPlay(bool on) = 0;
+  // v3.61 Quick Cal and the trims (quickcal.h, thermalcal.h). octStop also stops Quick Cal
+  virtual quickcal::Live quickLive() = 0;
+  virtual std::string quickStart() = 0;
+  virtual std::string quickApply() = 0;
+  virtual thermal::Adjust thermalAdjust() = 0;
+  virtual void setThermalAdjust(const thermal::Adjust &a, const char *why) = 0;
+  virtual thermal::Slope thermalSlope(int osc) = 0;  // the numbers that count now: of the table, or adjusted
+  virtual bool canUndoAdjust() = 0;
+  virtual void undoAdjust() = 0;
+  virtual void voctSetOffset(int ch, float cents) = 0;
+  // v3.62 the warm-up test (warmup.h). octStop stops it too
+  virtual warmup::Live warmLive() = 0;
+  virtual std::string warmStart(const warmup::Config &c) = 0;
+  virtual std::string warmArm(bool on, const warmup::Config &c) = 0;
+  // v3.64 the three-point test (adaptive.h), the same way
+  virtual adaptive::Live adaptLive() = 0;
+  virtual std::string adaptStart(const adaptive::Config &c) = 0;
+  virtual std::string adaptArm(bool on, const adaptive::Config &c) = 0;
   virtual std::string octTune() = 0;
   virtual void octStop() = 0;
   virtual void toggleMute(int out) = 0;
   virtual bool muted(int out) = 0;
-  virtual std::vector<std::string> sampleFiles() = 0;  // v3.23: the drum samples on the SD card
-  virtual void samplePlay(int pad) = 0;                // try a pad, 0..7
   virtual bool seqRunning() = 0;                       // v3.29: the clock runs
   virtual void seqRun(bool on) = 0;
   virtual void drumRecord() = 0;                       // v3.25: the drum Record button
@@ -143,6 +178,16 @@ class UiHost {
   virtual void wifiForget(const std::string &ssid) = 0;
   virtual void wifiAdd(const std::string &ssid, const std::string &pass) = 0;  // save + connect
   virtual void wifiScan() = 0;
+  // v3.50 Bluetooth (blelink.h): the setting counts from the next start
+  virtual bool btWanted() { return false; }
+  virtual bool btEnabled() { return false; }
+  virtual void setBtWanted(bool) {}
+  virtual std::string btCode() { return ""; }
+  virtual std::string btState() { return "off"; }
+  virtual void restartModule() {}
+  // v3.69 Prepare for shutdown: "" = asked, it takes a moment. shutdownS = seconds left to switch the power off, 0 = no
+  virtual std::string prepareOff() { return ""; }
+  virtual int shutdownS() { return 0; }
   virtual bool wifiScanResults(std::vector<std::pair<std::string, int>> &out) = 0;  // false = still scanning
   // v3.20 patches: saved ones first, then the presets; load = asked now, done a moment later
   struct PatchEntry {
@@ -293,6 +338,9 @@ class MenuPage : public Page {
   void press(Ui &ui) override;
   bool back(Ui &ui) override;
   void enter(Ui &) override { editing_ = false; }
+  // v3.52 the same page for the phone app
+  void drawFor(Canvas &c, const UiLive &l, Ui &ui, ToolView &v);
+  void use(Ui &ui, const std::string &label, int d);
 
   // Adds an item; the page takes ownership. Returns a plain pointer for showIf(...) chaining.
   Item *add(std::unique_ptr<Item> item) {
@@ -310,6 +358,7 @@ class MenuPage : public Page {
   std::vector<std::unique_ptr<Item>> items_;
   int sel_ = 0, top_ = 0;
   bool editing_ = false;
+  ToolView *view_ = nullptr;
 };
 
 // ---------------------------------------------------------------- the UI itself
@@ -325,12 +374,16 @@ class Ui {
   void back();   // SW12 (bottom button)
   void home();   // back to the home screen
   void menu();   // SW13 (top button): open the menu, or close it again
-  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift, KeyDrift };
+  enum class Tool : uint8_t { None, Calibration, Sweep, Monitor, OctDrift, KeyDrift, Thermal, Quick, Warmup, Adaptive };
   void openTool(Tool t);  // from the web page
   // v3.23: straight to the home page of CV 1..8 (0..7). note = shown at the top for two seconds
   void showOutput(int cv, const std::string &note = "");
 
   void draw(Canvas &c, const UiLive &l);
+  // v3.52: one of the tools (openTool) for the phone app: what its page says and which lines it has
+  Tool tool() const;  // the one that is open, None = another page
+  void drawTool(Canvas &c, const UiLive &l, ToolView &v);  // draw() that also writes it down
+  void useTool(const std::string &label, int d);  // d = 0: push that line, else turn its value
   void warn(int oscMask) { warn_ = oscMask; }  // v3.41: bit 0 / 1 = oscillator 1 / 2 is out of tune, 0 = fine again
 
   // Used by pages and items
@@ -352,7 +405,7 @@ class Ui {
   Page *octPage() const { return oct_; }
   Page *driftPage() const { return drift_; }
   Page *midiPage() const { return midi_; }
-  Page *samplesPage() const { return samples_; }
+  Page *panelPage() const { return panel_; }
   Page *seqPage() const { return seq_; }
 
   // Shared drawing helpers
@@ -368,9 +421,9 @@ class Ui {
   std::vector<std::unique_ptr<Page>> pages_;  // owns every page
   std::vector<Page *> stack_;                 // open pages, home at the bottom
   Page *home_ = nullptr, *main_ = nullptr, *tuner_ = nullptr, *drift_ = nullptr, *midi_ = nullptr, *seq_ = nullptr,
-       *samples_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
-       *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr;
-  Page *outPages_[patch::NUM_OUT] = {};
+       *drums_ = nullptr, *panel_ = nullptr, *bank_ = nullptr, *save_ = nullptr, *record_ = nullptr, *cal_ = nullptr, *sweep_ = nullptr,
+       *monitor_ = nullptr, *oct_ = nullptr, *keyDrift_ = nullptr, *thermal_ = nullptr, *quick_ = nullptr, *warm_ = nullptr, *adapt_ = nullptr;
+  Page *outPages_[patch::NUM_MODULES] = {};
 };
 
 // Small helpers, also used by the firmware

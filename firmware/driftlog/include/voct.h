@@ -31,32 +31,41 @@ constexpr bool CV_BIPOLAR[8] = {false, false, true, true, false, false, true, tr
 void setCv(int i, float volts);  // clamped to the output's range; only sent if the code changed
 float cvMin(int i);
 float cvMax(int i);
-// Audio on a V/oct channel (and on one CV jack, v3.39), for the drum samples. v3.24: hardware (DMA) plays the whole DAC bus
+// Audio on a V/oct channel (and on one CV jack, v3.39), for a Noise module. v3.24: hardware (DMA) plays the whole DAC bus
 // while a channel is for audio; a task refills a ring of 8.8 ms with what the render function gives.
 constexpr uint32_t AUDIO_RATE = 20000;
 using AudioRender = bool (*)(float *a, float *b, float *cv, int n);  // fills n samples (-1..+1) per output; false = silence
 void audioBegin(AudioRender fn);   // once, at start-up
 void audioOn(int ch, bool on);     // true: the jack is for audio; false: back to setVolts()
 bool audioIsOn(int ch);
-void audioCv(int i);               // CV output i (0..7) plays samples too, -1 = none
-bool audioAny();                   // some jack plays samples
-uint32_t audioQuietMs();           // how long ago the last sound was (very large = no samples in use)
-// Writing the flash stops both processor cores for up to ~45 ms at a time, longer than the sound
-// that is ready in advance. So only do it when no drum has played for 2 s: then nobody is playing.
-inline bool flashQuiet() { return audioQuietMs() > 2000; }
+void audioCv(int i);               // CV output i (0..7) plays noise too, -1 = none
+bool audioAny();                   // some jack plays noise
+uint32_t audioQuietMs();           // how long ago the last sound was (very large = no sound in use)
+// Writing the flash stops both processor cores for up to ~45 ms at a time: the CVs stand still and you hear that.
+// So only do it when nothing has played for 2 s. v3.65: the engine calls music() while it plays something. Before,
+// only samples counted, and the log could interrupt any other patch, once a minute.
+void music();
+uint32_t musicQuietMs();           // how long ago that was (very large = not since the start)
+inline bool flashQuiet() { return audioQuietMs() > 2000 && musicQuietMs() > 2000; }
 // Reading the flash pauses the cores too, only shorter. A long read (a day of the log) calls this
 // after every KB, so that the sound can be refilled in between.
 inline void breathe() {
-  if (flashQuiet()) yield();
+  // v3.69: on core 0 always a real pause. yield() only lets tasks of the same priority in, never the idle task, and when
+  // that one gets no turn for 5 s the watchdog restarts the module. Reading a long drift test did exactly that.
+  if (flashQuiet() && xPortGetCoreID() == 1) yield();
   else delay(1);
 }
 // To find who is to blame: put a Busy on the stack around slow work. When a refill comes too
 // late, the name of the work that was going on is kept for /api/status ("smp_why").
 extern const char *volatile busyWith;
+extern const char *volatile wasBusyWith;  // v3.72.4 the last one that finished, and when
+extern volatile uint32_t wasBusyMs;
+inline const char *blame() { return *busyWith ? busyWith : millis() - wasBusyMs < 100 ? wasBusyWith : ""; }
 struct Busy {
   explicit Busy(const char *what) : what(what), t0(millis()) { busyWith = what; }
   ~Busy() {
     if (millis() - t0 > 400) stall::note(what, millis() - t0, false);  // v3.28.3
+    wasBusyWith = what, wasBusyMs = millis();
     if (busyWith == what) busyWith = "";  // another task may have started something since
   }
   const char *what;
