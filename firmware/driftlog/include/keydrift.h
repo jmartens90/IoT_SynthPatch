@@ -36,6 +36,7 @@ inline void noteName(int key, char out[8]) {
 namespace flag {  // of one measurement. The first five mean the same as in octdrift.h
 using namespace octdrift::flag;
 constexpr uint8_t WRONG_NOTE = 32;  // the zero crossings say more than 100 ct something else
+constexpr uint8_t HOLE = 64;        // v3.72.4 samples got lost during it, so it was measured again (only a remark)
 constexpr uint8_t BAD = NO_SIGNAL | UNSTABLE | CLIPPED | WRONG_NOTE;
 // of a sweep
 constexpr uint8_t DOWN = 2;
@@ -328,6 +329,7 @@ class NoteMeter {
     if (!listening(i)) return;
     if (o.n && p.t <= pts_[i][o.n - 1].t) {  // samples got lost and the meter began again: so do we
       o.first = o.n = 0;
+      p_[i].flags |= flag::HOLE;
       o.startMs = ms - (uint32_t)(p.t * 1000);
     }
     if (o.n < ROOM) pts_[i][o.n++] = p;
@@ -398,7 +400,7 @@ class NoteMeter {
       q.settleMs = (uint16_t)std::min<uint32_t>(65535, o.startMs - noteMs_ + (uint32_t)(1000 * t0));
       q.measureMs = (uint16_t)(1000 * (t1 - t0));
       q.count = n;
-      q.flags = (q.flags & flag::CLIPPED) | (shaky ? flag::UNSTABLE : 0) | (wrong ? flag::WRONG_NOTE : 0) |
+      q.flags = (q.flags & (flag::CLIPPED | flag::HOLE)) | (shaky ? flag::UNSTABLE : 0) | (wrong ? flag::WRONG_NOTE : 0) |
                 (std::fabs(1200 * std::log2(f.hz / targetHz(key_))) > 100 ? flag::FAR : 0);
     }
     if (shaky || wrong) return again(i, ms, 0);

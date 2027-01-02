@@ -2835,10 +2835,10 @@ class AdaptivePage : public MenuPage {
                                  Number::Scale::Linear, "min", 0))->showIf(idle);
     add(std::make_unique<Choice>("88 keys at the end", std::vector<std::string>{"No", "Yes"}, [this] { return (int)cfg_.last88; },
                                  [this](int v) { cfg_.last88 = v, keep(); }))->showIf(idle);
-    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"Adaptive", "Predicted", "Predicted after 5", "Predicted after 10", "Predicted after 15", "Predicted after 30"},
+    add(std::make_unique<Choice>("Plays", std::vector<std::string>{"Adaptive", "Predicted", "Predicted after 5", "Predicted after 10", "10 min + C4 at 15", "10 min + C4 at 20", "Predicted after 15", "Predicted after 30"},
                                  [this] {
                                    int i = 0;
-                                   while (i < 5 && playsOf(i) != cfg_.predict) i++;
+                                   while (i < 7 && playsOf(i) != cfg_.predict) i++;
                                    return playsOf(i) == cfg_.predict ? i : 0;
                                  },
                                  [this](int v) { cfg_.predict = playsOf(v), keep(); }))->showIf(idle);
@@ -2891,7 +2891,7 @@ class AdaptivePage : public MenuPage {
 
  private:
   static uint8_t playsOf(int i) {  // adaptive::Config::predict: 1 + minutes of measuring
-    static constexpr uint8_t P[] = {0, 1, 6, 11, 16, 31};
+    static constexpr uint8_t P[] = {0, 1, 6, 11, adaptive::AGAIN_15, adaptive::AGAIN_20, 16, 31};
     return P[i];
   }
   void keep() {  // armed already? Then the new numbers count too

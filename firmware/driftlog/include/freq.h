@@ -35,6 +35,7 @@ void setFrontEndGain(float g); // analog front-end gain: 1.0 or 0.27 (jumper J25
 float frontEndGain();
 // v3.72.3 does every sample arrive? (rxhealth.h)
 rxhealth::Report health();
+bool nextProblem(rxhealth::Event &e);  // v3.72.4 for the log (caplog.h): false = nothing new
 uint32_t stackFree();  // bytes of its stack that the capture task never used
 
 // v3.48 the tone meter (tonemeter.h): measures one expected note very precisely, for the 88-note test.

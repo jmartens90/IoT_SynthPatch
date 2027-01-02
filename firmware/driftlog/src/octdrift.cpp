@@ -269,7 +269,7 @@ bool erase(uint32_t session) {
 }
 
 static bool append(const String &path, const void *data, size_t n, bool sd = false) {
-  voct::Busy busy("drift test");
+  voct::Busy busy(sd ? "test to SD" : "test to flash");
   CardLock lk(sd);
   File f = fsOf(sd).open(path, FILE_APPEND);
   if (!f) return false;
@@ -772,7 +772,7 @@ static void warmEnter(bool again) {
   x.adaDone = false;
   if (x.ada) {
     if (!again && x.adHead.cfg.predict)
-      x.player.begin(x.record.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0);
+      x.player.begin(x.record.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0, adaptive::againS(x.adHead.cfg));
     x.adapt.setup(x.warmHead.setup, x.adHead.cfg, &x.player);
     if (again) x.adapt.restore(x.adLast);
   } else {
@@ -819,7 +819,7 @@ static bool warmBegin() {
       to.played = [&](const predict::Record &r) {
         if (known) return;
         known = true, x.record = r;
-        x.player.begin(r.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0);
+        x.player.begin(r.s, adaptive::stopS(x.adHead.cfg), adaptive::originS(x.adHead), x.adHead.beganOnMs / 1000.0, adaptive::againS(x.adHead.cfg));
       };
       if (readAdapt(warmPlan.session, x.adHead, to)) {
         x.warmHead = x.adHead.base, x.warmHead.session = warmPlan.session;
@@ -977,7 +977,7 @@ static void warmLeave(const char *why) {  // part of leave()
   if (x.ada && x.adapt.cut(millis())) appendWarm(&x.adapt.sweep(), sizeof(adaptive::Sweep));
   if (!x.ada && x.warm.cut(millis())) appendWarm(&x.warm.sweep(), sizeof(warmup::Sweep));
   if (x.warmHeadOk) markWarm(done ? warmup::FINISHED : warmup::STOPPED);
-  if (done && x.ada && x.adHead.cfg.predict)
+  if (done && x.ada && x.adHead.cfg.predict && !adaptive::againS(x.adHead.cfg))  // (with a C4 more it is no proof of the model alone)
     for (int o = 0; o < OSCS; o++) {  // the notes after the stop, and the 88 keys
       static adaptive::Tally &all = inPsram<adaptive::Tally>();
       all = x.adTable.cell[o][adaptive::ALL][adaptive::ADAPTIVE], all.add(x.adTable.cell[o][adaptive::KEYS88][adaptive::ADAPTIVE]);
@@ -1159,6 +1159,24 @@ void stop() {
 bool active() { return state != State::Off; }
 bool longTest() { return state == State::Running || state == State::Warm; }
 
+Where where() {
+  static constexpr const char *WAY[] = {"raw", "current"};
+  const Test &x = t();
+  Where w;
+  if (state == State::Warm && x.ada) {
+    const bool on = x.adapt.running();
+    w = {on && x.adapt.last() ? "88 keys at the end" : on ? "three-point sweep" : "between sweeps", "", x.adHead.base.session, x.warmId, on ? x.adapt.key() : -1};
+    if (on) w.what = x.adapt.way() < 2 ? WAY[x.adapt.way()] : x.adHead.cfg.predict ? "predicted" : "adaptive";
+  } else if (state == State::Warm) {
+    w = {x.warm.running() ? "warm-up sweep" : "between sweeps", "", x.warmHead.session, x.warmId, x.warm.running() ? x.warm.key() : -1};
+  } else if (state == State::Quick) {
+    w.phase = "quick cal";
+  } else if (state == State::Running) {
+    const bool ab = x.ab.running(), on = ab || x.keyRun.running();
+    w = {x.st.cfg.ab ? "A/B test" : "drift test", "", x.session, (int)x.st.done, ab ? x.ab.key() : on ? x.keyRun.key() : -1};
+  }
+  return w;
+}
 Status status() {
   Guard lk;
   return t().st;
@@ -1271,6 +1289,9 @@ bool poll(bool climateOk, float tempC, float rh) {
   if ((a == Ask::Quick || a == Ask::Apply) && state != State::Running && state != State::Quick && state != State::Warm) quickNow(a == Ask::Apply);
   const uint32_t ms = millis();
   if (state == State::Off) return false;
+  // v3.72.4 writing the flash stops both cores, and then samples get lost. So during a test the logs wait for the flash, just like
+  // while you play. (Without an SD card they can't wait: that log would be gone after a power cut)
+  if (state != State::Tuning && datalog::sdPresent()) voct::music();
 
   if (!voct::bipolar()) leave("Stopped: SW3 was set to 0..10 V");
   else if (voct::swapped() != x.swapped) leave("Stopped: the pairing of the jacks was changed");

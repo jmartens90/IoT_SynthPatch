@@ -65,6 +65,13 @@ struct AdaptReader {
   std::function<void(const predict::Record &)> played;  // v3.71 what it predicts with, before the first sweep
 };
 bool readAdapt(uint32_t session, adaptive::Head &head, const AdaptReader &to);
+// v3.72.4 what is being measured right now? For the log of the audio input (caplog.h), only from the control task
+struct Where {
+  const char *phase = "", *what = "";  // "" = no test. what = raw, current ...
+  uint32_t session = 0;
+  int sweep = 0, key = -1;             // key -1 = between two sweeps
+};
+Where where();
 bool active();  // tuning or running: the jacks are not free
 bool longTest();  // v3.72 a drift, A/B, warm-up or three-point test: the screen stays dark for it
 

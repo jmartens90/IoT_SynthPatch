@@ -37,6 +37,7 @@
 #include <cmath>
 
 #include "modengine.h"
+#include "caplog.h"
 #include "datalog.h"
 #include "models.h"
 #include "octdrift_task.h"
@@ -645,6 +646,11 @@ static void sendCapture() {
 #endif
       String(",\"engine_rounds\":") + String(rounds) + ",\"engine_late\":" + String(m.lateTicks) + ",\"uptime\":" + String(millis() / 1000) + "}";
   srv->send(200, "application/json", j);
+}
+// v3.72.4 every moment with lost samples, and what happened then (caplog.h)
+static void captureCsv() {
+  Pieces out("capture_log.csv", "");
+  caplog::read([&](const char *s, int n) { return out.put(s, n); });
 }
 static void sendPredict() {
   const int q = constrain(srv->arg("stop").toInt(), 0L, (long)predict::STOPS - 1);
@@ -1805,6 +1811,7 @@ void begin(WebServer &server) {
   server.on("/api/models", HTTP_POST, setModels);
   server.on("/models.csv", modelsCsv);
   server.on("/api/capture", HTTP_GET, sendCapture);
+  server.on("/capture.csv", captureCsv);
   server.on("/api/predict", HTTP_GET, sendPredict);
   server.on("/api/predict", HTTP_POST, setPredict);
   server.on("/predict.csv", predictCsv);

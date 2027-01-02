@@ -922,11 +922,15 @@ bool planCsv(uint32_t session, const std::function<bool(const char *, int)> &fn)
   char line[adaptsim::CSV_LINE];
   octdrift::AdaptReader r;
   r.enough = [] { return (bool)stopIt; };
+  std::string played[OSCS];  // v3.73
+  r.played = [&](const predict::Record &q) {
+    for (int o = 0; o < OSCS; o++) played[o] = predict::idOf(q.s[o]);
+  };
   r.sweep = [&](const adaptive::Sweep &w) {
     for (int o = 0; o < OSCS && !stopIt; o++) {
       const std::string id = p.own[o] ? idOf(p.prof[o]) : "none";
       p.sim[o].sweep(w, nullptr, [&](const adaptive::Place &q, const adaptsim::Errors &x) {
-        if (!stopIt && !fn(line, adaptsim::csvLine(line, sizeof line, session, w, (int)(&q - w.place), o, x, id, p.warm[o]))) stopIt = true;
+        if (!stopIt && !fn(line, adaptsim::csvLine(line, sizeof line, session, w, (int)(&q - w.place), o, x, id, p.warm[o], played[o].c_str()))) stopIt = true;
       });
     }
     delay(1);

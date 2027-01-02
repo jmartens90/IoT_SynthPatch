@@ -701,6 +701,17 @@ that jack plays.
     times a second if the screen was on, and that answer also counted the whole PSRAM with the interrupts blocked. The
     interrupt of the audio input then came too late and one block in six was gone. The CV engine ran at half speed too.
     New: a check of the audio input (include/rxhealth.h): Tools > Oscillator monitor, Menu > System > Info, `/api/capture`.
+  - v3.72.4: what the first real predictive test showed.
+    - The log went to the flash every minute, also during a test. That stops both cores for some 20 to 60 ms and a few blocks of samples
+      got lost. During a test it now waits (the SD card still gets everything). Any lost block now restarts the tone meter, so that note
+      is measured again; before, only a pause over 38 ms did. The CSVs say samples_lost for such a note.
+    - `/capture.csv` (Tools > Oscillator monitor > Details): every loss with its time, note, sweep and what the module was writing, and
+      the totals once a minute during a test. "Never reported" counts blocks of 256 samples = 5.3 ms.
+    - An experiment for Adaptive VCO > Third way: measure for 10 minutes, and then one more C4 after 15 or 20 minutes. Only the pitch
+      moves with it. It gives no score to the model itself. The prediction, the profiles and what you play are unchanged.
+    - predictive_playback_*.csv also has the manual scale trim; adaptive_models_*.csv says which model the test played (profile_id there
+      is the older thermal profile, another thing).
+    - Code: include/rxhealth.h, src/caplog.cpp, `againS()` in include/adaptive.h.
   - Code: `equilibrium()`, `knob()` and `Anchor::back()` in include/predict.h, `longTest()` in src/octdrift.cpp.
 
 **v3.71:** keeping what was learned about the warm-up, and really playing it (only in a test: what you play does not change).

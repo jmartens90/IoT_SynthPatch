@@ -188,9 +188,10 @@ inline std::string csvHead() {
   std::string s = "session_id,oscillator,sweep_id,step,midi,note,is_independent_evaluation,final_88,uptime_s,temp_raw_c,temp_effective_c,"
                   "raw_measured_ct,current_measured_ct,adaptive_measured_ct,profile_id,warmup_available";
   for (const Plan &p : PLAN) s += std::string(",") + p.column + "_sim_ct";
-  return s + "\n";
+  return s + ",played_model_id\n";
 }
-inline int csvLine(char *out, int size, uint32_t session, const Sweep &w, int i, int o, const Errors &x, const std::string &profile, bool warm) {
+// profile = of the learned thermal profile (v3.64), played = the model of the prediction that the test played (v3.71): another thing
+inline int csvLine(char *out, int size, uint32_t session, const Sweep &w, int i, int o, const Errors &x, const std::string &profile, bool warm, const char *played = "") {
   const Place &p = w.place[i];
   char name[8];
   keydrift::noteName(p.key, name);
@@ -200,7 +201,7 @@ inline int csvLine(char *out, int size, uint32_t session, const Sweep &w, int i,
   for (int k = 0; k < adaptive::WAYS; k++) l.num(adaptive::errorOf(p, k, o), 3);
   l.put(",%s,%d", profile.c_str(), warm);
   for (double e : x.e) l.num(e, 2);
-  l.put("%s", "\n");
+  l.put(",%s\n", played);
   return (int)(l.at - out);
 }
 }  // namespace adaptsim

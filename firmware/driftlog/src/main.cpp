@@ -28,6 +28,7 @@
 #include <time.h>
 
 #include "blelink.h"
+#include "caplog.h"
 #include "datalog.h"
 #include "storage.h"
 #include "freq.h"
@@ -49,7 +50,7 @@
 #include "wifinet.h"
 
 // Not `static`: ui_task.cpp shows it on the Info page (it declares it with `extern`).
-const char *FW_VERSION = "driftlog-3.72.3";
+const char *FW_VERSION = "driftlog-3.72.4";
 static constexpr uint32_t LOG_INTERVAL_S = 15;
 
 static bool timeValid() { return time(nullptr) > 1700000000; }
@@ -153,6 +154,7 @@ static void controlTask(void *) {
       thermstate::poll(eff);
     }
     if (octdrift::poll(env.shtOk, env.tempC, env.rh)) iv.sweep = true;
+    caplog::poll();
     vref::poll();
     if (vref::state().mask) iv.sweep = true;  // another note on purpose: not drift
 
@@ -369,6 +371,7 @@ void setup() {
   thermstate::begin();
   models::begin();
   octdrift::begin();  // goes on with a test that was running
+  caplog::begin();
   if (!freq::begin()) Serial.println("I2S start failed");
   heapMark("freq");
 

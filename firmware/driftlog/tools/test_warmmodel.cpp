@@ -35,13 +35,13 @@ static std::vector<adaptive::Sweep> play(const Night &n, double minutes, Player 
   std::vector<adaptive::Sweep> file;
   static adaptive::Runner &r = *new adaptive::Runner;
   r.setup(h.base.setup, h.cfg, who);
-  if (who) who->begin(model, adaptive::stopS(h.cfg), 0, 6);
+  if (who) who->begin(model, adaptive::stopS(h.cfg), 0, 6, adaptive::againS(h.cfg));
   uint32_t ms = 1000;
   const uint32_t zero = 5000;
   for (int id = 0;; id++) {
     const bool last = ms / 60000.0 >= minutes;
     if (ms / 60000.0 >= restart) {
-      restart = 1e9, *who = Player(), who->begin(model, adaptive::stopS(h.cfg), 0, 6);
+      restart = 1e9, *who = Player(), who->begin(model, adaptive::stopS(h.cfg), 0, 6, adaptive::againS(h.cfg));
       for (const adaptive::Sweep &w : file) who->again(w);
     }
     r.start(id, 1, ms + zero, ms, 0, last);
@@ -230,6 +230,40 @@ int main() {
       }
   printf("nonsense after the stop changes it by %.3f ct, a restart by %.3f ct\n", mess, again);
   CHECK(mess < 0.3 && again < 0.3);
+  // ---- v3.72.4 one more C4, 15 or 20 minutes after the start: the tuning knob was turned 4 ct since the model learned
+  for (int o = 0; o < 2; o++) {
+    Night off = fresh;
+    off.knob = 4;
+    double rms[3], late[3];
+    for (int i = 0; i < 3; i++) {
+      h.cfg.predict = i ? i == 1 ? adaptive::AGAIN_15 : adaptive::AGAIN_20 : 11;
+      CHECK(adaptive::checked(h.cfg).predict == h.cfg.predict && adaptive::stopS(h.cfg) == 600);
+      srand(7);
+      const auto file = play(off, 60, &who, s);
+      static adaptive::Table table;
+      table.clear();
+      for (const auto &w : file) table.add(w, 0, h.cfg);
+      rms[i] = table.cell[o][adaptive::ALL][adaptive::ADAPTIVE].rms(), late[i] = table.cell[o][adaptive::KEYS88][adaptive::ADAPTIVE].mean();
+      if (!i) continue;
+      srand(7);  // what comes after that one C4 changes nothing, and a restart goes on with it
+      const auto bad2 = play(off, 60, &who, s, i == 1 ? 960 : 1260);
+      srand(7);
+      const auto cut = play(off, 60, &who, s, 1e9, 30);
+      double d = 0, e = 0;
+      for (size_t k = 0; k < file.size(); k++)
+        for (int q = 0; q < file[k].n; q++) {
+          const auto &a = file[k].place[q];
+          if (!(a.flags & adaptive::flag::PREDICTED)) continue;
+          d = std::max(d, (double)std::fabs(adaptive::predictedCt(a, o) - adaptive::predictedCt(bad2[k].place[q], o)));
+          if (k < cut.size()) e = std::max(e, (double)std::fabs(adaptive::predictedCt(a, o) - adaptive::predictedCt(cut[k].place[q], o)));
+        }
+      printf("one more C4 after %d min, VCO %d: nonsense later changes it by %.3f ct, a restart by %.3f\n", i == 1 ? 15 : 20, o + 1, d, e);
+      CHECK(d < 0.3 && e < 0.3);
+    }
+    printf("  RMS 10 min %.2f, + C4 at 15 %.2f, at 20 %.2f. Mean of the 88 keys %+.2f %+.2f %+.2f\n", rms[0], rms[1], rms[2], late[0], late[1], late[2]);
+  }
+  h.cfg.predict = 150;  // (an old file with 149 minutes stays what it was)
+  CHECK(adaptive::checked(h.cfg).predict == 150 && adaptive::stopS(h.cfg) == 149 * 60);
   // Without a model (a normal three-point test) everything is as it was
   h.cfg.predict = 0;
   srand(6);

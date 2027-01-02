@@ -8,6 +8,7 @@
 
 #include "pins.h"
 #include "psram_alloc.h"
+#include "voct.h"
 
 namespace freq {
 
@@ -205,6 +206,7 @@ static void tonePoint(Tone &t, const tonemeter::Point &p) {
 }
 
 static QueueHandle_t events;       // the driver tells here: a block came in, or one was thrown away
+static QueueHandle_t problems;     // from the capture task to the log
 static rxhealth::Watch watch;      // capture task only
 static rxhealth::Report shown;     // the copy for the others, guarded by mtx
 static volatile uint32_t stackLeft = 0;
@@ -217,23 +219,24 @@ static void captureTask(void *) {
     const esp_err_t err = i2s_read(PORT, buf, sizeof(buf), &got, pdMS_TO_TICKS(100));
     int frames = got / (2 * sizeof(int32_t));
     const int64_t beganUs = esp_timer_get_time();
+    bool hole;
     {
       int made = 0, lost = 0;
       i2s_event_t e;
       while (events && xQueueReceive(events, &e, 0) == pdTRUE) made += e.type == I2S_EVENT_RX_DONE, lost += e.type == I2S_EVENT_RX_Q_OVF;
       bool flat = frames > 1;  // a working ADC always has some noise in its lowest bits
       for (int i = 1; i < frames && flat; i++) flat = buf[2 * i] == buf[0] && buf[2 * i + 1] == buf[1];
-      watch.block(beganUs, frames, err != ESP_OK || !got, flat, made, lost);
+      hole = watch.block(beganUs, frames, err != ESP_OK || !got, flat, made, lost);
+      watch.blame(voct::blame());
+      rxhealth::Event p;
+      if (watch.event(p) && problems) xQueueSend(problems, &p, 0);
     }
     if (toneAsk) toneRequests();
-    // The buffers hold 43 ms. A longer pause (the flash was being written) means samples are gone. The
-    // phase then jumps, so the tone meter begins again.
-    static uint32_t lastMs = 0;
-    const uint32_t ms = millis();
-    if (ms - lastMs > 38)
+    // Samples are gone (the flash was being written, mostly). The phase then jumps, so the tone meter begins again.
+    // v3.72.4 also after a short pause: one of 11 to 38 ms can lose blocks too, and nobody saw that
+    if (hole)
       for (Tone &t : tones)
         if (t.meter.on()) t.meter.start(t.meter.hz(), SAMPLE_RATE);
-    lastMs = ms;
     for (int ch = 0; ch < CHANNELS; ch++) {
       tonemeter::Point p;
       if (tones[ch].meter.on())
@@ -260,6 +263,7 @@ static void captureTask(void *) {
 
 bool begin() {
   mtx = xSemaphoreCreateMutex();
+  problems = xQueueCreate(12, sizeof(rxhealth::Event));
   // v3.59.1: six rings of 4 KB. They are written once per period, so the slower PSRAM is fine
   struct Rings { float ring[3 * CHANNELS][MAXP]; };
   Rings &r = inPsram<Rings>();
@@ -299,6 +303,8 @@ bool begin() {
   xTaskCreatePinnedToCore(captureTask, "freq", 4096, nullptr, 5, nullptr, 0);
   return true;
 }
+
+bool nextProblem(rxhealth::Event &e) { return problems && xQueueReceive(problems, &e, 0) == pdTRUE; }
 
 rxhealth::Report health() {
   xSemaphoreTake(mtx, portMAX_DELAY);

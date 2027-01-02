@@ -225,7 +225,7 @@ inline void pointFlags(Line &l, const char *&sep, const Point &p, const char *wh
   };
   using namespace keydrift::flag;
   name(NO_SIGNAL, "no_signal"), name(UNSTABLE, "unstable"), name(CLIPPED, "dac_clipped");
-  name(WRONG_NOTE, "wrong_note"), name(RETRIED, "retried"), name(FAR, "far_off");
+  name(WRONG_NOTE, "wrong_note"), name(RETRIED, "retried"), name(HOLE, "samples_lost"), name(FAR, "far_off");
 }
 // w = nullptr: a check between two sweeps
 inline int rawLine(char *out, int size, uint32_t session, const Setup &set, const std::string &calId, uint32_t t, uint32_t id,

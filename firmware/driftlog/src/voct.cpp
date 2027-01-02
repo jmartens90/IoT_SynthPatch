@@ -319,7 +319,8 @@ static void streamStop() {
   sendLeds();
 }
 
-const char *volatile busyWith = "";
+const char *volatile busyWith = "", *volatile wasBusyWith = "";
+volatile uint32_t wasBusyMs = 0;
 static const char *volatile why = "";
 const char *audioWhy() { return why; }
 static volatile int loadNow = 0, loadPeak = 0;

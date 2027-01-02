@@ -214,8 +214,8 @@ constexpr float STILL_COLD_S = 3600;  // the test began longer than this after p
 class Player : public adaptive::Prophet {
  public:
   // stopS = after this moment nothing that is measured may be used. originS = where its time begins (adaptive::originS)
-  void begin(const Saved s[OSCS], double stopS, double originS, double beganOnS) {
-    stop_ = stopS, origin_ = originS;
+  void begin(const Saved s[OSCS], double stopS, double originS, double beganOnS, double againS = 0) {
+    stop_ = stopS, origin_ = originS, again_ = againS, shift_[0] = shift_[1] = 0, shifted_[0] = shifted_[1] = false;
     for (int o = 0; o < OSCS; o++) m_[o] = s[o].m, p_[o].begin(&m_[o], beganOnS < STILL_COLD_S), a_[o] = Anchor();
   }
   void temp(double on, float c) override {
@@ -224,7 +224,7 @@ class Player : public adaptive::Prophet {
   bool ask(int o, double on, float &pitch, float &scale) override {
     const Anchor &a = a_[o];
     if (std::isnan(a.ct) || std::isnan(a.scale)) return false;
-    pitch = a.pitchAt(p_[o], on), scale = a.scaleAt(p_[o], on);
+    pitch = a.pitchAt(p_[o], on) + shift_[o], scale = a.scaleAt(p_[o], on);
     return std::isfinite(pitch) && std::isfinite(scale);
   }
   void heard(const adaptive::Sweep &w, int i) override {
@@ -249,14 +249,21 @@ class Player : public adaptive::Prophet {
   void take(int o, bool scale, float ct, double on, double when) {
     Anchor &a = a_[o];
     float &v = scale ? a.scale : a.ct;
-    if (!std::isfinite(ct) || (std::isfinite(v) && when - origin_ > stop_)) return;
+    if (!std::isfinite(ct)) return;
+    if (std::isfinite(v) && when - origin_ > stop_) {
+      // v3.72.4 one more C4: how far off is the prediction at that moment? That stays added. Nothing else is learned from it
+      if (again_ && !scale && !shifted_[o] && when - origin_ >= again_ && std::isfinite(a_[o].scale)) shift_[o] = ct - a.pitchAt(p_[o], on), shifted_[o] = true;
+      return;
+    }
     Predictor &p = p_[o];
     scale ? p.scale(on, ct) : p.pitch(on, ct);
     v = ct, a.gain = p.gain();
     if (scale) a.onScale = on, a.envScale = p.envScale();
     else a.onPitch = on, a.envPitch = p.envPitch();
   }
-  double stop_ = 0, origin_ = 0;
+  double stop_ = 0, origin_ = 0, again_ = 0;
+  float shift_[OSCS] = {};
+  bool shifted_[OSCS] = {};
   Model m_[OSCS];
   Predictor p_[OSCS];
   Anchor a_[OSCS];
@@ -274,7 +281,7 @@ constexpr const char *PLAY_HEAD =
     "session_id,boot_id,firmware,calibration_id,model_id,stop_after_s,oscillator,sweep_id,step,midi,note,is_reference,all_keys_at_end,predicted,scored,"
     "raw_uptime_s,current_uptime_s,predicted_uptime_s,temp_raw_c,temp_filtered_c,raw_error_ct,current_error_ct,predicted_error_ct,"
     "measured_c4_ct,predicted_c4_ct,predicted_scale_ct_oct,first_scale_known,static_correction_ct,thermal_correction_ct,"
-    "raw_dac_code,current_dac_code,predicted_dac_code,raw_valid,current_valid,predicted_valid,saturated,screen_on\n";
+    "raw_dac_code,current_dac_code,predicted_dac_code,raw_valid,current_valid,predicted_valid,saturated,screen_on,manual_scale_correction_ct,extra_c4_after_s,raw_samples_lost,current_samples_lost,predicted_samples_lost\n";
 inline int playLine(char *out, int size, uint32_t session, const adaptive::Head &h, const Record &r, const adaptive::Sweep &w, int i, int o) {
   using namespace adaptive;
   const adaptive::Place &p = w.place[i];
@@ -289,7 +296,7 @@ inline int playLine(char *out, int size, uint32_t session, const adaptive::Head 
   if (h.cfg.predict == NEVER) l.put("%s", ",never");
   else l.put(",%ld", (long)stop);
   l.put(",%d,%lu,%d,%d,%s,%d,%d,%d,%d", o + 1, (unsigned long)w.id, w.first + i + 1, p.key, name, isReference(p.key), w.last, pred,
-        pred && !isReference(p.key) && (w.last || h.cfg.predict == NEVER || when(CURRENT) - originS(h) > stop));
+        pred && !isReference(p.key) && (w.last || h.cfg.predict == NEVER || when(CURRENT) - originS(h) > scoreS(h.cfg)));
   l.num(noRaw ? NAN : when(RAW), 2), l.num(when(CURRENT), 2), l.num(when(ADAPTIVE), 2);
   l.num(p.rawC100 == INT16_MIN ? NAN : p.rawC100 / 100.0, 2), l.num(p.usedC, 3);
   for (int k = 0; k < WAYS; k++) l.num(errorOf(p, k, o), 3);
@@ -299,8 +306,13 @@ inline int playLine(char *out, int size, uint32_t session, const adaptive::Head 
   uint8_t all = 0;
   for (int k = 0; k < WAYS; k++) k == RAW && noRaw ? l.put("%s", ",") : l.put(",%u", p.p[k][o].dac);
   for (int k = 0; k < WAYS; k++) l.put(",%d", p.p[k][o].valid()), all |= p.p[k][o].flags;
-  l.put(",%d,%d\n", !!(all & keydrift::flag::CLIPPED), !!(p.flags & flag::SCREEN));
+  l.put(",%d,%d", !!(all & keydrift::flag::CLIPPED), !!(p.flags & flag::SCREEN));
+  l.num(c.trim + 0.0f, 4);  // (+ 0: never "-0")
+  if (againS(h.cfg)) l.put(",%d", (int)againS(h.cfg));
+  else l.put("%s", ",");
+  for (int k = 0; k < WAYS; k++) l.put(",%d", !!(p.p[k][o].flags & keydrift::flag::HOLE));
+  l.put("%s", "\n");
   return (int)(l.at - out);
 }
-constexpr int PLAY_LINE = 480;
+constexpr int PLAY_LINE = 560;
 }  // namespace predict

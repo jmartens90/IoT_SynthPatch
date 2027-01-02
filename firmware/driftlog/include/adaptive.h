@@ -41,9 +41,15 @@ struct Config {
   uint8_t predict = 0;     // v3.71 1 = play a prediction instead of the adaptive correction. 1 + minutes: see stopS()
 };
 constexpr uint8_t NEVER = 255;
+// v3.72.4 an experiment: measure for 10 minutes, and then ONE more C4, the first after this moment. Only the pitch moves with it
+constexpr uint8_t AGAIN_15 = 201, AGAIN_20 = 202;
+inline double againS(const Config &c) { return c.predict == AGAIN_15 ? 900 : c.predict == AGAIN_20 ? 1200 : 0; }
 // The prediction may listen until this moment (since power on, or since the test began). After that it only gets the temperature
-inline double stopS(const Config &c) { return !c.predict ? 0 : c.predict == NEVER ? 1e9 : (c.predict - 1) * 60.0; }
+inline double stopS(const Config &c) { return !c.predict ? 0 : c.predict == NEVER ? 1e9 : againS(c) ? 600 : (c.predict - 1) * 60.0; }
+// Notes count after the last thing that it measured. (With a C4 more: that one can be half a round away)
+inline double scoreS(const Config &c) { return againS(c) ? againS(c) + 40 : stopS(c); }
 inline Config checked(Config c) {
+  if (c.predict > 181 && c.predict != NEVER && !againS(c)) c.predict = 0;
   c.durationS = std::min<uint32_t>(24 * 3600, std::max<uint32_t>(300, c.durationS));
   c.everyS = std::min<uint32_t>(7200, c.everyS);
   return c;
@@ -203,7 +209,7 @@ struct Table {  // what was really measured. 14 KB
       for (int i = 0; i < w.n; i++) {
         const Place &p = w.place[i];
         if (!counts(p)) continue;
-        if (cfg.predict && (!(p.flags & flag::PREDICTED) || (!w.last && cfg.predict != NEVER && (w.sinceOnMs + p.p[CURRENT][o].atMs) / 1000.0 - origin <= stopS(cfg)))) continue;
+        if (cfg.predict && (!(p.flags & flag::PREDICTED) || (!w.last && cfg.predict != NEVER && (w.sinceOnMs + p.p[CURRENT][o].atMs) / 1000.0 - origin <= scoreS(cfg)))) continue;
         const Period at = w.last ? KEYS88 : periodOf((w.sinceOnMs + p.p[CURRENT][o].atMs) / 1000.0 - origin);
         for (int k = 0; k < WAYS; k++) {
           if (k == RAW && (p.flags & flag::NO_RAW)) continue;

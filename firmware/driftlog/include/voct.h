@@ -58,10 +58,14 @@ inline void breathe() {
 // To find who is to blame: put a Busy on the stack around slow work. When a refill comes too
 // late, the name of the work that was going on is kept for /api/status ("smp_why").
 extern const char *volatile busyWith;
+extern const char *volatile wasBusyWith;  // v3.72.4 the last one that finished, and when
+extern volatile uint32_t wasBusyMs;
+inline const char *blame() { return *busyWith ? busyWith : millis() - wasBusyMs < 100 ? wasBusyWith : ""; }
 struct Busy {
   explicit Busy(const char *what) : what(what), t0(millis()) { busyWith = what; }
   ~Busy() {
     if (millis() - t0 > 400) stall::note(what, millis() - t0, false);  // v3.28.3
+    wasBusyWith = what, wasBusyMs = millis();
     if (busyWith == what) busyWith = "";  // another task may have started something since
   }
   const char *what;
